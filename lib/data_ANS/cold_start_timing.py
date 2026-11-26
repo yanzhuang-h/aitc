@@ -89,6 +89,7 @@ def observed_cycle_fallback(cycles, cross_config, road_programs, flow, decisions
     shared_audit = {"shared_phase_demands": pairs} if pairs else {}
     if not cold:
         if pairs:
+            # 反馈确认阶段布局。实际可转移的秒数取自本批选中方案，保留其余阶段的配时。
             return {}, {"status": "shared_phase_demand_available", "matching_programs": program_ids, **shared_audit}
         return {}, {"status": "usable_experience_preserved"}
     if not any(decision.get("requested_flow", 0) > 0 for decision in decisions.values()):
