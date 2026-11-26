@@ -2,7 +2,9 @@
 
 from statistics import median
 
-from lib.control_functions.global_processors.phase_adapter import allocate_phase_budget, allocate_phase_times, complete_phase_cycle, phase_bounds
+from lib.control_functions.global_processors.phase_adapter import (
+    allocate_phase_budget, allocate_phase_times, complete_phase_cycle, phase_bounds, shared_phase_indexes,
+)
 from lib.data_ANS.lane_policy import configured_movement_lane_policy
 from lib.data_ANS.phase_definitions import PHASE_DIRECTION_MAP
 
@@ -31,8 +33,31 @@ def _matching_program_bounds(signature, road_programs):
     return matches
 
 
+def _shared_phase_demands(movements, decisions, flow):
+    """识别借用绿时与已用尽经验表的两个方向，两者各自占用一个阶段。"""
+    pairs = []
+    for borrowed, decision in decisions.items():
+        source = decision.get("fallback_source", "")
+        if not source.startswith("related_direction:"):
+            continue
+        shared = source.split(":", 1)[1]
+        if not decisions[shared]["requested_flow"]:
+            continue
+        for limited, other in decisions.items():
+            if other["status"] != "over_capacity_at_max_time":
+                continue
+            if shared_phase_indexes(movements, borrowed, limited, shared) is None:
+                continue
+            weights = [max((flow[d][i] for i in decisions[d]["lane_indexes"]), default=0)
+                       for d in (borrowed, limited)]
+            if all(weights):
+                pairs.append({"borrowed": borrowed, "limited": limited, "shared": shared,
+                              "critical_lane_flows": weights})
+    return pairs
+
+
 def observed_cycle_fallback(cycles, cross_config, road_programs, flow, decisions, min_green_time=1, max_green_time=150):
-    """只替换与可靠经验相互独立的缺经验阶段组，保留缺流量阶段的反馈预算。"""
+    """用稳定反馈分配缺经验阶段的预算，并标出可在共放阶段之间调整的借用时间。"""
     names = [str(cross_config["phase"][stage]).upper() for stage in cycles[0]["pattern"]]
     movements = [set(PHASE_DIRECTION_MAP.get(name, ())) for name in names]
     if any(not directions for directions in movements):
@@ -59,7 +84,12 @@ def observed_cycle_fallback(cycles, cross_config, road_programs, flow, decisions
             break
         protected = expanded
     cold = [i for i, dirs in enumerate(movements) if not dirs & protected]
+    pairs = _shared_phase_demands(movements, decisions, flow)
+    program_ids = list(dict.fromkeys(item[0] for item in matches))
+    shared_audit = {"shared_phase_demands": pairs} if pairs else {}
     if not cold:
+        if pairs:
+            return {}, {"status": "shared_phase_demand_available", "matching_programs": program_ids, **shared_audit}
         return {}, {"status": "usable_experience_preserved"}
     if not any(decision.get("requested_flow", 0) > 0 for decision in decisions.values()):
         return {}, {"status": "no_positive_controlled_flow"}
@@ -101,11 +131,11 @@ def observed_cycle_fallback(cycles, cross_config, road_programs, flow, decisions
         return {}, {"status": "direction_projection_changes_cycle_budget"}
     return updates, {
         "status": "observed_cycle_flow_budget", "reference_cycle_count": len(cycles),
-        "matching_programs": list(dict.fromkeys(item[0] for item in matches)), "phase_names": names,
+        "matching_programs": program_ids, "phase_names": names,
         "reference_phase_times": reference, "allocated_phase_times": times,
         "minimums": lows, "maximums": highs, "flow_weights": weights,
         "held_phase_indexes": held, "cold_phase_indexes": cold,
         "adjustable_phase_count": sum(weight > 0 for weight in weights),
         "reallocation_headroom_seconds": sum(reference[i] - lows[i] for i in cold if i not in held),
-        "direction_targets": updates, **cycle_audit, **budget_audit,
+        "direction_targets": updates, **cycle_audit, **budget_audit, **shared_audit,
     }

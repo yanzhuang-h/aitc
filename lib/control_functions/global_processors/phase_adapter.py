@@ -61,6 +61,18 @@ def complete_phase_cycle(times, minimums, maximums, minimum_cycle=60):
                    "unmet_minimum_cycle_seconds": max(0, minimum_cycle-sum(times))}
 
 
+def shared_phase_indexes(movements, borrowed, limited, shared):
+    """两次放行都服务 shared，另两个方向各自只能在其中一个阶段通行。"""
+    donors = [i for i, group in enumerate(movements) if borrowed in group]
+    receivers = [i for i, group in enumerate(movements) if limited in group]
+    if len(donors) == len(receivers) == 1:
+        donor, receiver = donors[0], receivers[0]
+        if (set(movements[donor]) == {borrowed, shared}
+                and set(movements[receiver]) == {limited, shared} and donor != receiver):
+            return donor, receiver
+    return None
+
+
 def allocate_phase_times(demand, state_config, *, phase_plan=None):
     """在平台和信号机上下界内分配方向累计时间。
 
@@ -77,9 +89,9 @@ def allocate_phase_times(demand, state_config, *, phase_plan=None):
         if not math.isfinite(number) or number < 0:
             raise ValueError(f"invalid movement demand: {direction}")
         targets[direction] = math.ceil(number)
-    proposed = phase_plan["phase_times"] if phase_plan is not None else []
+    proposed = (phase_plan or {}).get("phase_times")
     use_phase_plan = (
-        phase_plan is not None
+        proposed is not None
         and phase_plan["phase_names"] == phases
         and len(proposed) == len(phases)
         and all(low <= seconds <= high for seconds, low, high in zip(proposed, minimums, maximums))
@@ -109,10 +121,29 @@ def allocate_phase_times(demand, state_config, *, phase_plan=None):
                 if direction in served:
                     served[direction] += 1
     times, cycle_audit = complete_phase_cycle(times, minimums, maximums)
-    served = {direction: sum(times[i] for i, dirs in enumerate(movements)
-                             if direction in dirs) for direction in targets}
     if use_phase_plan:
         cycle_audit["timing_source"] = "cold_start_phase_budget"
+    for pair in (phase_plan or {}).get("shared_phase_demands", []):
+        borrowed, limited, shared = pair["borrowed"], pair["limited"], pair["shared"]
+        # 使用实际选中方案的阶段顺序和当前上下限，允许反馈周期从另一阶段起始。
+        indexes = shared_phase_indexes(movements, borrowed, limited, shared)
+        if indexes is None:
+            continue
+        donor, receiver = indexes
+        pair_times, _ = allocate_phase_budget(pair["critical_lane_flows"], {
+            "phase": [phases[donor], phases[receiver]],
+            "min_pass_time": [minimums[donor], times[receiver]],
+            "max_pass_time": [times[donor], maximums[receiver]],
+        }, times[donor] + times[receiver])
+        transferred = times[donor] - pair_times[0]
+        if transferred:
+            times[donor], times[receiver] = pair_times
+            # 借用值是本次修正的估算，不能继续充当专用转向的刚性目标。
+            targets[borrowed] = min(targets[borrowed], times[donor])
+            cycle_audit["timing_source"] = "shared_phase_flow_budget"
+            cycle_audit.setdefault("shared_phase_transfers", []).append({**pair, "seconds": transferred})
+    served = {direction: sum(times[i] for i, dirs in enumerate(movements)
+                             if direction in dirs) for direction in targets}
     return times, {
         **cycle_audit,
         "phase_names": phases,
