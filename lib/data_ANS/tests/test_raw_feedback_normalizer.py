@@ -32,6 +32,64 @@ class RawFeedbackNormalizerTests(unittest.TestCase):
         self.assertEqual(len(cycles), 3)
         self.assertEqual(audit["status"], "accepted")
 
+    def test_online_feedback_can_verify_two_in_window_cycles_with_a_crossing_third(self):
+        # 180 秒周期偏离十分钟边界，窗内只有两个完整周期。
+        base = 1_699_999_800
+        with tempfile.TemporaryDirectory() as directory:
+            flow_path = Path(directory) / "flow.txt"
+            extend_path = Path(directory) / "extend.txt"
+            for road in ("2702794", "1700125", "1300069"):
+                with self.subTest(road=road):
+                    config = {road: {"jtll_ddbh": {"10": "U"}, "LaneNo": {"U": {"1": "1B"}},
+                                     "phase": {"1": "U", "2": "D"}, "Cycle": [[1, 2]]}}
+                    extend_path.write_text("\n".join(json.dumps({
+                        "CrossId": road, "time": (base + offset) * 1000,
+                        "curStageNo": "1" if (offset + 15) % 180 < 90 else "2",
+                    }) for offset in range(-225, 820)))
+                    # 两次窗内尾车过车，加上两个窗外过车。
+                    flow_path.write_text("\n".join(json.dumps({
+                        "jtll_ddbh": "10", "ycsb_cdbh": 1, "ycsb_xsfx": "1B",
+                        "ts": (base + offset) * 1000,
+                    }) for offset in (-16, 254, 434, 614)))
+                    observations, _ = normalize_raw_feedback(
+                        flow_path, extend_path, None, config, "2023-11-14", base, base + 599,
+                    )
+                    if road == "1300069":
+                        self.assertEqual(observations, [])
+                        continue
+                    self.assertEqual(len(observations), 1)
+                    observed = observations[0]
+                    audit = observed["cycle_evidence"]
+                    self.assertEqual(audit["cycle_observation_decision"]["initial_cycle_count"], 2)
+                    self.assertEqual(audit["selected_cycle_count"], 3)
+                    self.assertEqual(observed["flow_window_green_run_count"], 2)
+                    candidates, stats = build_near_capacity_candidate_samples(observations)
+                    self.assertEqual(stats["accepted_samples"], 1)
+                    sample = candidates["roads"][road]["directions"]["U"]["90"][0]
+                    self.assertEqual(sum(sample["flow"]), 2)
+                    self.assertEqual(sample["window_start"], base)
+
+    def test_crossing_cycle_must_be_observed_consecutive_and_stable(self):
+        from lib.data_ANS.cycle_quality import compress_stage_layers
+
+        # 两个完整周期在 [165, 524]。左邻缺报、换方案或阶段时长跳变时均不能补齐。
+        pair = [(1, 90), (2, 90)] * 2
+        for neighbor in ([(1, 82), (2, 98), (-1, 1)], [(3, 90), (4, 90)],
+                         [(1, 110), (2, 70)], []):
+            with self.subTest(neighbor=neighbor):
+                stamp = 165 - sum(duration for _, duration in neighbor)
+                stages = {stamp - 1: "-1"}
+                for stage, duration in neighbor + pair:
+                    for second in range(stamp, stamp + duration):
+                        stages[second] = str(stage)
+                    stamp += duration
+                stages[stamp] = "-1"
+                cycles, _ = _select_stable_cycles(
+                    compress_stage_layers(stages), [["1", "2"], ["3", "4"]],
+                    0, 599, include_boundary_cycle=True,
+                )
+                self.assertEqual(cycles, [])
+
     def test_uncontrolled_right_turn_lane_is_not_a_capacity_lane(self):
         cross_config = {
             "LaneNo": {
