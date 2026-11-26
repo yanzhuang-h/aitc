@@ -9,6 +9,7 @@ import lib.DQN_Select as selectors
 from lib.AITC_tool import Get_time_map
 from lib import intersection_strategy as strategy
 from lib.road_groups import TONGZHOU_19, TONGZHOU_49, road_group
+from lib.data_ANS.flow_allocator_shadow import record_shadow_comparison, select_pilot_schedule
 from lib.control_functions.global_processors.flow_control import process_flow_intersection
 from lib.control_functions.global_processors.finalization import finalize_plan_values
 
@@ -145,6 +146,81 @@ class PlatformEntryTests(unittest.TestCase):
                 self.assertTrue(report["success"], report)
                 self.assertEqual(plan[:2], expected)
                 self.assertEqual("timing_source" in report, used)
+
+    @patch.dict("os.environ", {"AITC_FLOW_ALLOCATOR_SHADOW_ENABLED": "1",
+                               "AITC_FLOW_ALLOCATOR_PILOT_MODE": "new"}, clear=True)
+    def shared_phase_case(self, road, shared, limited, phases, *, limited_flow=80, turn_flow=40,
+                          turn_table=False, enough_capacity=False, bad_feedback=False, turn_min=20,
+                          forced="1", rotate=False, receiver_max=150):
+        turn = shared + "TL"
+        names = (phases[0], shared, phases[1])
+        cross = {"phase": dict(zip(("1", "2", "3"), names)), "Cycle": [[1, 2, 3]],
+                 "LaneNo": {d: {"1": "1B"} for d in "UDLR"}}
+        cross["LaneNo"][shared]["2"] = "1A"
+        def vector(first, second=0):
+            return [0, first, second] + [0] * 7
+        flow = {1200: {"pass": {d: vector(10) for d in "UDLR"}}}
+        flow[1200]["pass"].update({shared: vector(300, turn_flow), limited: vector(limited_flow)})
+        table = {d: {"48": vector(200)} for d in "UDLR"}
+        table[shared] = {"63": vector(30)}
+        table[limited] = {"48": vector(200 if enough_capacity else 30)}
+        if turn_table:
+            table[turn] = {"63": vector(0, 200)}
+        # 现场反馈周期 132 秒，当前候选 159 秒。调整只使用当前选中方案的两阶段预算。
+        stages = ["0"] if bad_feedback else ["1"] * 42 + ["2"] * 35 + ["3"] * 55
+        extend = {1000 + t: [{"CrossId": road, "curStageNo": stages[t % len(stages)]}] for t in range(600)}
+        program = {"phase": list(names), "min_pass_time": [20, turn_min, 35],
+                   "max_pass_time": [150] * 3, "platform_max_pass_time": [receiver_max, 150, 150]}
+        if rotate:
+            program = {k: v[-1:] + v[:-1] for k, v in program.items()}
+        with tempfile.TemporaryDirectory() as directory:
+            record = record_shadow_comparison(
+                road, [0] * 10, flow, extend, experience_table={road: table},
+                cross_info={road: cross}, road_info={road: {"1": program}},
+                log_directory=directory, runtime_mode="new",
+            )
+        coordinate = {}
+        with patch("lib.data_ANS.flow_allocator_shadow.record_shadow_comparison", return_value=record):
+            current = select_pilot_schedule(road, [0] * 10, flow, extend, coordinate_set=coordinate)
+        plan, report = process_flow_intersection(
+            road, current, {"1": program, "2": program}, 8, lambda rid, state: forced,
+            lambda rid: {}, cold_start_phase_plan=coordinate.get("cold_start_phase_plan"),
+        )
+        self.assertTrue(report["success"], report)
+        return plan[:3], report, record
+
+    def test_shared_green_is_counted_once_on_both_axes_and_in_both_directions(self):
+        for road, shared, limited, phases in (("1700269", "D", "U", ("UD", "LR")),
+                                             ("2703320", "U", "D", ("UD", "LR")),
+                                             ("1700240", "R", "L", ("LR", "UD"))):
+            with self.subTest(shared=shared):
+                plan, report, record = self.shared_phase_case(road, shared, limited, phases)
+                self.assertEqual(record["cold_start"]["status"], "shared_phase_demand_available")
+                self.assertEqual(plan, [74, 37, 48])
+                self.assertEqual(report["served_movement_times"][shared], 111)
+                self.assertEqual(report["unmet_movement_times"], {})
+                self.assertEqual(report["timing_source"], "shared_phase_flow_budget")
+                self.assertEqual(report["shared_phase_transfers"], [{
+                    "borrowed": shared + "TL", "limited": limited, "shared": shared,
+                    "critical_lane_flows": [40, 80], "seconds": 26,
+                }])
+
+    def test_shared_green_respects_measurements_program_and_effective_bounds(self):
+        for kwargs, expected in (
+            ({"turn_min": 55}, [56, 55, 48]),
+            ({"receiver_max": 52}, [52, 59, 48]),
+            ({"rotate": True}, [48, 74, 37]),
+            ({"turn_flow": 120}, [48, 63, 48]),
+            ({"turn_flow": 0}, [48, 30, 48]),
+            ({"turn_table": True}, [48, 63, 48]),
+            ({"enough_capacity": True}, [48, 63, 48]),
+            ({"bad_feedback": True}, [20, 20, 35]),
+            ({"forced": "2"}, [48, 63, 48]),
+        ):
+            with self.subTest(kwargs=kwargs):
+                plan, report, _record = self.shared_phase_case("1700269", "D", "U", ("UD", "LR"), **kwargs)
+                self.assertEqual(plan, expected)
+                self.assertEqual("shared_phase_transfers" in report, bool(kwargs.keys() & {"turn_min", "receiver_max", "rotate"}))
 
     def test_new_default_program_and_forced_program_survive_finalization(self):
         road = "999999"
