@@ -67,19 +67,22 @@ class VideoExpert:
                                 for event in events[DataKind.FLOW])
             if invalid_lanes:
                 view.missing_fields.append("flow.ycsb_cdbh")
-            vectors, maps = cache_processor.process_flow_data(
+            vectors, maps, counts = cache_processor.aggregate_flow(
                 [event.payload for event in events[DataKind.FLOW]], lambdas,
+                window_seconds=self.datahub.cache.windows[DataKind.FLOW], as_of=observation.current_time,
             )
             flow_map = maps.get(intersection_id, {})
             counted = _counted_flow(flow_map)
             if counted and not invalid_lanes:
                 observation.traffic_vector = vectors[intersection_id]
                 observation.flow_map = flow_map
-            degraded = invalid_lanes or counted != len(events[DataKind.FLOW])
+            degraded = invalid_lanes or counted + counts["outside_event_window"] != len(events[DataKind.FLOW])
             short_events = [event.payload for event in events[DataKind.FLOW]
                             if observation.current_time - event.received_at < self.flow_duration_seconds]
             if short_events:
-                short_vectors, short_maps = cache_processor.process_flow_data(short_events, lambdas)
+                short_vectors, short_maps = cache_processor.process_flow_data(
+                    short_events, lambdas, window_seconds=self.flow_duration_seconds, as_of=observation.current_time,
+                )
                 if (_counted_flow(short_maps.get(intersection_id, {}))
                         and all(_lane_valid(data.get("ycsb_cdbh"), width) for data in short_events)):
                     observation.traffic_vector_duration2 = short_vectors[intersection_id]

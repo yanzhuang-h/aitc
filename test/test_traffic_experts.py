@@ -90,6 +90,16 @@ class TrafficExpertTest(unittest.TestCase):
         self.assertEqual(observation.stage_map, expected_stage[VIDEO_INTERSECTION])
         self.assertEqual(observation.extend_map, expected_extend[VIDEO_INTERSECTION])
 
+    def test_video_counts_online_passages_in_the_same_windows_as_dispatch(self):
+        for age in (20, 45, 900):
+            self.ingest(DataKind.FLOW, flow_payload(detector="110132", timestamp=int((NOW - age) * 1000)))
+        self.ingest(DataKind.QUEUE, queue_payload(detector="110132"))
+        state = VideoExpert(self.hub, flow_duration_seconds=30).extract("2704740")
+        self.assertEqual(state.confidence, 1)
+        self.assertEqual(sum(state.observation.traffic_vector), 2)
+        self.assertEqual(sum(state.observation.traffic_vector_duration2), 1)
+        self.assertEqual(set(state.observation.flow_map), {str(int(NOW - 20)), str(int(NOW - 45))})
+
     def test_video_ignores_old_full_snapshot_and_other_source_fields(self):
         self.hub.capture(IntersectionControlRequest(
             cross_id=VIDEO_INTERSECTION, current_time=NOW - 600,

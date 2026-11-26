@@ -3,10 +3,14 @@
 import json
 from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
 import Lambdas
 
 from datahub import cache_processor
+from datahub.classifier import DataKind
+from datahub.memory.short_term import ShortTermMemory
+from datahub.runtime_processor import RuntimeDataProcessor
 
 
 class CacheProcessorTest(unittest.TestCase):
@@ -19,6 +23,35 @@ class CacheProcessorTest(unittest.TestCase):
         record = flow_map["1300068"]["1700000000"]
         self.assertEqual(record["pass"]["L"][0], 1)
         self.assertEqual(record["count"]["L"], 1)
+
+    def test_online_flow_uses_passage_time_in_both_runtime_windows(self):
+        now_ms = 1_795_676_190_500
+        cache = ShortTermMemory()
+        processor = RuntimeDataProcessor(cache, Lambdas)
+        # 全部刚到达。20 秒延迟仍在两窗内，两个边界相差 1 毫秒。
+        ages_ms = [0, 20_000, 29_999, 30_000, 599_999, 600_000, 690_000, -1]
+        detectors = {"1700125": 110029, "2704740": 110132, "2702794": 110248, "1300068": 1}
+        with patch("time.time", return_value=now_ms / 1000):
+            for detector in detectors.values():
+                for age in ages_ms:
+                    cache.add(DataKind.FLOW, {
+                        "jtll_ddbh": detector, "ycsb_cdbh": 0, "ts": now_ms - age,
+                    })
+            with self.assertLogs("ProcessCacheData", level="INFO") as logs:
+                full, buckets = processor.flow()
+            short, _ = processor.flow_duration(30)
+            self.assertEqual(len(processor.snapshot()["flow"]), len(ages_ms) * len(detectors))
+        summary = json.loads(next(message.split("flow_aggregation ", 1)[1]
+                                  for message in logs.output if "flow_aggregation " in message))
+        self.assertEqual(summary["window_seconds"], 600)
+        self.assertEqual(summary["outside_event_window_by_road"], {"1700125": 3, "2704740": 3, "2702794": 3})
+        for road in ("1700125", "2704740", "2702794"):
+            with self.subTest(road=road):
+                self.assertEqual(sum(full[road]), 5)
+                self.assertEqual(sum(short[road]), 3)
+                self.assertEqual(sum(sum(b["count"].values()) for b in buckets[road].values()), 5)
+        self.assertEqual(sum(full["1300068"]), len(ages_ms))
+        self.assertEqual(sum(short["1300068"]), len(ages_ms))
 
     def test_bad_flow_record_does_not_discard_later_valid_records(self):
         good = {"jtll_ddbh": "1", "ycsb_cdbh": "0", "ts": 1_700_000_000_000}

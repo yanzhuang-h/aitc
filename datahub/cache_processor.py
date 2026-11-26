@@ -3,25 +3,34 @@ from datetime import datetime, timedelta
 import json
 import copy
 import logging
-# 设置日志记录器
+import time
+
+from lib.intersection_strategy import supports_online_experience_growth
+
 logger = logging.getLogger("ProcessCacheData")
-# 设置日志级别
-def process_flow_data(cache, lambdas_module):
-    """
-    处理600秒缓存内的所有流量数据，更新对应路口的流量统计。
-    :param flow_data_list: 流量数据列表，每个元素包含 'jtll_ddbh' 和其他字段。
-    :return: 更新后的四个路口的二维流量统计数组。
-    """
-    flow_map=copy.deepcopy(lambdas_module.map_lambda)
-    logger.info("Processing flow data...")
-    
+
+
+def process_flow_data(cache, lambdas_module, *, window_seconds=None, as_of=None):
+    """返回路口流量向量和按过车秒聚合的车道流量。"""
+    vectors, flow_map, _ = aggregate_flow(
+        cache, lambdas_module, window_seconds=window_seconds, as_of=as_of,
+    )
+    return vectors, flow_map
+
+
+def aggregate_flow(cache, lambdas_module, *, window_seconds=None, as_of=None):
+    """聚合车道流量并返回处理计数。指定窗长时，在线路口按 FLOW.ts 取左开右闭区间。"""
+    flow_map = copy.deepcopy(lambdas_module.map_lambda)
+    if window_seconds is not None:
+        end_ms = int((time.time() if as_of is None else as_of) * 1000)
+        start_ms = end_ms - window_seconds * 1000
     location_to_intersection = lambdas_module.location_to_intersection_lambda
     # 重置流量统计 顺序LRUD
     intersection_flow = copy.deepcopy(lambdas_module.intersection_flow_lambda)
 
-
     counters = collections.Counter()
     accepted_by_road = collections.Counter()
+    outside_by_road = collections.Counter()
     for flow_data in cache:
         counters["input_records"] += 1
         try:
@@ -31,7 +40,7 @@ def process_flow_data(cache, lambdas_module):
                 counters["invalid_lane"] += 1
                 continue
             cdbh = int(raw_lane)
-            start_time_second = str(int(flow_data["ts"]) // 1000)
+            passage_ms = int(flow_data["ts"])
             mapping = location_to_intersection.get(ddbh)
             if mapping is None:
                 counters["unmapped_detector"] += 1
@@ -50,6 +59,12 @@ def process_flow_data(cache, lambdas_module):
             if cdbh < 0 or cdbh >= len(lanes):
                 counters["invalid_lane"] += 1
                 continue
+            if (window_seconds is not None and not start_ms < passage_ms <= end_ms
+                    and supports_online_experience_growth(intersection_id)):
+                counters["outside_event_window"] += 1
+                outside_by_road[intersection_id] += 1
+                continue
+            start_time_second = str(passage_ms // 1000)
             if start_time_second not in flow_map[intersection_id]:
                 flow_map[intersection_id][start_time_second] = copy.deepcopy(template)
             bucket = flow_map[intersection_id][start_time_second]
@@ -62,12 +77,14 @@ def process_flow_data(cache, lambdas_module):
             # 单条异常记录不能中断其余缓存的统计，避免后续路口被统计为假零流量。
             counters["malformed_record"] += 1
             continue
-    logger.info("flow_aggregation %s", json.dumps({
-        "counts": dict(counters), "accepted_by_road": dict(accepted_by_road),
-    }, separators=(",", ":")))
-    # 返回最终的二维流量统计数组
+    summary = {"counts": dict(counters), "accepted_by_road": dict(accepted_by_road)}
+    if window_seconds is not None:
+        summary["window_seconds"] = window_seconds
+    if outside_by_road:
+        summary["outside_event_window_by_road"] = dict(outside_by_road)
+    logger.info("flow_aggregation %s", json.dumps(summary, separators=(",", ":")))
+    return intersection_flow, flow_map, counters
 
-    return intersection_flow,flow_map
 
 def process_queue_data(cache, lambdas_module):
     logger.info("Processing queue data...")
