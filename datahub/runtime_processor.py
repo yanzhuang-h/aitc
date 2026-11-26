@@ -24,12 +24,14 @@ class RuntimeDataProcessor:
 
     def flow(self):
         return cache_processor.process_flow_data(
-            self.cache.recent_data(DataKind.FLOW), self.lambdas
+            self.cache.recent_data(DataKind.FLOW), self.lambdas,
+            window_seconds=self.cache.windows[DataKind.FLOW],
         )
 
     def flow_duration(self, duration_seconds: int):
         return cache_processor.process_flow_data(
-            self.cache.duration_data(DataKind.FLOW, duration_seconds), self.lambdas
+            self.cache.duration_data(DataKind.FLOW, duration_seconds), self.lambdas,
+            window_seconds=duration_seconds,
         )
 
     def queue(self):
