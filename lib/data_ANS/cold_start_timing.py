@@ -3,27 +3,21 @@
 from statistics import median
 
 from lib.control_functions.global_processors.phase_adapter import (
-    allocate_phase_budget, allocate_phase_times, complete_phase_cycle, phase_bounds, shared_phase_indexes,
+    allocate_phase_budget, allocate_phase_times, complete_phase_cycle, matching_phase_offsets,
+    phase_bounds, shared_phase_indexes,
 )
 from lib.data_ANS.lane_policy import configured_movement_lane_policy
 from lib.data_ANS.phase_definitions import PHASE_DIRECTION_MAP
 
 
-def _matching_program_bounds(signature, road_programs):
+def _matching_program_bounds(names, road_programs):
     exact, rotated = [], []
     for program, config in road_programs.items():
         phases = list(config.get("phase", [])[:8])
         while phases and not phases[-1]:
             phases.pop()
-        configured = [sorted(PHASE_DIRECTION_MAP.get(phase, ())) for phase in phases]
-        if configured == signature:
-            exact.append((str(program), config, 0))
-        elif len(configured) == len(signature):
-            rotated.extend(
-                (str(program), config, offset)
-                for offset in range(1, len(configured))
-                if configured[offset:] + configured[:offset] == signature
-            )
+        for offset in matching_phase_offsets(phases, names):
+            (exact if offset == 0 else rotated).append((str(program), config, offset))
 
     # 优先沿用同起点方案。循环起点不同时，时长上下限随对应阶段一起移动。
     matches = []
@@ -62,8 +56,7 @@ def observed_cycle_fallback(cycles, cross_config, road_programs, flow, decisions
     movements = [set(PHASE_DIRECTION_MAP.get(name, ())) for name in names]
     if any(not directions for directions in movements):
         return {}, {"status": "non_vehicle_phase_requires_program_plan"}
-    signature = [sorted(directions) for directions in movements]
-    matches = _matching_program_bounds(signature, road_programs)
+    matches = _matching_program_bounds(names, road_programs)
     if not matches:
         return {}, {"status": "no_matching_program_bounds"}
     lows = [max(item[1][i] for item in matches) for i in range(len(names))]
@@ -90,7 +83,8 @@ def observed_cycle_fallback(cycles, cross_config, road_programs, flow, decisions
     if not cold:
         if pairs:
             # 反馈确认阶段布局。实际可转移的秒数取自本批选中方案，保留其余阶段的配时。
-            return {}, {"status": "shared_phase_demand_available", "matching_programs": program_ids, **shared_audit}
+            return {}, {"status": "shared_phase_demand_available", "matching_programs": program_ids,
+                        "phase_names": names, **shared_audit}
         return {}, {"status": "usable_experience_preserved"}
     if not any(decision.get("requested_flow", 0) > 0 for decision in decisions.values()):
         return {}, {"status": "no_positive_controlled_flow"}

@@ -9,6 +9,37 @@ import math
 from lib.data_ANS.phase_definitions import PHASE_DIRECTION_MAP
 
 
+def matching_phase_offsets(configured, observed):
+    """返回配置周期转到反馈起点的偏移，同义相位按放行方向匹配。"""
+    if len(configured) != len(observed):
+        return []
+    configured = [frozenset(PHASE_DIRECTION_MAP.get(name, ())) for name in configured]
+    observed = [frozenset(PHASE_DIRECTION_MAP[name]) for name in observed]
+    if configured == observed:
+        return [0]
+    return [i for i in range(1, len(configured))
+            if configured[i:] + configured[:i] == observed]
+
+
+def project_observed_green(phase_plan, selected_phases):
+    """只累计当前方案也有的放行阶段，无法对应的方向沿用观测前估算。"""
+    observed = [frozenset(PHASE_DIRECTION_MAP[name]) for name in phase_plan["phase_names"]]
+    selected = [frozenset(PHASE_DIRECTION_MAP[name]) for name in selected_phases]
+    repeats, remainder = divmod(len(observed), len(selected))
+    if repeats <= 1 or remainder or not matching_phase_offsets(selected_phases * repeats, phase_plan["phase_names"]):
+        repeats = 1
+    common = {group for group in selected if selected.count(group) * repeats == observed.count(group)}
+    times = dict(phase_plan["base_direction_times"])
+    for direction in times:
+        required = {group for group in selected if direction in group}
+        if required and required <= common:
+            total = sum(seconds for group, seconds in zip(observed, phase_plan["observed_phase_times"])
+                        if group in required)
+            # 反馈为当前完整周期的多次重复时，取每圈平均绿时，按整秒四舍五入。
+            times[direction] = (total + repeats // 2) // repeats
+    return times
+
+
 def phase_bounds(state_config):
     phases = list(state_config["phase"][:8])
     active = [index for index, name in enumerate(phases) if name]

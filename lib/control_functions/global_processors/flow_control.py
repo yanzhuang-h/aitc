@@ -6,7 +6,9 @@ from infra.logging import decision_batch_id
 
 from lib.road_groups import road_group
 from lib.intersection_strategy import uses_platform_phase_timing, program_id_override
-from lib.control_functions.global_processors.phase_adapter import allocate_phase_times, phase_bounds, complete_phase_cycle
+from lib.control_functions.global_processors.phase_adapter import (
+    allocate_phase_times, complete_phase_cycle, matching_phase_offsets, phase_bounds, project_observed_green,
+)
 
 LOGGER = logging.getLogger("FlowControl")
 
@@ -133,6 +135,16 @@ def _process_platform_intersection(cross_id, current_plan, road_config, hour,
             raise ValueError("direction vector must contain ten slots")
         directions = ("U", "D", "L", "R", "UTL", "DTL", "LTL", "RTL")
         demand = dict(zip(directions, current_plan[:8]))
+        phase_plan = None
+        if cold_start_phase_plan and current_plan == cold_start_phase_plan["direction_vector"]:
+            observed = cold_start_phase_plan
+            phases, _, _ = phase_bounds(road_config[state])
+            if state in observed["program_ids"] and matching_phase_offsets(phases, observed["phase_names"]):
+                phase_plan = observed
+            elif "base_direction_times" in observed:
+                demand.update(project_observed_green(observed, phases))
+                report.update(timing_source="selected_program_stage_projection",
+                              cold_start_programs=observed["program_ids"])
         if not any(current_plan[:8]):
             # 时刻表按默认方案排列，不能将其位置时间套给相位顺序不同的强制方案。
             if state == default_state:
@@ -149,12 +161,6 @@ def _process_platform_intersection(cross_id, current_plan, road_config, hour,
                 times, audit = allocate_phase_times(demand, road_config[state])
                 report["fallback"] = "forced_program_minimums"
         else:
-            if (cold_start_phase_plan is not None
-                    and state in cold_start_phase_plan["program_ids"]
-                    and current_plan == cold_start_phase_plan["direction_vector"]):
-                phase_plan = cold_start_phase_plan
-            else:
-                phase_plan = None
             times, audit = allocate_phase_times(demand, road_config[state], phase_plan=phase_plan)
         plan = times + [0] * (10 - len(times))
         plan[9] = int(state)

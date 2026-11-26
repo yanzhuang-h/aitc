@@ -887,6 +887,8 @@ def allocate_from_runtime_data(
                  for direction in DIRECTIONS}, result["decisions"],
                 min_green_time=min_green_time, max_green_time=max_green_time,
             )
+            if updates:
+                cold_start["base_direction_times"] = {direction: result["times"][direction] for direction in updates}
             for direction, green in updates.items():
                 result["times"][direction] = green
                 decision = result["decisions"][direction]

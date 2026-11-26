@@ -147,6 +147,83 @@ class PlatformEntryTests(unittest.TestCase):
                 self.assertEqual(plan[:2], expected)
                 self.assertEqual("timing_source" in report, used)
 
+
+    @patch.dict("os.environ", {"AITC_FLOW_ALLOCATOR_SHADOW_ENABLED": "1",
+                               "AITC_FLOW_ALLOCATOR_PILOT_MODE": "new"}, clear=True)
+    def test_observed_stage_demand_follows_its_program_to_dispatch(self):
+        road = "2702794"
+        names = ["LR", "L", "LRL", "UD", "UDL"]
+        selected = {**config(["LR", "LRL", "UD", "UDL"]), "min_pass_time": [50, 40, 50, 40]}
+        observed = {**config(names), "min_pass_time": [50, 50, 40, 50, 40]}
+        states = {"1": selected, "3": observed}
+        cross = {"phase": {str(i+1): name for i, name in enumerate(names)}, "Cycle": [[1, 2, 3, 4, 5]],
+                 "LaneNo": {d: {"1": "1B", "2": "1A"} for d in "UDLR"}}
+        pattern = [i+1 for i, duration in enumerate(observed["min_pass_time"]) for _ in range(duration // 2)]
+        extend = {1000+t: [{"CrossId": road, "curStageNo": str(pattern[t % len(pattern)])}]
+                  for t in range(600)}
+        flow = {1200: {"pass": {d: [0, 60, 10]+[0]*7 for d in "UDLR"}}}
+        for table_time in (None, 40, 75):
+            table = {"U": {str(table_time): [0, 20]+[0]*8}} if table_time else {}
+            north_south = max(50, table_time or 0)
+            with self.subTest(table_time=table_time), tempfile.TemporaryDirectory() as directory:
+                record = record_shadow_comparison(
+                    road, [0]*10, flow, extend, experience_table={road: table},
+                    cross_info={road: cross}, road_info={road: states}, log_directory=directory, runtime_mode="new",
+                )
+                self.assertEqual(record["selected_schedule_source"], "new")
+                self.assertEqual(record["cold_start"]["matching_programs"], ["3"])
+                coordinate = {}
+                with patch("lib.data_ANS.flow_allocator_shadow.record_shadow_comparison", return_value=record):
+                    current = select_pilot_schedule(road, [0]*10, flow, extend, coordinate_set=coordinate)
+                def dispatch(program, programs=states, vector=current):
+                    return process_flow_intersection(
+                        road, vector, programs, 17, lambda _, default: program, lambda _: {},
+                        cold_start_phase_plan=coordinate.get("cold_start_phase_plan"),
+                    )
+                matched, _ = dispatch("3")
+                self.assertEqual(matched[:5], [50, 50, 40, north_south, 40])
+                plan, report = dispatch("1")
+                self.assertEqual(plan[:4], [50, 40, north_south, 40])
+                self.assertEqual(plan[9], 1)
+                self.assertEqual(report["cold_start_programs"], ["3"])
+                # 同一方案在热更新后也可能具有不同的阶段布局。
+                replaced, _ = dispatch("3", {"1": selected, "3": selected})
+                self.assertEqual(replaced[:4], plan[:4])
+                # 独立提供的新方向向量由正常的阶段适配处理。
+                override, _ = dispatch("1", vector=[65]*8+[0, 0])
+                self.assertEqual(override[:4], [65]*4)
+
+    def test_two_observed_rounds_supply_one_round_of_selected_program(self):
+        current = [70, 0, 101, 101, 70, 0, 0, 0, 0, 0]
+        observed = {"direction_vector": current.copy(), "program_ids": ["3"],
+                    "phase_names": ["LR", "U", "LR", "U"], "observed_phase_times": [61, 35, 40, 35],
+                    "base_direction_times": {"U": 30, "UTL": 30, "L": 30, "R": 30}}
+        plan, _ = process_flow_intersection(
+            "1700035", current, {"1": config(["U", "RL"])}, 17,
+            lambda _, state: state, lambda _: {}, cold_start_phase_plan=observed,
+        )
+        self.assertEqual(plan[:2], [35, 51])
+
+    def test_other_program_keeps_only_traceable_stage_durations(self):
+        phases = ["LR", "L", "UD"]
+        current = [65, 65, 112, 70, 0, 0, 42, 0, 0, 0]
+        observed = {"direction_vector": current.copy(), "program_ids": ["3"], "phase_names": phases,
+                    "observed_phase_times": [70, 42, 65],
+                    "base_direction_times": {"U": 37, "D": 37, "L": 30, "R": 30, "LTL": 30}}
+        for selected, expected in (
+            (["DU", "LR"], [65, 70]),                 # 删掉西单放，东西、南北共放仍能对应
+            (["UD", "RL", "L"], [65, 70, 42]),        # 循环起点与阶段别名不同
+            (["UD", "LR", "LR"], [65, 15, 15]),       # 一次反馈无法定出两个重复阶段的时长
+        ):
+            with self.subTest(selected=selected):
+                result, report = process_flow_intersection(
+                    "2702794", current, {"1": config(selected), "3": config(phases)}, 8,
+                    lambda _, default: "1", lambda _: {}, cold_start_phase_plan=observed,
+                )
+                self.assertTrue(report["success"], report)
+                self.assertEqual(result[:len(selected)], expected)
+                self.assertEqual(report["timing_source"], "selected_program_stage_projection")
+
     @patch.dict("os.environ", {"AITC_FLOW_ALLOCATOR_SHADOW_ENABLED": "1",
                                "AITC_FLOW_ALLOCATOR_PILOT_MODE": "new"}, clear=True)
     def shared_phase_case(self, road, shared, limited, phases, *, limited_flow=80, turn_flow=40,
