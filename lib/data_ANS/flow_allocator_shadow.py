@@ -484,13 +484,16 @@ def select_pilot_schedule(
         cold = record["cold_start"]
         times = cold.get("allocated_phase_times", [])
         plan = {}
+        if "base_direction_times" in cold:
+            plan.update(base_direction_times=cold["base_direction_times"], observed_phase_times=times)
         if times and cold["cold_phase_indexes"] == list(range(len(times))):
             # 方向累计绿时无法反推出重复相位各自的预算。
-            plan.update(phase_names=cold["phase_names"], phase_times=times)
+            plan["phase_times"] = times
         if cold.get("shared_phase_demands"):
             plan["shared_phase_demands"] = cold["shared_phase_demands"]
         if plan:
             coordinate_set["cold_start_phase_plan"] = {
-                **plan, "program_ids": cold["matching_programs"], "direction_vector": selected.copy(),
+                **plan, "program_ids": cold["matching_programs"], "phase_names": cold["phase_names"],
+                "direction_vector": selected.copy(),
             }
     return selected
