@@ -10,55 +10,38 @@ ACK and downstream evidence are integrated.
 import argparse
 import json
 import os
+import sys
 import tempfile
 from collections import Counter, defaultdict
+from pathlib import Path
 
-try:
-    from lib.data_ANS.cycle_quality import (
-        DIRECTIONS,
-        MAX_ADJACENT_STAGE_CHANGE_SECONDS,
-        MIN_CONSECUTIVE_CYCLES,
-        PHASE_DIRECTION_MAP,
-        WINDOW_SECONDS,
-        centered_observation_bounds,
-        compress_stage_layers,
-        cycle_observation_expansion_decision,
-        find_complete_cycles,
-        group_consecutive_same_pattern_cycles,
-        split_cycle_group_on_stage_change,
-    )
-    from lib.data_ANS.experience_candidate_audit import ExperienceCandidateAudit
-    from lib.data_ANS.experience_release import MIN_GREEN_TIME, MAX_GREEN_TIME
-    from lib.data_ANS.lane_policy import (
-        classify_lane_type,
-        configured_movement_lane_policy,
-        policy_metadata,
-        raw_movement_direction,
-    )
-    from lib.data_ANS.raw_data_cleaning import clean_training_inputs
-except ModuleNotFoundError:  # Supports direct execution from this directory.
-    from cycle_quality import (
-        DIRECTIONS,
-        MAX_ADJACENT_STAGE_CHANGE_SECONDS,
-        MIN_CONSECUTIVE_CYCLES,
-        PHASE_DIRECTION_MAP,
-        WINDOW_SECONDS,
-        centered_observation_bounds,
-        compress_stage_layers,
-        cycle_observation_expansion_decision,
-        find_complete_cycles,
-        group_consecutive_same_pattern_cycles,
-        split_cycle_group_on_stage_change,
-    )
-    from experience_candidate_audit import ExperienceCandidateAudit
-    from experience_release import MIN_GREEN_TIME, MAX_GREEN_TIME
-    from lane_policy import (
-        classify_lane_type,
-        configured_movement_lane_policy,
-        policy_metadata,
-        raw_movement_direction,
-    )
-    from raw_data_cleaning import clean_training_inputs
+# 支持在仓库内直接执行该脚本，与模块入口使用同一套路口登记。
+if not __package__:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+
+from lib.intersection_strategy import supports_online_experience_growth
+from lib.data_ANS.cycle_quality import (
+    DIRECTIONS,
+    MAX_ADJACENT_STAGE_CHANGE_SECONDS,
+    MIN_CONSECUTIVE_CYCLES,
+    PHASE_DIRECTION_MAP,
+    WINDOW_SECONDS,
+    centered_observation_bounds,
+    compress_stage_layers,
+    cycle_observation_expansion_decision,
+    find_complete_cycles,
+    group_consecutive_same_pattern_cycles,
+    split_cycle_group_on_stage_change,
+)
+from lib.data_ANS.experience_candidate_audit import ExperienceCandidateAudit
+from lib.data_ANS.experience_release import MIN_GREEN_TIME, MAX_GREEN_TIME
+from lib.data_ANS.lane_policy import (
+    classify_lane_type,
+    configured_movement_lane_policy,
+    policy_metadata,
+    raw_movement_direction,
+)
+from lib.data_ANS.raw_data_cleaning import clean_training_inputs
 
 
 LANE_COUNT = 10
@@ -170,22 +153,27 @@ def _select_nearest_three(cycles, window_start, window_end):
     return list(min(candidates, key=lambda value: value[:2])[2])
 
 
-def _select_stable_cycles(layers, patterns, window_start, window_end):
+def _select_stable_cycles(layers, patterns, window_start, window_end, *, include_boundary_cycle=False):
     cycles = find_complete_cycles(layers, patterns, window_start, window_end)
     observation_start = int(window_start)
     observation_end = int(window_end)
     expansion = cycle_observation_expansion_decision(cycles)
-    if expansion["should_expand"]:
-        observation_start, observation_end = centered_observation_bounds(
-            window_start,
-            window_end,
-        )
-        cycles = find_complete_cycles(
-            layers,
-            patterns,
-            observation_start,
-            observation_end,
-        )
+    check_boundary = (include_boundary_cycle and not expansion["should_expand"]
+                      and len(cycles) == MIN_CONSECUTIVE_CYCLES - 1)
+    if expansion["should_expand"] or check_boundary:
+        start, end = centered_observation_bounds(window_start, window_end)
+        extended = find_complete_cycles(layers, patterns, start, end)
+        if check_boundary:
+            # 只补与流量窗相交的邻周期。两个窗内周期必须原样存在于同一组三连周期中。
+            extended = [cycle for cycle in extended
+                        if cycle["end"] >= window_start and cycle["start"] <= window_end]
+            inside = [cycle for cycle in extended
+                      if window_start <= cycle["start"] and cycle["end"] <= window_end]
+            if inside == cycles and len(extended) > len(inside):
+                expansion.update(should_expand=True, reason="adjacent_cycle_crosses_flow_window")
+        if expansion["should_expand"]:
+            observation_start, observation_end = start, end
+            cycles = extended
 
     pattern_groups = group_consecutive_same_pattern_cycles(cycles)
     structural_groups = [
@@ -634,6 +622,7 @@ def normalize_raw_feedback(
     for cross_id in target_cross_ids:
         cross_config = cross_info[cross_id]
         patterns = _cycle_patterns(cross_config)
+        include_boundary_cycle = supports_online_experience_growth(cross_id)
         cross_summary = Counter()
         cross_report = {"cycle_configured": bool(patterns), "windows": []}
         layers = compress_stage_layers(clean_extend.get(cross_id, {}))
@@ -651,6 +640,7 @@ def normalize_raw_feedback(
                     patterns,
                     window_start,
                     window_end,
+                    include_boundary_cycle=include_boundary_cycle,
                 )
                 window_report = {
                     "window_start": window_start,
