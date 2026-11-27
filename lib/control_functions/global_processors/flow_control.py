@@ -131,7 +131,9 @@ def _controller_timing(config, current_plan, evidence, phase_plan, timestamp, re
     missing = {}
     if not any(current_plan[:8]):
         reason = "empty_direction_plan"
-    elif evidence and current_plan == evidence["direction_vector"]:
+    elif evidence is None:
+        reason = "flow_evidence_unavailable"
+    elif current_plan == evidence["direction_vector"]:
         for index, phase in enumerate(phases):
             _, gaps = phase_flow_evidence(phase, evidence["movement_flows"])
             if gaps:

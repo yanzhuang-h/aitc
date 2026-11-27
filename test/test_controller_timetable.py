@@ -60,11 +60,22 @@ class ControllerTimetableTests(TestCase):
         for clock, expected in (("2026-11-27T06:59", [28, 53]), ("2026-11-27T07:00", [58, 42]),
                                 ("2026-11-27T09:29", [58, 42]), ("2026-11-27T09:30", [36, 40]),
                                 ("2026-11-28T08:00", [28, 53]), ("2026-11-28T23:30", [40, 36]),
-                                ("2026-10-01T06:14", [40, 36]), ("2026-10-01T06:15", [28, 53])):
+                                ("2026-11-29T06:14", [40, 36]), ("2026-11-29T06:15", [28, 53]),
+                                ("2026-10-01T23:30", [40, 36]), ("2026-10-02T06:14", [40, 36])):
             with self.subTest(clock=clock):
                 self.assertEqual(self.plan(clock)[0], expected)
         del self.config["controller_periods"]
         self.assertEqual(self.plan()[0], [28, 53])
+
+    def test_friday_night_period_continues_on_saturday_and_no_evidence_uses_reference(self):
+        self.periods["workday"].append(period("23:00", "02:15", 64, 36))
+        plan, report = process_flow_intersection(
+            "1700035", self.vector, self.plans, 1, lambda _, state: state, lambda _: {},
+            decision_timestamp=timestamp("2026-11-28T01:30"),
+        )
+        self.assertEqual(plan[:2], [64, 36])
+        self.assertEqual(report["controller_period"]["day_type"], "workday")
+        self.assertEqual(report["reference_reason"], "flow_evidence_unavailable")
 
     def test_forced_program_uses_own_reference_and_effective_bounds(self):
         self.plans["2"] = {**self.config, "phase": ["U", "LR"], "platform_max_pass_time": [45, 100],

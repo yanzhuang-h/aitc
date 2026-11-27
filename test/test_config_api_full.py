@@ -94,6 +94,8 @@ class ConfigApiTestCase(unittest.TestCase):
             {"workday": [{"start": "07:00", "end": "09:30", "phase_times": [82, 30]}]},
             {"workday": [{"start": "07:00", "end": "09:30", "phase_times": [82, True, 50]}]},
             {"workday": [*original["workday"], {"start": "23:30", "end": "07:01", "phase_times": [82, 30, 50]}]},
+            {"workday": original["workday"], "weekend": [
+                {"start": "23:30", "end": "07:01", "phase_times": [82, 30, 50]}]},
         ):
             with self.subTest(invalid=invalid):
                 program["controller_periods"] = invalid
