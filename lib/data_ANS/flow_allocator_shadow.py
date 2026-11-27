@@ -479,8 +479,19 @@ def select_pilot_schedule(
     if not isinstance(record, dict):
         return legacy_vector
     selected = _schedule_vector(record.get("selected_schedule", legacy_vector))
-    if (coordinate_set is not None and record.get("selected_schedule_source") == "new"
-            and uses_platform_phase_timing(road_id)):
+    if coordinate_set is not None and mode == "new" and uses_platform_phase_timing(road_id):
+        if record.get("status") == "ok":
+            coordinate_set["platform_flow_evidence"] = {
+                "direction_vector": selected.copy(),
+                "movement_flows": {d: row["requested_flow"] for d, row in record["decisions"].items()
+                                   if row["lane_indexes"]},
+                "input_issue": record.get("selection_fallback_reason") or (
+                    "insufficient_stable_stage_feedback"
+                    if record["cold_start"]["status"] == "insufficient_stable_stage_feedback" else None
+                ),
+            }
+        if record.get("selected_schedule_source") != "new":
+            return selected
         cold = record["cold_start"]
         times = cold.get("allocated_phase_times", [])
         plan = {}
@@ -489,6 +500,7 @@ def select_pilot_schedule(
         if times and cold["cold_phase_indexes"] == list(range(len(times))):
             # 方向累计绿时无法反推出重复相位各自的预算。
             plan["phase_times"] = times
+            plan["flow_weights"] = cold.get("flow_weights")
         if cold.get("shared_phase_demands"):
             plan["shared_phase_demands"] = cold["shared_phase_demands"]
         if plan:

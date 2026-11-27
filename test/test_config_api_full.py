@@ -78,6 +78,33 @@ class ConfigApiTestCase(unittest.TestCase):
         status, body = config_api.handle_config_request("GET", "/road_info/1300229")
         self.assertIn("0", body)
 
+    def test_controller_periods_round_trip_reject_invalid_updates_and_clear(self):
+        program = _road_state()
+        original = {"workday": [{"start": "07:00", "end": "09:30", "phase_times": [82, 30, 50]}]}
+        program["controller_periods"] = original
+        payload = {"Cross_id": "1300229", "road_info": {"1": program}}
+        self.assertEqual(self._post("/road_info/update", payload)[1]["status"], "success")
+        def readback():
+            return config_api.handle_config_request("GET", "/road_info/1300229")[1]["1"]
+
+        self.assertEqual(readback()["controller_periods"], original)
+        for invalid in (
+            {"weekday": []},
+            {"workday": [{"start": "09:30", "end": "25:00", "phase_times": [82, 30, 50]}]},
+            {"workday": [{"start": "07:00", "end": "09:30", "phase_times": [82, 30]}]},
+            {"workday": [{"start": "07:00", "end": "09:30", "phase_times": [82, True, 50]}]},
+            {"workday": [*original["workday"], {"start": "23:30", "end": "07:01", "phase_times": [82, 30, 50]}]},
+            {"workday": original["workday"], "weekend": [
+                {"start": "23:30", "end": "07:01", "phase_times": [82, 30, 50]}]},
+        ):
+            with self.subTest(invalid=invalid):
+                program["controller_periods"] = invalid
+                self.assertEqual(self._post("/road_info/update", payload)[1]["status"], "error")
+                self.assertEqual(readback()["controller_periods"], original)
+        del program["controller_periods"]
+        self.assertEqual(self._post("/road_info/update", payload)[1]["status"], "success")
+        self.assertNotIn("controller_periods", readback())
+
     def test_road_info_delete_dry_run_and_real(self):
         payload = {"Cross_id": "1300229", "road_info": {"0": _road_state()}}
         self._post("/road_info/update", payload)

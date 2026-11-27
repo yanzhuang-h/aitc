@@ -2,6 +2,8 @@ import copy
 import os
 import threading
 
+from lib.controller_timetable import validate_controller_periods
+from lib.control_functions.global_processors.phase_adapter import phase_bounds
 from lib._local_json_store import read_json_object, write_json_object
 
 
@@ -62,6 +64,11 @@ def _normalize_road_info(payload):
                 state_config[field],
                 f"road_info[{state_key}].{field}",
             )
+        if "controller_periods" in state_config:
+            periods = state_config["controller_periods"]
+            phases, _, _ = phase_bounds(normalized_state)
+            validate_controller_periods(periods, len(phases))
+            normalized_state["controller_periods"] = copy.deepcopy(periods)
         normalized[state_key] = normalized_state
 
     return normalized

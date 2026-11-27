@@ -126,6 +126,15 @@ class ColdStartTimingTests(unittest.TestCase):
         self.assertEqual(result["times"]["U"], 80)
         self.assertEqual(result["times"]["D"], 80)
 
+    def test_partial_phase_can_gain_but_cannot_donate_its_feedback_green(self):
+        for counts, expected in (((0, 80, 10, 5), [100, 20]), ((0, 1, 80, 40), [80, 40])):
+            with self.subTest(counts=counts):
+                audit = self.evaluate(counts)["runtime_input"]["cold_start"]
+                self.assertEqual(audit["partial_phase_indexes"], [0])
+                self.assertEqual(audit["held_phase_indexes"], [])
+                self.assertEqual(audit["allocated_phase_times"], expected)
+                self.assertEqual(audit["reallocation_headroom_seconds"], 20)
+
     def test_all_zero_flow_keeps_existing_fallback(self):
         result = self.evaluate((0, 0, 0, 0))
         self.assertEqual(result["runtime_input"]["cold_start"]["status"], "no_positive_controlled_flow")
