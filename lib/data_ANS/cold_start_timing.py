@@ -4,7 +4,7 @@ from statistics import median
 
 from lib.control_functions.global_processors.phase_adapter import (
     allocate_phase_budget, allocate_phase_times, complete_phase_cycle, matching_phase_offsets,
-    phase_bounds, shared_phase_indexes,
+    phase_bounds, phase_flow_evidence, shared_phase_indexes,
 )
 from lib.data_ANS.lane_policy import configured_movement_lane_policy
 from lib.data_ANS.phase_definitions import PHASE_DIRECTION_MAP
@@ -66,8 +66,6 @@ def observed_cycle_fallback(cycles, cross_config, road_programs, flow, decisions
 
     lanes = {direction: sorted(configured_movement_lane_policy(cross_config, direction)["eligible"])
              for direction in decisions}
-    controlled = [{direction for direction in directions if lanes.get(direction)}
-                  for directions in movements]
     protected = {direction for direction, decision in decisions.items()
                  if decision.get("experience_profile", {}).get("positive_capacity_points", 0) > 0}
     # 单放与共放相位可能相互覆盖；同一连通部分有可靠经验时整体保留原解。
@@ -93,23 +91,22 @@ def observed_cycle_fallback(cycles, cross_config, road_programs, flow, decisions
         cycle["items"][i]["duration"] for cycle in cycles
     )))) for i in range(len(names))]
     reference, cycle_audit = complete_phase_cycle(reference, lows, highs)
-    weights, effective_lows, effective_highs, held = [], [], [], []
-    for i, dirs in enumerate(controlled):
-        # 零计数不能证明方向无车；保留该阶段的有效反馈，不把预算挪给其他阶段。
-        adjustable = i in cold and bool(dirs) and all(decisions[direction]["requested_flow"] > 0 for direction in dirs)
-        if adjustable:
-            weight = max(
-                flow[direction][lane]
-                for direction in dirs for lane in lanes[direction]
-            )
-            weights.append(weight)
-            effective_lows.append(lows[i])
-            effective_highs.append(highs[i])
-        else:
-            weights.append(0)
-            effective_lows.append(reference[i])
-            effective_highs.append(reference[i])
+    lane_peaks = {d: max(flow[d][lane] for lane in indexes) for d, indexes in lanes.items() if indexes}
+    weights, held, partial = [], [], []
+    effective_lows, effective_highs = reference.copy(), reference.copy()
+    for i, name in enumerate(names):
+        weight, missing = phase_flow_evidence(name, lane_peaks)
+        if i not in cold or not weight:
             held.append(i)
+            weights.append(0)
+            continue
+        weights.append(weight)
+        effective_highs[i] = highs[i]
+        if missing:
+            # 已观测的一侧可以请求更多绿时，缺测的一侧不能据此被削减。
+            partial.append(i)
+        else:
+            effective_lows[i] = lows[i]
     times, budget_audit = allocate_phase_budget(
         weights, {"phase": names, "min_pass_time": effective_lows, "max_pass_time": effective_highs},
         sum(reference),
@@ -129,8 +126,8 @@ def observed_cycle_fallback(cycles, cross_config, road_programs, flow, decisions
         "matching_programs": program_ids, "phase_names": names,
         "reference_phase_times": reference, "allocated_phase_times": times,
         "minimums": lows, "maximums": highs, "flow_weights": weights,
-        "held_phase_indexes": held, "cold_phase_indexes": cold,
+        "held_phase_indexes": held, "partial_phase_indexes": partial, "cold_phase_indexes": cold,
         "adjustable_phase_count": sum(weight > 0 for weight in weights),
-        "reallocation_headroom_seconds": sum(reference[i] - lows[i] for i in cold if i not in held),
+        "reallocation_headroom_seconds": sum(reference[i] - effective_lows[i] for i in cold),
         "direction_targets": updates, **cycle_audit, **budget_audit, **shared_audit,
     }

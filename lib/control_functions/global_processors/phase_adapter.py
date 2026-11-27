@@ -40,6 +40,18 @@ def project_observed_green(phase_plan, selected_phases):
     return times
 
 
+def phase_flow_evidence(phase, movement_flows):
+    """返回有记录的最大受控流量，以及当前阶段缺少观测的放行方向。"""
+    movements = PHASE_DIRECTION_MAP[phase]
+    # 单放可以只配置直行或专用左转。共放的每个进口均需有观测。
+    required = []
+    for approach in dict.fromkeys(d[0] for d in movements):
+        served = [d for d in movements if d[0] == approach]
+        required.extend([d for d in served if d in movement_flows] or served[:1])
+    missing = [d for d in required if movement_flows.get(d, 0) <= 0]
+    return max((movement_flows.get(d, 0) for d in required), default=0), missing
+
+
 def phase_bounds(state_config):
     phases = list(state_config["phase"][:8])
     active = [index for index, name in enumerate(phases) if name]

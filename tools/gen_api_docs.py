@@ -74,7 +74,7 @@ INTERFACES = [
         "method": "POST",
         "path": "/road_info/update",
         "params": "body：道路配置对象（含 cross_id 等完整字段）",
-        "desc": "新增或更新道路配置并写入 lib/road_info.json",
+        "desc": "整份同步路口方案到 lib/road_info.json。每个方案可附 controller_periods，按工作日或休息日、起止分钟和阶段顺序提供信号机本地纯绿秒数。",
         "req": '{"Cross_id":"1300067","road_info":{...}}',
         "resp": '{"status":"success","saved":true,"operation":"updated","Cross_id":"1300067"}',
     },

@@ -1,0 +1,109 @@
+"""平台同步的分时配时在最终选中方案上生效。"""
+
+from datetime import datetime
+from unittest import TestCase
+from unittest.mock import patch
+
+from lib.control_functions.global_processors.flow_control import process_flow_intersection
+from lib.control_functions.global_processors.phase_adapter import phase_flow_evidence
+from lib.data_ANS.flow_allocator_shadow import select_pilot_schedule
+
+
+def period(start, end, *times):
+    return {"start": start, "end": end, "phase_times": list(times)}
+
+
+def timestamp(clock):
+    return datetime.fromisoformat(clock + "+08:00").timestamp()
+
+
+class ControllerTimetableTests(TestCase):
+    def setUp(self):
+        self.periods = {"workday": [period("07:00", "09:30", 58, 42), period("09:30", "11:00", 36, 40)],
+                        "weekend": [period("23:30", "06:15", 40, 36)]}
+        self.config = {"phase": ["LR", "U"], "min_pass_time": [20, 35], "max_pass_time": [100, 100],
+                       "controller_periods": self.periods}
+        self.plans = {"1": self.config}
+        self.vector = [53, 0, 28, 28] + [0] * 6
+
+    def plan(self, clock="2026-11-27T08:00", *, vector=None, movements=None, forced="1", cold=None,
+             evidence_vector=None, issue=None):
+        vector = self.vector if vector is None else vector
+        evidence = {"direction_vector": self.vector if evidence_vector is None else evidence_vector,
+                    "movement_flows": {"L": 65, "R": 0} if movements is None else movements,
+                    "input_issue": issue}
+        plan, audit = process_flow_intersection(
+            "1700035", vector, self.plans, int(clock[11:13]), lambda _, default: forced, lambda _: {},
+            decision_timestamp=timestamp(clock), cold_start_phase_plan=cold, flow_evidence=evidence,
+        )
+        self.assertTrue(audit["success"], audit)
+        return plan[:2], audit
+
+    def test_current_program_partial_flow_reference_and_recovery(self):
+        times, audit = self.plan()
+        self.assertEqual(times, [58, 42])
+        self.assertEqual(audit["missing_movements"], {"1": ["R"], "2": ["U"]})
+        self.assertEqual(audit["timing_source"], "controller_period")
+        self.assertEqual(self.plan(movements={"L": 65, "R": 30, "U": 9})[0], [28, 53])
+        self.assertEqual(self.plan(vector=[0] * 10)[0], [58, 42])
+        self.assertEqual(self.plan(movements={"L": 65, "R": 30, "U": 9},
+                                   issue="insufficient_stable_stage_feedback")[0], [58, 42])
+        # Coordinate can change the candidate before flow processing.
+        self.assertEqual(self.plan(vector=[43, 0, 39, 39] + [0] * 6)[0], [39, 43])
+
+    def test_unobserved_approach_distinguishes_single_release_from_dedicated_left(self):
+        self.assertEqual(phase_flow_evidence("R", {"RTL": 20}), (20, []))
+        self.assertEqual(phase_flow_evidence("LR", {"L": 20}), (20, ["R"]))
+        self.assertEqual(phase_flow_evidence("UDL", {"UTL": 15}), (15, ["DTL"]))
+
+    def test_period_boundaries_calendar_and_clear(self):
+        for clock, expected in (("2026-11-27T06:59", [28, 53]), ("2026-11-27T07:00", [58, 42]),
+                                ("2026-11-27T09:29", [58, 42]), ("2026-11-27T09:30", [36, 40]),
+                                ("2026-11-28T08:00", [28, 53]), ("2026-11-28T23:30", [40, 36]),
+                                ("2026-10-01T06:14", [40, 36]), ("2026-10-01T06:15", [28, 53])):
+            with self.subTest(clock=clock):
+                self.assertEqual(self.plan(clock)[0], expected)
+        del self.config["controller_periods"]
+        self.assertEqual(self.plan()[0], [28, 53])
+
+    def test_forced_program_uses_own_reference_and_effective_bounds(self):
+        self.plans["2"] = {**self.config, "phase": ["U", "LR"], "platform_max_pass_time": [45, 100],
+                           "controller_periods": {"workday": [period("07:00", "09:30", 55, 25)]}}
+        times, audit = self.plan(forced="2")
+        self.assertEqual(times, [45, 35])
+        self.assertEqual(audit["controller_period"]["phase_times"], [55, 25])
+        del self.plans["2"]["controller_periods"]
+        self.assertNotEqual(self.plan(forced="2")[1].get("timing_source"), "controller_period")
+
+    def test_full_flow_with_no_experience_uses_reference_budget_in_program_order(self):
+        cold = {"phase_names": ["U", "LR"], "program_ids": ["1"], "phase_times": [53, 28],
+                "flow_weights": [10, 70], "direction_vector": self.vector}
+        times, audit = self.plan(movements={"U": 10, "L": 70, "R": 20}, cold=cold)
+        self.assertEqual(times, [65, 35])
+        self.assertEqual(audit["allocated_budget"], 100)
+        self.assertEqual(audit["timing_source"], "controller_period_flow_budget")
+
+    def test_repeated_stages_keep_the_controller_split_when_only_movement_totals_are_known(self):
+        self.plans["1"] = {**self.config, "phase": ["LR", "RL"]}
+        cold = {"phase_names": ["LR", "RL"], "program_ids": ["1"], "phase_times": [45, 45],
+                "flow_weights": [70, 70], "direction_vector": self.vector}
+        times, audit = self.plan(movements={"L": 70, "R": 20}, cold=cold)
+        self.assertEqual(times, [58, 42])
+        self.assertEqual(audit["reference_reason"], "repeated_phase_movements")
+
+    def test_selector_carries_only_selected_candidate_evidence_to_dispatch(self):
+        record = {"selected_schedule": self.vector, "status": "ok", "selected_schedule_source": "new",
+                  "cold_start": {"status": "usable_experience_preserved"},
+                  "decisions": {"L": {"lane_indexes": [1], "requested_flow": 65},
+                                "R": {"lane_indexes": [1], "requested_flow": 0},
+                                "U": {"lane_indexes": [], "requested_flow": 0}}}
+        coordinate = {}
+        with patch("lib.data_ANS.flow_allocator_shadow.record_shadow_comparison", return_value=record), \
+                patch("lib.data_ANS.flow_allocator_shadow._pilot_mode", return_value="new"):
+            vector = select_pilot_schedule("1700035", [0] * 10, {}, {}, coordinate_set=coordinate)
+        plan, audit = process_flow_intersection(
+            "1700035", vector, self.plans, 8, lambda _, state: state, lambda _: {},
+            flow_evidence=coordinate["platform_flow_evidence"], decision_timestamp=timestamp("2026-11-27T08:00"),
+        )
+        self.assertEqual(plan[:2], [58, 42])
+        self.assertEqual(audit["missing_movements"], {"1": ["R"], "2": ["U"]})

@@ -11,6 +11,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from lib._local_json_store import read_json_object, write_json_object
+from lib.controller_timetable import validate_controller_periods
 from lib.control_functions.global_processors.phase_adapter import phase_bounds
 from lib.cross_info_functions import _normalize_cross_info
 from lib.data_ANS.phase_definitions import PHASE_DIRECTION_MAP
@@ -62,6 +63,8 @@ def _validate_programs(cross_entries, road_info, overrides, program_id):
                 raise ValueError(f"路口 {cross_id} 方案 {state} 缺少有效的相位列表")
             try:
                 phases, _, _ = phase_bounds(config)
+                if "controller_periods" in config:
+                    validate_controller_periods(config["controller_periods"], len(phases))
             except (KeyError, TypeError, ValueError) as error:
                 raise ValueError(f"路口 {cross_id} 方案 {state} 的相位或时长无效：{error}") from error
             signatures.append(_phase_signature(phases))

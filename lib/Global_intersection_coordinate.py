@@ -1266,7 +1266,8 @@ def coordinate(result_action_map, coordinate_map_set, online_data_map, OverFlow,
             )
     global start, cycle_green, offset_green, cycle_done, offset_done, cnt, fix_plan, direction
     print("interrer")
-    hour = time.localtime(time.time()).tm_hour
+    decision_timestamp = time.time()
+    hour = time.localtime(decision_timestamp).tm_hour
     Hour = str(hour)
     with open('lib/road_info.json', 'r', encoding='utf-8') as f:
         road_info = json.load(f)
@@ -1349,18 +1350,20 @@ def coordinate(result_action_map, coordinate_map_set, online_data_map, OverFlow,
         Cross_id = str(cross_id)
 
         coordinate_info = coordinate_map_set.get(Cross_id)
-        cold_start_plan = (coordinate_info.get("cold_start_phase_plan")
-                           if isinstance(coordinate_info, dict) else None)
+        if not isinstance(coordinate_info, dict):
+            coordinate_info = {}
         flow_plan, flow_report = process_flow_intersection(
             Cross_id,
             result_action_map[Cross_id],
             road_info[Cross_id],
-            time.localtime(time.time()).tm_hour,
+            hour,
             lambda selected_cross_id, state: _apply_forced_state(
                 selected_cross_id, state, road_info
             ),
             Get_time_map,
-            cold_start_phase_plan=cold_start_plan,
+            cold_start_phase_plan=coordinate_info.get("cold_start_phase_plan"),
+            flow_evidence=coordinate_info.get("platform_flow_evidence"),
+            decision_timestamp=decision_timestamp,
         )
         if flow_report["success"]:
             result_action_map[Cross_id] = flow_plan

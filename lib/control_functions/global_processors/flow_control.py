@@ -4,10 +4,13 @@ import json
 import logging
 from infra.logging import decision_batch_id
 
+from lib.controller_timetable import controller_period_at
+from lib.data_ANS.phase_definitions import PHASE_DIRECTION_MAP
 from lib.road_groups import road_group
 from lib.intersection_strategy import uses_platform_phase_timing, program_id_override
 from lib.control_functions.global_processors.phase_adapter import (
-    allocate_phase_times, complete_phase_cycle, matching_phase_offsets, phase_bounds, project_observed_green,
+    allocate_phase_budget, allocate_phase_times, complete_phase_cycle, matching_phase_offsets,
+    phase_bounds, phase_flow_evidence, project_observed_green,
 )
 
 LOGGER = logging.getLogger("FlowControl")
@@ -120,8 +123,53 @@ def _process_legacy_flow_intersection(cross_id, current_plan, road_config, hour,
         return current_plan, report
 
 
+def _controller_timing(config, current_plan, evidence, phase_plan, timestamp, report):
+    periods = config.get("controller_periods")
+    if not periods or timestamp is None:
+        return None
+    phases, lows, highs = phase_bounds(config)
+    missing = {}
+    if not any(current_plan[:8]):
+        reason = "empty_direction_plan"
+    elif evidence and current_plan == evidence["direction_vector"]:
+        for index, phase in enumerate(phases):
+            _, gaps = phase_flow_evidence(phase, evidence["movement_flows"])
+            if gaps:
+                missing[str(index + 1)] = gaps
+        reason = evidence.get("input_issue") or ("incomplete_phase_flow" if missing else None)
+        if not reason and not (phase_plan or {}).get("flow_weights"):
+            return None
+    else:
+        return None
+    try:
+        period = controller_period_at(periods, len(phases), timestamp)
+    except (ValueError, TypeError, NotImplementedError) as error:
+        # 手工放入的配置可能绕过同步校验，继续使用可用的候选方案。
+        report["controller_period_error"] = str(error)
+        return None
+    if period is None:
+        return None
+    times, cycle = complete_phase_cycle(period["phase_times"], lows, highs)
+    audit = {"phase_names": phases, "minimums": lows, "maximums": highs, **cycle,
+             "controller_period": period, "missing_movements": missing}
+    if not reason and len({frozenset(PHASE_DIRECTION_MAP[p]) for p in phases}) < len(phases):
+        # 同一组方向在一圈放行多次，整窗车流无法区分各次放行的需求。
+        reason = "repeated_phase_movements"
+    if reason:
+        return times, {**audit, "fallback": "controller_period", "timing_source": "controller_period",
+                       "reference_reason": reason}
+    # 反馈周期的起点可以不同；只有同方案全部阶段都缺经验才使用这个绿时预算。
+    offset = matching_phase_offsets(phases, phase_plan["phase_names"])[0]
+    weights = phase_plan["flow_weights"]
+    if offset:
+        weights = weights[-offset:] + weights[:-offset]
+    times, budget = allocate_phase_budget(weights, config, sum(times))
+    return times, {**audit, **budget, "timing_source": "controller_period_flow_budget"}
+
+
 def _process_platform_intersection(cross_id, current_plan, road_config, hour,
-                                  forced_state_selector, schedule_loader, cold_start_phase_plan):
+                                  forced_state_selector, schedule_loader, cold_start_phase_plan,
+                                  flow_evidence, decision_timestamp):
     report = {"success": False, "cross_id": str(cross_id), "state": None,
               "fallback": None, "error": None}
     try:
@@ -145,7 +193,11 @@ def _process_platform_intersection(cross_id, current_plan, road_config, hour,
                 demand.update(project_observed_green(observed, phases))
                 report.update(timing_source="selected_program_stage_projection",
                               cold_start_programs=observed["program_ids"])
-        if not any(current_plan[:8]):
+        reference = _controller_timing(road_config[state], current_plan, flow_evidence, phase_plan,
+                                       decision_timestamp, report)
+        if reference is not None:
+            times, audit = reference
+        elif not any(current_plan[:8]):
             # 时刻表按默认方案排列，不能将其位置时间套给相位顺序不同的强制方案。
             if state == default_state:
                 vector = (schedule_loader(int(cross_id)) or {}).get(str(hour))
@@ -200,13 +252,14 @@ def _process_platform_intersection(cross_id, current_plan, road_config, hour,
 
 
 def process_flow_intersection(cross_id, current_plan, road_config, hour,
-                              forced_state_selector, schedule_loader, *, cold_start_phase_plan=None):
+                              forced_state_selector, schedule_loader, *, cold_start_phase_plan=None,
+                              flow_evidence=None, decision_timestamp=None):
     original = list(current_plan)
     platform = uses_platform_phase_timing(cross_id)
     if platform:
         plan, report = _process_platform_intersection(
             cross_id, current_plan, road_config, hour, forced_state_selector, schedule_loader,
-            cold_start_phase_plan,
+            cold_start_phase_plan, flow_evidence, decision_timestamp,
         )
     else:
         plan, report = _process_legacy_flow_intersection(
