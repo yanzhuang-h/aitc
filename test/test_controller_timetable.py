@@ -1,12 +1,18 @@
 """平台同步的分时配时在最终选中方案上生效。"""
 
+import json
 from datetime import datetime
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest import TestCase
 from unittest.mock import patch
 
 from lib.control_functions.global_processors.flow_control import process_flow_intersection
 from lib.control_functions.global_processors.phase_adapter import phase_flow_evidence
 from lib.data_ANS.flow_allocator_shadow import select_pilot_schedule
+from lib.controller_timetable import validate_controller_periods
+from phase_check import _load_road_info_config, filter_period_dispatch, phase_check
+from safety.service import ControlSafetyEngine
 
 
 def period(start, end, *times):
@@ -118,3 +124,70 @@ class ControllerTimetableTests(TestCase):
         )
         self.assertEqual(plan[:2], [58, 42])
         self.assertEqual(audit["missing_movements"], {"1": ["R"], "2": ["U"]})
+
+    def test_peak_floor_repairs_incident_and_stale_broadcast_at_boundary(self):
+        road = "1700035"
+        hour = timestamp("2026-11-27T07:00")
+        self.periods["workday"][0]["min_phase_times"] = [45, 35]
+        static = {road: {"1": {"0": [20, 100], "1": [40, 100]}}}
+        dispatcher = ControlSafetyEngine(config_supplier=lambda: static, phase_check=phase_check)
+        original = [20, 42] + [0] * 7 + [1]
+
+        def frame(intersection, *times):
+            return {"additional": {"tlLogic": {"id": intersection, "programID": 1,
+                    "phase": [{"duration": t} for t in times]}}}
+
+        old, current, other = frame(road, 20, 42), frame(road, 45, 42), frame("1700125", 20, 42)
+        with patch("phase_check._load_road_info_config", return_value={road: self.plans}), \
+                patch("phase_check.get_intersection_result_config", return_value=static), \
+                patch("phase_check.time.time", return_value=hour):
+            final, reports = dispatcher.finalize({road: original})
+            self.assertEqual(final[road][:2], [45, 42])
+            self.assertEqual(original[:2], [20, 42])
+            self.assertEqual(reports[road]["controller_period"]["min_phase_times"], [45, 35])
+            self.assertEqual(filter_period_dispatch([old, other], checked_at=hour-1), [old, other])
+            self.assertEqual(filter_period_dispatch([old, other], checked_at=hour), [other])
+            self.assertEqual(filter_period_dispatch([current, other], checked_at=hour), [current, other])
+            self.assertEqual(filter_period_dispatch([frame(road), other], checked_at=hour), [other])
+            static[road]["1"]["0"] = [20, 40]
+            final, reports = dispatcher.finalize({road: original})
+            self.assertEqual(final[road], [0] * 10)
+            self.assertIn("invalid_period_phase_bounds", reports[road]["fallback_reason"])
+            self.assertEqual(filter_period_dispatch([current, other], checked_at=hour), [other])
+
+    def test_fixed_reference_and_missing_reference_report(self):
+        self.periods["workday"][0]["mode"] = "reference"
+        flows = {"L": 45, "R": 30, "U": 10}
+        self.assertEqual(self.plan(vector=[25] * 4 + [0] * 6, movements=flows)[0], [58, 42])
+        self.assertEqual(self.plan(movements=flows)[1]["reference_reason"], "scheduled_reference")
+        self.assertEqual(self.plan("2026-11-27T09:30", movements=flows)[0], [28, 53])
+        self.periods["workday"][0] = {"start": "07:00", "end": "09:30", "min_phase_times": [45, 35]}
+        self.assertEqual(self.plan()[1]["reference_unavailable"]["missing_movements"], {"1": ["R"], "2": ["U"]})
+        static = {"1700035": {"1": {"0": [50, 100]}}}
+        with patch("phase_check._load_road_info_config", return_value={"1700035": self.plans}):
+            final, _ = phase_check({"1700035": [20, 42] + [0] * 7 + [1]}, config_snapshot=static,
+                                   checked_at=timestamp("2026-11-27T07:00"))
+            self.assertEqual(final["1700035"][:2], [50, 42])
+
+    def test_floor_validation_at_sync(self):
+        for extra in ({"min_phase_times": [45]}, {"min_phase_times": [-1, 35]},
+                      {"min_phase_times": [True, 35]}, {"min_phase_times": [101, 35]},
+                      {"min_phase_times": [45, 35], "phase_times": [40, 42]},
+                      {"mode": "reference", "min_phase_times": [45, 35]},
+                      {"mode": "reference", "phase_times": [30, 15]},
+                      {"mode": "reference", "phase_times": [101, 35]}, {"mode": "invalid"}):
+            with self.subTest(extra=extra), self.assertRaises(ValueError):
+                validate_controller_periods({"workday": [{"start": "07:00", "end": "09:30", **extra}]},
+                                            2, [100, 100])
+
+    def test_invalid_config_refresh_retains_last_readable_peak_rules(self):
+        with TemporaryDirectory() as temp:
+            file = Path(temp) / "road_info.json"
+            original = {"1700035": self.plans}
+            file.write_text(json.dumps(original))
+            with patch("app.paths.ROAD_INFO_PATH", file):
+                self.assertEqual(_load_road_info_config(), original)
+                file.write_text('{"1700035":')
+                self.assertEqual(_load_road_info_config(), original)
+                file.write_text('{}')
+                self.assertEqual(_load_road_info_config(), {})

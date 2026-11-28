@@ -276,5 +276,16 @@ class ExperienceToolsTests(unittest.TestCase):
         self.assertIn("原因=runtime_flow_data_empty", output)
 
 
+class OfflineTrainingQualityTest(unittest.TestCase):
+    def test_all_zero_training_for_one_road_cannot_replace_its_existing_experience(self):
+        from offline_tools.offline_trainer.validator import validate_experience_table
+
+        table = {"1700087": {"D": {"39": [0] * 10}}, "1700125": {"L": {"40": [1] + [0] * 9}}}
+        self.assertTrue(validate_experience_table(table)["valid"])
+        checked = validate_experience_table(table, require_positive_flow=True)
+        self.assertFalse(checked["valid"])
+        self.assertEqual(checked["errors"], ["1700087: 新训练经验中没有正流量记录"])
+
+
 if __name__ == "__main__":
     unittest.main()

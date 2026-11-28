@@ -62,9 +62,9 @@ def _validate_programs(cross_entries, road_info, overrides, program_id):
             if not isinstance(config, dict) or not isinstance(config.get("phase"), list):
                 raise ValueError(f"路口 {cross_id} 方案 {state} 缺少有效的相位列表")
             try:
-                phases, _, _ = phase_bounds(config)
+                phases, minimums, maximums = phase_bounds(config)
                 if "controller_periods" in config:
-                    validate_controller_periods(config["controller_periods"], len(phases))
+                    validate_controller_periods(config["controller_periods"], len(phases), maximums, minimums)
             except (KeyError, TypeError, ValueError) as error:
                 raise ValueError(f"路口 {cross_id} 方案 {state} 的相位或时长无效：{error}") from error
             signatures.append(_phase_signature(phases))

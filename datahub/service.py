@@ -16,6 +16,7 @@ from lib.control_functions.types import IntersectionControlRequest
 
 from .classifier import ClassifiedData, DataKind, DataSource, classify_data
 from .contracts import CONTRACTS, validate_contract
+from .controller_heartbeat import ControllerHeartbeatMonitor
 from .memory.short_term import ShortTermMemory
 from .traffic_adapters import snapshot_from_legacy
 from .traffic_schemas import RawTrafficEvent, TrafficDataView, TrafficSnapshot, TrafficSource
@@ -44,6 +45,7 @@ class TrafficDataHub(LoggingMixin):
         radar_event_map: dict[str, Any] | None = None,
         memory_window: int = DEFAULT_MEMORY_WINDOW,
         event_limit: int = DEFAULT_DATAHUB_EVENT_LIMIT,
+        heartbeat_timeouts: dict[str, int] | None = None,
         logger: Any | None = None,
     ) -> None:
         for name, value in (("memory_window", memory_window), ("event_limit", event_limit)):
@@ -55,6 +57,7 @@ class TrafficDataHub(LoggingMixin):
         self.radar_event_map = radar_event_map
         self.memory_window = memory_window
         self.event_limit = event_limit
+        self.controller_heartbeats = ControllerHeartbeatMonitor(heartbeat_timeouts or {}, logger)
         self.logger = logger
         self._lock = threading.RLock()
         self._ingest_lock = threading.Lock()
@@ -125,6 +128,9 @@ class TrafficDataHub(LoggingMixin):
                 self._warning("DataHub event capture failed: %s", error)
                 return
             self._record_events(prepared)
+            if self.controller_heartbeats.timeouts and classified.kind in (DataKind.HEARTBEAT, DataKind.STAGE, DataKind.EXTEND):
+                for stored in prepared:
+                    self.controller_heartbeats.record(stored)
 
     def capture(self, request: IntersectionControlRequest) -> TrafficSnapshot | None:
         """选择器运行前保存单路口输入；严格契约不通过则记录质量问题。"""

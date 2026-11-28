@@ -20,6 +20,9 @@ class _ConfigService:
 
 
 class _QueryService:
+    def get_controller_heartbeats(self):
+        return {"1700035": {"status": "overdue", "last_stage_feedback_received_at": 1000.0}}
+
     def get_runtime_size(self, _kind):
         return 3
     def get_data_quality_snapshot(self):
@@ -148,6 +151,12 @@ class HttpRuntimeServerTest(unittest.TestCase):
         self.assertEqual(payload["radar_cache_size"], 3)
         self.assertEqual(payload["data_quality"]["total_issues"], 2)
 
+
+    def test_get_per_road_heartbeat_status(self):
+        status, payload = self._request("GET", "/api/controller-heartbeats")
+        self.assertEqual(status, 200)
+        self.assertEqual(payload["1700035"]["status"], "overdue")
+        self.assertEqual(payload["1700035"]["last_stage_feedback_received_at"], 1000.0)
 
     def test_get_root_returns_frontend_html(self):
         connection = http.client.HTTPConnection(*self.server.address, timeout=2)

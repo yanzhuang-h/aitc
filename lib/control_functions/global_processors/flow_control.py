@@ -124,12 +124,18 @@ def _process_legacy_flow_intersection(cross_id, current_plan, road_config, hour,
 
 
 def _controller_timing(config, current_plan, evidence, phase_plan, timestamp, report):
-    periods = config.get("controller_periods")
-    if not periods or timestamp is None:
-        return None
     phases, lows, highs = phase_bounds(config)
+    periods = config.get("controller_periods")
+    period = None
+    if periods and timestamp is not None:
+        try:
+            period = controller_period_at(periods, len(phases), timestamp)
+        except (ValueError, TypeError, NotImplementedError) as error:
+            report["controller_period_error"] = str(error)
     missing = {}
-    if not any(current_plan[:8]):
+    if period and period.get("mode") == "reference":
+        reason = "scheduled_reference"
+    elif not any(current_plan[:8]):
         reason = "empty_direction_plan"
     elif evidence is None:
         reason = "flow_evidence_unavailable"
@@ -143,13 +149,9 @@ def _controller_timing(config, current_plan, evidence, phase_plan, timestamp, re
             return None
     else:
         return None
-    try:
-        period = controller_period_at(periods, len(phases), timestamp)
-    except (ValueError, TypeError, NotImplementedError) as error:
-        # 手工放入的配置可能绕过同步校验，继续使用可用的候选方案。
-        report["controller_period_error"] = str(error)
-        return None
-    if period is None:
+    if period is None or "phase_times" not in period:
+        if reason:
+            report["reference_unavailable"] = {"reason": reason, "missing_movements": missing}
         return None
     times, cycle = complete_phase_cycle(period["phase_times"], lows, highs)
     audit = {"phase_names": phases, "minimums": lows, "maximums": highs, **cycle,

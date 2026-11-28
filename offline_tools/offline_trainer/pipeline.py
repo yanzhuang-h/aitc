@@ -223,6 +223,7 @@ def run_offline_pipeline(
         cross_info=cross_info,
         required_road_ids=target_roads,
         allow_legacy_records=False,
+        require_positive_flow=True,
     )
     if not validation_result["valid"]:
         error_msg = f"经验表校验未通过: {'; '.join(validation_result.get('errors', []))}"

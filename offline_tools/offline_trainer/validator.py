@@ -61,6 +61,7 @@ def validate_experience_table(
     cross_info: Optional[dict] = None,
     required_road_ids: Optional[Sequence[str]] = None,
     allow_legacy_records: bool = False,
+    *, require_positive_flow: bool = False,
 ) -> Dict[str, Any]:
     """验证经验表结构、方向、绿灯范围与车道有效性。"""
     errors: List[str] = []
@@ -95,6 +96,7 @@ def validate_experience_table(
                 errors.append(f"{road_id}: cross_info.json 中缺少该路口配置")
                 continue
 
+        prior_positive_count = summary["nonzero_lane_values"]
         for direction, time_map in road_data.items():
             summary["directions"] += 1
             if direction not in VALID_DIRECTIONS:
@@ -150,6 +152,9 @@ def validate_experience_table(
 
                 summary["points"] += 1
                 summary["nonzero_lane_values"] += sum(1 for v in normalized if v > 0)
+
+        if require_positive_flow and summary["nonzero_lane_values"] == prior_positive_count:
+            errors.append(f"{road_id}: 新训练经验中没有正流量记录")
 
     return {
         "valid": not errors,

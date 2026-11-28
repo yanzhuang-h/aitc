@@ -66,8 +66,8 @@ def _normalize_road_info(payload):
             )
         if "controller_periods" in state_config:
             periods = state_config["controller_periods"]
-            phases, _, _ = phase_bounds(normalized_state)
-            validate_controller_periods(periods, len(phases))
+            phases, minimums, maximums = phase_bounds(normalized_state)
+            validate_controller_periods(periods, len(phases), maximums, minimums)
             normalized_state["controller_periods"] = copy.deepcopy(periods)
         normalized[state_key] = normalized_state
 

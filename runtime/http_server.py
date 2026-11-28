@@ -230,6 +230,9 @@ class HttpRuntimeServer(LoggingMixin):
                 if path == "/health":
                     self._send_json(200, runtime_server._health_payload())
                     return
+                if path == "/api/controller-heartbeats":
+                    self._send_json(200, runtime_server.query_service.get_controller_heartbeats())
+                    return
                 if path == "/api/agent/calls":
                     self._send_json(
                         200,

@@ -4,15 +4,18 @@ from __future__ import annotations
 
 import json
 import socket
+from collections.abc import Callable
 from typing import Any
 
 
 class ResultSender:
     """只负责把结果发给客户端并记录发送日志。"""
 
-    def __init__(self, writer: Any | None = None, logger: Any | None = None) -> None:
+    def __init__(self, writer: Any | None = None, logger: Any | None = None,
+                 *, dispatch_filter: Callable | None = None) -> None:
         self.writer = writer
         self.logger = logger
+        self.dispatch_filter = dispatch_filter
 
     def send_batch(
         self,
@@ -23,6 +26,8 @@ class ResultSender:
     ) -> list[socket.socket]:
         disconnected: list[socket.socket] = []
         sent_frames = 0
+        if clients and self.dispatch_filter is not None:
+            results = self.dispatch_filter(results, batch_id)
         for client_socket in clients:
             try:
                 for result in results:

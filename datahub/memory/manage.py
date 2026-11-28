@@ -39,6 +39,9 @@ class MemoryQueryLayer:
             raise ValueError("query cache must be the DataHub cache")
         self.datahub = datahub
 
+    def get_controller_heartbeats(self) -> dict[str, Any]:
+        return self.datahub.controller_heartbeats.snapshot() if self.datahub is not None else {}
+
     def get_data_quality_snapshot(self) -> dict[str, Any]:
         return self._quality_monitor.snapshot() if self._quality_monitor is not None else {
             "total_issues": 0,

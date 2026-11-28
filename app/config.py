@@ -12,7 +12,7 @@ import os
 from pathlib import Path
 
 from app.paths import LOGS_DIR
-from typing import Any, Callable, Literal, TypeVar
+from typing import Annotated, Any, Callable, Literal, TypeVar
 
 from pydantic import AliasChoices, Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, EnvSettingsSource, SettingsConfigDict
@@ -61,6 +61,9 @@ class TrafficMemorySettings(BaseSettings):
         validation_alias=AliasChoices("AITC_MEMORY_WINDOW", "MEMORY_WINDOW"),
     )
     datahub_event_limit: int = Field(default=DEFAULT_DATAHUB_EVENT_LIMIT, gt=0)
+    road_heartbeat_timeouts: dict[
+        Annotated[str, Field(pattern=r"^[0-9]+$")], Annotated[int, Field(strict=True, gt=0)]
+    ] = Field(default_factory=dict)
 
     @field_validator("memory_window", "datahub_event_limit", mode="before")
     @classmethod

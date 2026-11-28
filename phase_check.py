@@ -6,11 +6,13 @@ import math
 import os
 import tempfile
 import threading
+import time
 from pathlib import Path
 # -*- coding: utf-8 -*-
 
 from app.paths import INTERSECTION_RESULT_CONFIG_PATH as INTERSECTION_CONFIG_PATH
 from lib.control_functions.global_processors.phase_adapter import phase_bounds
+from lib.controller_timetable import controller_period_at, validate_fixed_reference
 from lib.intersection_strategy import uses_platform_phase_timing
 from lib.road_groups import road_group
 _config_lock = threading.RLock()
@@ -124,6 +126,7 @@ def replace_intersection_result_config(data, path=INTERSECTION_CONFIG_PATH):
 
 intersection_result_config = load_intersection_result_config()
 
+_road_info_lock = threading.Lock()
 _ROAD_INFO_CACHE = {"signature": None, "data": {}}
 
 
@@ -131,19 +134,23 @@ def _load_road_info_config():
     from app.paths import ROAD_INFO_PATH
 
     path = Path(ROAD_INFO_PATH)
-    try:
-        stat = path.stat()
-    except OSError:
-        return {}
-    signature = (stat.st_mtime_ns, stat.st_size)
-    if signature != _ROAD_INFO_CACHE["signature"]:
+    with _road_info_lock:
+        if _ROAD_INFO_CACHE.get("path") != path:
+            _ROAD_INFO_CACHE.update(path=path, signature=None, data={}, error=None)
         try:
-            data = json.loads(path.read_text(encoding="utf-8-sig"))
-        except ValueError:
-            data = {}
-        _ROAD_INFO_CACHE["data"] = data if isinstance(data, dict) else {}
-        _ROAD_INFO_CACHE["signature"] = signature
-    return _ROAD_INFO_CACHE["data"]
+            stat = path.stat()
+            signature = (stat.st_ino, stat.st_mtime_ns, stat.st_size)
+            if signature != _ROAD_INFO_CACHE["signature"]:
+                data = json.loads(path.read_text(encoding="utf-8-sig"))
+                if not isinstance(data, dict):
+                    raise ValueError("road_info must be a JSON object")
+                _ROAD_INFO_CACHE.update(signature=signature, data=data)
+            _ROAD_INFO_CACHE["error"] = None
+        except (ValueError, OSError) as error:
+            if str(error) != _ROAD_INFO_CACHE.get("error"):
+                LOGGER.warning("road_info_unavailable path=%s error=%s", path, error)
+                _ROAD_INFO_CACHE["error"] = str(error)
+        return _ROAD_INFO_CACHE["data"]
 
 
 def _road_info_plan_rules(inter_id, plan_id, *, road_info=None):
@@ -175,15 +182,75 @@ def _road_info_plan_rules(inter_id, plan_id, *, road_info=None):
     return rules or None
 
 
-def phase_check(current_result, *, config_snapshot=None):
+def _period_phase_rules(states, plan_id, rules, timestamp):
+    """按选中的方案、时段和阶段顺序，合并放行下限与已有安全边界。"""
+    state = states.get(str(plan_id)) if isinstance(states, dict) else None
+    periods = state.get("controller_periods") if isinstance(state, dict) else None
+    if not periods:
+        return None
+    if not isinstance(periods, dict):
+        raise ValueError("invalid controller periods")
+    if not any(isinstance(row, dict) and ("min_phase_times" in row or row.get("mode") == "reference")
+               for rows in periods.values() if isinstance(rows, list) for row in rows):
+        return None
+    phases, lows, highs = phase_bounds(state)
+    period = controller_period_at(periods, len(phases), timestamp)
+    if not period or ("min_phase_times" not in period and period.get("mode") != "reference"):
+        return None
+    minimums = period.get("min_phase_times", [0] * len(phases))
+    effective = dict(rules or {})
+    for i, floor in enumerate(minimums):
+        low, high = effective.get(str(i), [lows[i], highs[i]])
+        lows[i], highs[i] = max(lows[i], low, floor), min(highs[i], high)
+        if lows[i] > highs[i]:
+            raise ValueError(f"period minimum exceeds effective maximum for phase {i}")
+        effective[str(i)] = [lows[i], highs[i]]
+    if period.get("mode") == "reference":
+        validate_fixed_reference(period["phase_times"], lows, highs)
+        for i, seconds in enumerate(period["phase_times"]):
+            effective[str(i)] = [seconds, seconds]
+    return effective, period, len(phases)
+
+
+def filter_period_dispatch(results, batch_id=None, *, checked_at=None):
+    """在重发前复核当前时段。过期报文等待下一批，保留原批次内容与发送证据。"""
+    road_info = _load_road_info_config()
+    static = get_intersection_result_config()
+    now = time.time() if checked_at is None else checked_at
+    eligible = []
+    for payload in results:
+        plan = payload.get("additional", {}).get("tlLogic", {})
+        road, program = str(plan.get("id")), str(plan.get("programID"))
+        stages = plan.get("phase") or []
+        try:
+            timed = _period_phase_rules(road_info.get(road), program, static.get(road, {}).get(program), now)
+            if timed:
+                rules, period, count = timed
+                if len(stages) != count or any(not rules[str(i)][0] <= stage["duration"] <= rules[str(i)][1]
+                                               for i, stage in enumerate(stages)):
+                    LOGGER.warning("period_dispatch_deferred road=%s program=%s batch=%s period=%s",
+                                   road, program, batch_id, period)
+                    continue
+        except (KeyError, TypeError, ValueError, NotImplementedError) as error:
+            LOGGER.warning("period_dispatch_deferred road=%s program=%s batch=%s error=%s",
+                           road, program, batch_id, error)
+            continue
+        eligible.append(payload)
+    return eligible
+
+
+def phase_check(current_result, *, config_snapshot=None, checked_at=None):
     """
     适配平铺字典格式的数据校验
     输入格式: { "路口ID": [相位1, 相位2, ..., 相位9, 方案号] }
     """
     report = {}
+    if checked_at is None:
+        checked_at = time.time()
     if config_snapshot is None:
         config_snapshot = get_intersection_result_config()
 
+    road_info = _load_road_info_config()
     for inter_id, phase_list in current_result.items():
         # 初始化当前路口的报告状态
         res = {
@@ -215,7 +282,7 @@ def phase_check(current_result, *, config_snapshot=None):
             plan_rules = config_snapshot[inter_id].get(plan_id)
         platform = uses_platform_phase_timing(inter_id)
         try:
-            road_rules = _road_info_plan_rules(inter_id, plan_id) if platform or not plan_rules else None
+            road_rules = _road_info_plan_rules(inter_id, plan_id, road_info=road_info) if platform or not plan_rules else None
         except (KeyError, TypeError, ValueError):
             if not platform:
                 raise
@@ -241,6 +308,18 @@ def phase_check(current_result, *, config_snapshot=None):
         elif platform:
             # 未单独配置的阶段沿用平台规则，Nacos 边界仍优先。
             plan_rules = {**road_rules, **plan_rules}
+
+        try:
+            timed = _period_phase_rules(road_info.get(str(inter_id)), plan_id, plan_rules, checked_at)
+            if timed is not None:
+                plan_rules, res["controller_period"], phase_count = timed
+                if not all(phase_list[:phase_count]) or any(phase_list[phase_count:8]):
+                    raise ValueError("period requires a matching phase layout")
+                bounds_source = "controller_period"
+        except (TypeError, ValueError, KeyError, NotImplementedError) as error:
+            res.update(check_status=2, msg=str(error), issues=["invalid_period_phase_bounds"])
+            report[inter_id] = res
+            continue
 
         if road_group(inter_id) is not None:
             LOGGER.info(
