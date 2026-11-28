@@ -10,7 +10,7 @@ from datahub.classifier import DataKind
 from datahub.memory.short_term import ShortTermMemory
 from datahub.runtime_processor import RuntimeDataProcessor
 from runtime.input_diagnostics import summarize_input_timebases
-from test.fixtures.v2_acceptance import acceptance_application
+from test.fixtures.v2_acceptance import acceptance_application, without_platform_observations
 from test.fixtures.v2_baseline_controller import FIXED_TIME, isolated_runtime
 from test.test_production_diagnostics import emitted
 
@@ -108,7 +108,7 @@ class InputTimebaseDiagnosticsTests(unittest.TestCase):
                 result = app.decision_pipeline.run_once()
             batch, = [item for item in emitted(logger) if item["event"] == "aitc.decision_batch"]
             self.assertEqual(select.call_count, 235)
-            self.assertEqual(len(result), 235)
+            self.assertCountEqual((r["additional"]["tlLogic"]["id"] for r in result), without_platform_observations())
             self.assertNotIn("input_timebase", json.dumps(result))
             self.assertEqual(result, app.decision_pipeline.result_warehouse.snapshot())
             summary = batch["input_timebase"]

@@ -12,7 +12,7 @@ from datahub.classifier import DataKind, DataSource
 from runtime.tracing import DecisionTrace
 from test.fixtures.v2_acceptance import (
     RADAR_INTERSECTION, VIDEO_INTERSECTION, acceptance_application, broadcast_results,
-    send_radar_http, send_tcp_inputs, source_payloads, tcp_channel,
+    send_radar_http, send_tcp_inputs, source_payloads, tcp_channel, without_platform_observations,
 )
 from test.fixtures.v2_baseline_controller import FIXED_TIME, FIXTURE, compact_round, full_replay, isolated_runtime
 from test.integration.test_decision_tracing import records
@@ -39,7 +39,7 @@ class V2AcceptanceTest(unittest.TestCase):
             frames, received = broadcast_results(app, client, len(result))
             self.assertEqual(received, result)
             self.assertEqual(received, app.decision_pipeline.result_warehouse.snapshot())
-            self.assertEqual(len(result), 235)
+            self.assertCountEqual((r["additional"]["tlLogic"]["id"] for r in result), without_platform_observations())
             self.assertTrue(all(b'"trace_id"' not in frame for frame in frames))
             trace_records = records(logger)
             self.assertEqual(len(trace_records), 235)

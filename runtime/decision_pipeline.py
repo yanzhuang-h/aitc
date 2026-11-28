@@ -23,6 +23,11 @@ from datahub.service import TrafficDataHub
 from infra.logging import LoggingMixin, decision_batch_id, plan_fingerprint
 from lib.control_functions.types import IntersectionControlRequest
 from lib.road_groups import road_group
+from lib.cross_info_functions import CROSS_INFO_PATH
+from lib.data_ANS.experience_reader import load_json_cached
+from lib.intersection_strategy import uses_platform_phase_timing
+from lib.platform_flow_coverage import flow_observed_until, sensor_layout_digest
+from phase_check import verify_flow_frame
 from .tracing import DecisionTrace, emit_batch_input, trace_stage, trace_value
 from .input_diagnostics import summarize_input_timebases
 
@@ -133,10 +138,28 @@ class PeriodicDecisionPipeline(LoggingMixin):
                     online_map,
                     overflow_map,
                 )
+        flow_permissions = {}
+        for road in current_result:
+            if uses_platform_phase_timing(road):
+                permission = self.last_coordinate_set.get(road, {}).get("flow_dispatch")
+                if permission is None:
+                    permission = {"mode": "withheld", "reason": "flow_program_not_verified"}
+                if permission["mode"] == "observed_flow":
+                    permission = {**permission, "flow_layout_sha256": self.last_coordinate_set[road]["flow_layout_sha256"]}
+                traces[road].flow_dispatch = permission
+                if permission["mode"] == "withheld":
+                    traces[road].status = "withheld"
+                    traces[road].fallback_reason.append(permission["reason"])
+                    traces[road].publication_target = None
+                    action.pop(road, None)
+                    if fallback_action is not None:
+                        fallback_action.pop(road, None)
+                else:
+                    flow_permissions[road] = permission
         with trace_stage(traces.values(), "safety"):
             if self.safety_engine is not None:
                 # 协调遗漏的路口也必须进入安全门，不能沿用未检查的候选或旧仓库数据。
-                action = {road: action.get(road) for road in current_result}
+                action = {road: action.get(road) for road in current_result if traces[road].status != "withheld"}
                 action, result_check_report = self.safety_engine.finalize(action, fallback_plans=fallback_action)
             else:
                 action, result_check_report = self.phase_check(action)
@@ -152,20 +175,40 @@ class PeriodicDecisionPipeline(LoggingMixin):
         results_to_send = []
         with trace_stage(traces.values(), "format"):
             for intersection_id, result in current_result.items():
+                trace = traces[intersection_id]
+                if trace.status == "withheld":
+                    continue
                 result["result_action"] = action[intersection_id]
+                permission = flow_permissions.get(intersection_id)
+                if permission and permission["mode"] == "observed_flow":
+                    permission["checked_greens"] = list(action[intersection_id][:len(permission["phases"])])
                 payload = self.select_data_to_send(
                     intersection_id, action[intersection_id],
                     result["traffic_vector"], result["model_info_list"],
                 )
+                additional = payload.get("additional") if isinstance(payload, dict) else None
+                tl_logic = additional.get("tlLogic") if isinstance(additional, dict) else None
+                if intersection_id in flow_permissions:
+                    try:
+                        verify_flow_frame(intersection_id, tl_logic or {}, flow_permissions[intersection_id], time.time())
+                    except (KeyError, TypeError, ValueError, NotImplementedError) as error:
+                        trace.status = "withheld"
+                        trace.flow_dispatch = {**flow_permissions[intersection_id], "mode": "withheld", "reason": str(error)}
+                        trace.publication_target = None
+                        trace.fallback_reason.append(str(error))
+                        trace.capture_plan(None, final=True)
+                        del flow_permissions[intersection_id]
+                        continue
                 results_to_send.append(payload)
-                tl_logic = payload.get("additional", {}).get("tlLogic")
                 if isinstance(tl_logic, dict):
                     traces[intersection_id].formatted_plan = trace_value(tl_logic)
                     traces[intersection_id].plan_sha256 = plan_fingerprint(tl_logic)
         with trace_stage(traces.values(), "publish"):
-            self.result_warehouse.replace(results_to_send, batch_id=decision_batch_id.get())
+            self.result_warehouse.replace(results_to_send, batch_id=decision_batch_id.get(),
+                                          flow_permissions=flow_permissions)
         for trace in traces.values():
-            trace.status = "published"
+            if trace.status != "withheld":
+                trace.status = "published"
         return results_to_send
 
     def _save_control_input_snapshot(self, action, coordinate_set, online_map, overflow_map, extend_map):
@@ -204,9 +247,20 @@ class PeriodicDecisionPipeline(LoggingMixin):
         recent_boyan_data = recent_data["boyan"]
 
         self._info("extend_data_cache size: %s", self.cache.size(DataKind.EXTEND))
-        intersection_flow, flow_map, intersection_flow_duration2 = self._build_flow_data(
-            recent_flow_data
-        )
+        observed_lanes = {road: {} for road in self.lambdas.intersection_list if uses_platform_phase_timing(road)}
+        intersection_flow, flow_map, intersection_flow_duration2 = self._build_flow_data(recent_flow_data, observed_lanes)
+        observations = {}
+        if observed_lanes:
+            try:
+                cross_info = load_json_cached(CROSS_INFO_PATH)
+            except (OSError, ValueError, TypeError) as error:
+                self._warning("flow_coverage_config_unavailable %s", error)
+                cross_info = {}
+            lane_count = len(self.lambdas.flow_map_single_intersection_lambda["pass"]["L"])
+            window = self.cache.windows[DataKind.FLOW]
+            for road, passages in observed_lanes.items():
+                observations[road] = flow_observed_until(passages, window, cross_info.get(road, {}), lane_count)
+            self.result_warehouse.withdraw_unobserved(observations, time.time())
         result_queue_length, queue_map = self._build_queue_data(recent_queue_data)
         stage_map = self._build_optional_data(recent_stage_data, self.data_processor.stage)
         extend_map = self._build_optional_data(recent_extend_data, self.data_processor.extend)
@@ -269,10 +323,14 @@ class PeriodicDecisionPipeline(LoggingMixin):
                         traces[submitted_id].fallback_reason.append("legacy:worker_failed")
                     self._error("Error processing intersection data: %s", error, exc_info=True)
 
+        for road, until in observations.items():
+            new_coordinate_set[road].pop("flow_dispatch", None)
+            new_coordinate_set[road]["flow_observed_until"] = until
+            new_coordinate_set[road]["flow_layout_sha256"] = sensor_layout_digest(cross_info.get(road, {}))
         self.last_coordinate_set = new_coordinate_set
         return result_map, online_map, overflow_map, extend_map
 
-    def _build_flow_data(self, recent_flow_data: list[dict[str, Any]]):
+    def _build_flow_data(self, recent_flow_data: list[dict[str, Any]], observed_lanes):
         if not recent_flow_data:
             intersection_flow = copy.deepcopy(self.lambdas.intersection_flow_lambda)
             return (
@@ -281,7 +339,7 @@ class PeriodicDecisionPipeline(LoggingMixin):
                 copy.deepcopy(intersection_flow),
             )
 
-        intersection_flow, flow_map = self.data_processor.flow()
+        intersection_flow, flow_map = self.data_processor.flow(observed_lanes=observed_lanes)
         intersection_flow_duration2, _ = self.data_processor.flow_duration(
             self.flow_duration_seconds
         )

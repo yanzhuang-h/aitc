@@ -87,6 +87,17 @@ def validate_controller_periods(periods, phase_count, maximums=None, minimums=No
     return days
 
 
+def controller_period_end(period, timestamp):
+    """本次命中时段的结束时刻，断线跨天后不能复用昨天同名时段的批次。"""
+    local = datetime.fromtimestamp(timestamp, _BEIJING)
+    end = period["end"]
+    hour, minute = map(int, end.split(":"))
+    deadline = local.replace(hour=hour % 24, minute=minute, second=0, microsecond=0)
+    if deadline <= local:
+        deadline += timedelta(days=1)
+    return deadline.timestamp()
+
+
 def controller_period_at(periods, phase_count, timestamp):
     local = datetime.fromtimestamp(timestamp, _BEIJING)
     minute = local.strftime("%H:%M")

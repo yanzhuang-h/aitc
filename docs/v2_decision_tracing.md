@@ -26,7 +26,8 @@ last trace；每条记录在批次发布成功或失败后写出一次。
 | candidate_signal_plan / candidate_legacy | 单点原策略候选，先于经验写入与全局协调复制保存；非法候选只有原始诊断，无伪造契约对象 |
 | final_signal_plan / final_legacy | Safety Gate 之后的方案；后续发布失败时仍只表示拟发布方案 |
 | safety_report / fallback_reason / quality_issues / errors | 原安全报告、专家/模型/策略/安全降级原因、质量问题、分阶段错误 |
-| status / publication_target | pending、published 或 batch_failed；published 仅表示成功替换 result_warehouse |
+| status / publication_target | `published` 表示写入结果仓库，`withheld` 表示该路口主动暂停发送，此时 `publication_target` 为 `null`。其他状态为 `pending` 和 `batch_failed` |
+| flow_dispatch / fallback_reason | 平台相位链记录覆盖缺口及发送依据。暂停原因写入 `fallback_reason`，缺测时的参考与实际报文须逐阶段一致 |
 | latency_ms / stage_latency_ms | 使用 monotonic 性质的 perf_counter_ns 测量；总耗时截至批次结束，不含随后写日志的耗时 |
 
 `stage_latency_ms` 包含聚合与 worker、控制图、经验写入、可选输入落盘、全局协调、安全、

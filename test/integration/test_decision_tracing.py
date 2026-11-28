@@ -15,6 +15,7 @@ from runtime.tracing import DecisionTrace
 from lib.road_groups import road_group
 from test import test_datahub_integration as hub_tests
 from test import test_decision_pipeline as pipeline_tests
+from test.fixtures.v2_acceptance import without_platform_observations
 from test.fixtures.v2_baseline_controller import FIXTURE, compact_round, full_replay
 from test.test_model_gateway_integration import model_application
 from test.unit.test_safety_engine import engine
@@ -246,7 +247,13 @@ class DecisionTracingIntegrationTest(unittest.TestCase):
             seen = records(pipeline.logger)
             self.assertEqual(len(seen), len(Lambdas.intersection_list))
             self.assertEqual({item["intersection_id"] for item in seen}, set(Lambdas.intersection_list))
-            self.assertTrue(all(item["status"] == "published" for item in seen))
+            sent = without_platform_observations()
+            for item in seen:
+                expected = "published" if item["intersection_id"] in sent else "withheld"
+                self.assertEqual(item["status"], expected)
+                if expected == "withheld":
+                    self.assertIn("flow_program_not_verified", item["fallback_reason"])
+                    self.assertIsNone(item["final_signal_plan"])
             batches = [json.loads(call.args[1]) for call in pipeline.logger.info.call_args_list
                        if call.args[0] == "%s" and json.loads(call.args[1]).get("event") == "aitc.decision_batch"]
             self.assertEqual(len(batches), 1)
