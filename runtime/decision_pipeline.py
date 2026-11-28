@@ -179,11 +179,15 @@ class PeriodicDecisionPipeline(LoggingMixin):
                 if trace.status == "withheld":
                     continue
                 result["result_action"] = action[intersection_id]
+                permission = flow_permissions.get(intersection_id)
+                if permission and permission["mode"] == "observed_flow":
+                    permission["checked_greens"] = list(action[intersection_id][:len(permission["phases"])])
                 payload = self.select_data_to_send(
                     intersection_id, action[intersection_id],
                     result["traffic_vector"], result["model_info_list"],
                 )
-                tl_logic = payload.get("additional", {}).get("tlLogic")
+                additional = payload.get("additional") if isinstance(payload, dict) else None
+                tl_logic = additional.get("tlLogic") if isinstance(additional, dict) else None
                 if intersection_id in flow_permissions:
                     try:
                         verify_flow_frame(intersection_id, tl_logic or {}, flow_permissions[intersection_id], time.time())

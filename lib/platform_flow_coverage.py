@@ -15,14 +15,25 @@ from lib.data_ANS.lane_policy import classify_lane_type, configured_movement_lan
 
 
 def sensor_layout_digest(config):
+    if not isinstance(config, dict):
+        return None
     layout = [config.get("jtll_ddbh", {}), config.get("LaneNo", {})]
     return sha256(json.dumps(layout, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
 def flow_observed_until(last_passages, window_seconds, cross_config, lane_count):
     """只用实际进入配时窗口的过车。无车道映射或没有观测时不能证明零流量。"""
+    if not isinstance(cross_config, dict):
+        return {}
     cameras = cross_config.get("jtll_ddbh", {})
     lanes = cross_config.get("LaneNo", {})
+    if (
+        not isinstance(cameras, dict)
+        or not isinstance(lanes, dict)
+        or any(d not in ("L", "R", "U", "D") for d in cameras.values())
+        or any(not isinstance(entry, dict) for entry in lanes.values())
+    ):
+        return {}
     last_by_camera = {}
     for (camera, approach, lane), timestamp in last_passages.items():
         lane_type = lanes.get(approach, {}).get(str(lane))

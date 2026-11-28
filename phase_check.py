@@ -228,6 +228,8 @@ def verify_flow_frame(road, plan, permission, now, *, states=None, static=None):
     """核对实际报文、当前有效时段和本批的进口观测依据。失败仅拦截该路口。"""
     if not permission or permission["mode"] == "withheld":
         raise ValueError("no_current_flow_permission")
+    if not isinstance(plan, dict) or not isinstance(plan.get("phase"), list):
+        raise ValueError("invalid_flow_frame")
     program = permission["program"]
     if str(plan.get("id")) != road or str(plan.get("programID")) != program:
         raise ValueError("flow_dispatch_program_changed")
@@ -237,6 +239,8 @@ def verify_flow_frame(road, plan, permission, now, *, states=None, static=None):
     state = states.get(program, {})
     phases, lows, highs = phase_bounds(state)
     greens = [s["duration"] for s in plan["phase"]]
+    if any(type(green) not in (int, float) or not math.isfinite(green) for green in greens):
+        raise ValueError("invalid_flow_green")
     if phases != permission["phases"] or len(greens) != len(phases):
         raise ValueError("flow_dispatch_phases_changed")
     if permission["mode"] == "observed_flow":
@@ -249,6 +253,16 @@ def verify_flow_frame(road, plan, permission, now, *, states=None, static=None):
             raise ValueError("flow_sensor_layout_unavailable") from error
         if sensor_layout_digest(live_layout) != permission["flow_layout_sha256"]:
             raise ValueError("flow_sensor_layout_changed")
+        if greens != permission["checked_greens"]:
+            raise ValueError("formatted_greens_differ_from_checked_plan")
+        timed = _period_phase_rules(states, program, static, now)
+        if timed:
+            bounds = [timed[0][str(i)] for i in range(len(phases))]
+        else:
+            lows, highs = effective_period_bounds(lows, highs, static)
+            bounds = zip(lows, highs)
+        if any(not low <= green <= high for green, (low, high) in zip(greens, bounds)):
+            raise ValueError("flow_greens_outside_current_bounds")
         return
     if now >= permission["valid_until"]:
         raise ValueError("controller_reference_expired")
@@ -269,9 +283,14 @@ class PeriodDispatchGuard:
         self._flow_permission = flow_permission
 
     def allows(self, payload, batch_id=None, *, checked_at=None):
-        plan = payload.get("additional", {}).get("tlLogic", {})
-        road, program = str(plan.get("id")), str(plan.get("programID"))
-        stages = plan.get("phase") or []
+        try:
+            plan = payload["additional"]["tlLogic"]
+            road, program = str(plan["id"]), str(plan["programID"])
+            stages = plan.get("phase") or []
+            if not isinstance(stages, list) or any(not isinstance(stage, dict) for stage in stages):
+                return False
+        except (KeyError, TypeError):
+            return False
         checked_flow = self._flow_permission is not None and uses_platform_phase_timing(road)
         if not stages and program == "0" and not checked_flow:
             return True
@@ -288,8 +307,12 @@ class PeriodDispatchGuard:
             static = get_intersection_result_config().get(road, {}).get(program)
             now = time.time() if checked_at is None else checked_at
             if checked_flow:
-                verify_flow_frame(road, plan, self._flow_permission(road, batch_id), now,
-                                  states=road_info.get(road, {}), static=static)
+                permission = self._flow_permission(road, batch_id)
+                verify_flow_frame(road, plan, permission, now, states=road_info.get(road, {}), static=static)
+                # 校验配置期间也可能发布或撤销批次，最后一次读取决定此帧是否准入发送。
+                if self._flow_permission(road, batch_id) is not permission:
+                    raise ValueError("flow_batch_withdrawn")
+                return True
             timed = _period_phase_rules(road_info.get(road), program, static, now)
             if timed:
                 rules, _, count = timed

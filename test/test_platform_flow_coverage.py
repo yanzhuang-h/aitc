@@ -51,6 +51,8 @@ class PlatformFlowCoverageTests(TestCase):
                 incomplete = {("101", "L", 1): FIXED_TIME, (camera, direction, lane): FIXED_TIME}
                 proof = flow_observed_until(incomplete, 600, config, 10)
                 self.assertEqual(missing_flow(["LR"], proof, FIXED_TIME)[0], ["R"])
+        for invalid in [None, [], {"jtll_ddbh": []}, {"LaneNo": {"R": []}}]:
+            self.assertEqual(flow_observed_until(seen, 600, invalid, 10), {})
         config["jtll_ddbh"]["103"] = "R"
         self.assertEqual(
             missing_flow(["LR"], flow_observed_until(seen, 600, config, 10), FIXED_TIME)[0], ["R"]
@@ -133,6 +135,7 @@ class PlatformFlowCoverageTests(TestCase):
 
         plan, audit = choose(REFERENCE)
         self.assertEqual(audit["flow_dispatch"]["mode"], "observed_flow")
+        self.assertEqual(plan, [28, 50, 0, 0, 0, 0, 0, 0, 0, 1])
         self.assertEqual(plan, choose(STATE)[0])
         self.assertNotEqual(plan[:2], PERIOD["phase_times"])
         self.assertNotIn("reference_unavailable", audit)
@@ -144,7 +147,7 @@ class PlatformFlowCoverageTests(TestCase):
         observed = {"L": FIXED_TIME + 15, "R": FIXED_TIME + 30, "U": FIXED_TIME + 45}
         permit = flow_dispatch_permission("1", STATE, observed, FIXED_TIME)
         cross = json.loads(Path("lib/cross_info.json").read_text())[ROAD]
-        permit["flow_layout_sha256"] = sensor_layout_digest(cross)
+        permit.update(flow_layout_sha256=sensor_layout_digest(cross), checked_greens=[60, 42])
         ref = flow_dispatch_permission("1", REFERENCE, {}, FIXED_TIME)
         payload = frame()
         live = {ROAD: {"1": REFERENCE}}
@@ -158,6 +161,9 @@ class PlatformFlowCoverageTests(TestCase):
             old, batch = store.snapshot_with_batch()
             sender.send_batch([sock], old, batch_id=batch)
             self.assertEqual(sock.sendall.call_count, 1)
+            store.withdraw_unobserved({ROAD: observed}, FIXED_TIME)
+            self.assertIs(store.flow_permission(ROAD, batch), permit)
+            self.assertEqual(store.snapshot(), old)
             store.replace([payload], batch_id="layout", flow_permissions={ROAD: permit})
             with patch("phase_check.load_json_cached", return_value={ROAD: dict(cross, LaneNo={})}):
                 self.assertFalse(guard.allows(payload, "layout"))
@@ -185,6 +191,51 @@ class PlatformFlowCoverageTests(TestCase):
             store.replace([payload], batch_id="limits", flow_permissions={ROAD: ref})
             static[ROAD] = {"1": {"0": [70, 100]}}
             self.assertFalse(guard.allows(payload, "limits"))
+
+    def test_resend_checks_updated_bounds_and_withdrawal_during_validation(self):
+        store, sock = ResultWarehouse(), Mock()
+        guard = PeriodDispatchGuard(store.flow_permission)
+        observed = dict.fromkeys(["L", "R", "U"], FIXED_TIME + 600)
+        permit = flow_dispatch_permission("1", STATE, observed, FIXED_TIME)
+        cross = json.loads(Path("lib/cross_info.json").read_text())[ROAD]
+        permit.update(flow_layout_sha256=sensor_layout_digest(cross), checked_greens=[60, 42])
+        live = {ROAD: {"1": STATE}}
+        static = {}
+        with (
+            patch("phase_check._load_road_info_config", return_value=live),
+            patch("phase_check.get_intersection_result_config", return_value=static),
+            patch("time.time", return_value=FIXED_TIME),
+        ):
+            store.replace([frame()], batch_id="edited", flow_permissions={ROAD: permit})
+            self.assertFalse(guard.allows(frame(greens=(59, 43)), "edited"))
+            store.replace([frame()], batch_id="bounds", flow_permissions={ROAD: permit})
+            static[ROAD] = {"1": {"0": [70, 100]}}
+            self.assertFalse(guard.allows(frame(), "bounds"))
+            # Nacos 更宽时也必须遵守 road_info 单独收紧的范围，上下限分别验证。
+            static[ROAD] = {"1": {"0": [20, 100]}}
+            for tag, tighter in [
+                ("road_min", {"min_pass_time": [65, 35]}),
+                ("road_max", {"max_pass_time": [55, 100]}),
+            ]:
+                with self.subTest(tag=tag):
+                    live[ROAD]["1"] = dict(STATE, **tighter)
+                    store.replace([frame()], batch_id=tag, flow_permissions={ROAD: permit})
+                    self.assertFalse(guard.allows(frame(), tag))
+            live[ROAD]["1"] = STATE
+            static.clear()
+            store.replace([frame()], batch_id="in-check", flow_permissions={ROAD: permit})
+
+            def revoke(_path):
+                store.withdraw_unobserved({ROAD: {}}, FIXED_TIME)
+                return {ROAD: cross}
+
+            with patch("phase_check.load_json_cached", side_effect=revoke):
+                ResultSender(frame_allowed=guard.allows).send_batch([sock], [frame()], batch_id="in-check")
+            sock.sendall.assert_not_called()
+            ref = flow_dispatch_permission("1", REFERENCE, {}, FIXED_TIME)
+            store.replace([frame()], batch_id="reference", flow_permissions={ROAD: ref})
+            store.withdraw_unobserved({ROAD: {}}, FIXED_TIME)
+            self.assertEqual(store.snapshot(), [])
 
     def test_real_pipeline_keeps_healthy_neighbor_and_drops_invalid_final_reference(self):
         states = json.loads(Path("lib/road_info.json").read_text())
@@ -235,6 +286,9 @@ class PlatformFlowCoverageTests(TestCase):
 
             def changed(road, *args):
                 payload = original(road, *args)
+                if road == "1700452":
+                    payload["additional"]["tlLogic"] = ["malformed"]
+                    return payload
                 if road == ROAD:
                     payload["additional"]["tlLogic"]["phase"][0]["duration"] += 1
                 return payload
@@ -243,7 +297,11 @@ class PlatformFlowCoverageTests(TestCase):
                 pipeline.run_once()
             result_ids = {r["additional"]["tlLogic"]["id"] for r in pipeline.result_warehouse.snapshot()}
             self.assertNotIn(ROAD, result_ids)
-            self.assertIn("1700452", result_ids)
+            self.assertNotIn("1700452", result_ids)
+            self.assertIn("1300068", result_ids)
+            malformed = [r for r in records(logger) if r["intersection_id"] == "1700452"][-1]
+            self.assertEqual(malformed["status"], "withheld")
+            self.assertIn("invalid_flow_frame", malformed["fallback_reason"])
             trace = [r for r in records(logger) if r["intersection_id"] == ROAD][-1]
             self.assertEqual(trace["status"], "withheld")
             self.assertIn("formatted_greens_differ_from_controller_reference", trace["fallback_reason"])

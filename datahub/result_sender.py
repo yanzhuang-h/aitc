@@ -29,10 +29,10 @@ class ResultSender:
         for client_socket in clients:
             try:
                 for result in results:
+                    data = (json.dumps(result) + "\n").encode("utf-8")
                     if self.frame_allowed is not None and not self.frame_allowed(result, batch_id):
                         continue
-                    # 与 TCP 接收端一致，使用 \n 作为帧分隔符
-                    client_socket.sendall((json.dumps(result) + "\n").encode("utf-8"))
+                    client_socket.sendall(data)
                     sent_frames += 1
                     if self.writer is not None:
                         record = result if batch_id is None else {**result, "AITC_DECISION_BATCH_ID": batch_id}
