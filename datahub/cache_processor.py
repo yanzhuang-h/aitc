@@ -10,15 +10,15 @@ from lib.intersection_strategy import supports_online_experience_growth
 logger = logging.getLogger("ProcessCacheData")
 
 
-def process_flow_data(cache, lambdas_module, *, window_seconds=None, as_of=None):
+def process_flow_data(cache, lambdas_module, *, window_seconds=None, as_of=None, observed_lanes=None):
     """返回路口流量向量和按过车秒聚合的车道流量。"""
     vectors, flow_map, _ = aggregate_flow(
-        cache, lambdas_module, window_seconds=window_seconds, as_of=as_of,
+        cache, lambdas_module, window_seconds=window_seconds, as_of=as_of, observed_lanes=observed_lanes,
     )
     return vectors, flow_map
 
 
-def aggregate_flow(cache, lambdas_module, *, window_seconds=None, as_of=None):
+def aggregate_flow(cache, lambdas_module, *, window_seconds=None, as_of=None, observed_lanes=None):
     """聚合车道流量并返回处理计数。指定窗长时，在线路口按 FLOW.ts 取左开右闭区间。"""
     flow_map = copy.deepcopy(lambdas_module.map_lambda)
     if window_seconds is not None:
@@ -71,6 +71,10 @@ def aggregate_flow(cache, lambdas_module, *, window_seconds=None, as_of=None):
             bucket["pass"][direction][cdbh] += 1
             bucket["count"][direction] += 1
             intersection_flow[intersection_id][("L", "R", "U", "D").index(direction)] += 1
+            if observed_lanes is not None and intersection_id in observed_lanes:
+                last = observed_lanes[intersection_id]
+                key = (str(ddbh), direction, cdbh)
+                last[key] = max(last.get(key, 0), passage_ms / 1000)
             counters["accepted"] += 1
             accepted_by_road[intersection_id] += 1
         except (KeyError, TypeError, ValueError, OverflowError):

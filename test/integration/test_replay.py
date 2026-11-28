@@ -7,7 +7,7 @@ import tempfile
 import unittest
 
 import Lambdas
-from test.fixtures.v2_acceptance import source_payloads
+from test.fixtures.v2_acceptance import source_payloads, without_platform_observations
 from test.fixtures.v2_baseline_controller import FIXED_TIME
 
 
@@ -30,9 +30,12 @@ class ReplayIntegrationTest(unittest.TestCase):
             report = self.run_replay(root)
             self.assertTrue(report['outputs_equal'])
             roads = len(Lambdas.intersection_list)
-            self.assertEqual(report['v2']['published_traces'], 2 * roads)
+            dispatchable = len(without_platform_observations())
+            self.assertEqual(report['v2']['published_traces'], 2 * dispatchable)
             self.assertEqual(report['v2']['model_metrics']['attempts'], 0)
-            self.assertTrue(all(round['result_count'] == roads for round in report['v2']['rounds']))
+            for round in report['v2']['rounds']:
+                self.assertEqual(round['result_count'], dispatchable)
+                self.assertEqual(round['withheld_count'], roads - dispatchable)
             self.assertTrue(all(round['window_counts']['flow'] == 0 for round in report['v2']['rounds']))
             self.assertFalse(report['v2']['servers_started'])
             self.assertEqual(report['v2']['ingested_records'], 2)

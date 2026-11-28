@@ -7,6 +7,7 @@ from threading import Lock
 from typing import Any, Mapping, Sequence
 
 from app.core.models import DecisionResult
+from lib.platform_flow_coverage import missing_flow
 
 
 class ResultWarehouse:
@@ -16,9 +17,11 @@ class ResultWarehouse:
         self._lock = Lock()
         self._results: list[dict[str, Any]] = []
         self._batch_id: str | None = None
+        self._flow_permissions: dict[str, dict] = {}
 
     def replace(
         self, results: Sequence[DecisionResult | Mapping[str, Any]], *, batch_id: str | None = None,
+        flow_permissions: dict[str, dict] | None = None,
     ) -> None:
         """替换最新结果，同时接受领域模型与既有协议字典。"""
         normalized = []
@@ -34,6 +37,23 @@ class ResultWarehouse:
         with self._lock:
             self._results = normalized
             self._batch_id = batch_id
+            self._flow_permissions = dict(flow_permissions or {})
+
+    def flow_permission(self, road, batch_id):
+        with self._lock:
+            return self._flow_permissions.get(road) if batch_id == self._batch_id else None
+
+    def withdraw_unobserved(self, observations, now):
+        """新窗已经缺测时立即撤下旧自适应帧，即使后续计算或发布失败。"""
+        with self._lock:
+            revoked = {road for road, permit in self._flow_permissions.items()
+                       if permit["mode"] == "observed_flow"
+                       and missing_flow(permit["phases"], observations.get(road, {}), now)[0]}
+            if revoked:
+                self._results = [frame for frame in self._results if str(
+                    frame.get("additional", {}).get("tlLogic", {}).get("id")) not in revoked]
+                for road in revoked:
+                    del self._flow_permissions[road]
 
     def snapshot(self) -> list[dict[str, Any]]:
         return self.snapshot_with_batch()[0]

@@ -5,6 +5,7 @@ import logging
 from infra.logging import decision_batch_id
 
 from lib.controller_timetable import controller_period_at
+from lib.platform_flow_coverage import flow_dispatch_permission
 from lib.data_ANS.phase_definitions import PHASE_DIRECTION_MAP
 from lib.road_groups import road_group
 from lib.intersection_strategy import uses_platform_phase_timing, program_id_override
@@ -123,7 +124,7 @@ def _process_legacy_flow_intersection(cross_id, current_plan, road_config, hour,
         return current_plan, report
 
 
-def _controller_timing(config, current_plan, evidence, phase_plan, timestamp, report):
+def _controller_timing(config, current_plan, evidence, phase_plan, timestamp, report, *, coverage_known):
     phases, lows, highs = phase_bounds(config)
     periods = config.get("controller_periods")
     period = None
@@ -140,10 +141,12 @@ def _controller_timing(config, current_plan, evidence, phase_plan, timestamp, re
     elif evidence is None:
         reason = "flow_evidence_unavailable"
     elif current_plan == evidence["direction_vector"]:
-        for index, phase in enumerate(phases):
-            _, gaps = phase_flow_evidence(phase, evidence["movement_flows"])
-            if gaps:
-                missing[str(index + 1)] = gaps
+        # 未携带进口观测的旧回放仅有方向需求。现场已有观测时，零需求是有效结果。
+        if not coverage_known:
+            for index, phase in enumerate(phases):
+                _, gaps = phase_flow_evidence(phase, evidence["movement_flows"])
+                if gaps:
+                    missing[str(index + 1)] = gaps
         reason = evidence.get("input_issue") or ("incomplete_phase_flow" if missing else None)
         if not reason and not (phase_plan or {}).get("flow_weights"):
             return None
@@ -173,7 +176,7 @@ def _controller_timing(config, current_plan, evidence, phase_plan, timestamp, re
 
 def _process_platform_intersection(cross_id, current_plan, road_config, hour,
                                   forced_state_selector, schedule_loader, cold_start_phase_plan,
-                                  flow_evidence, decision_timestamp):
+                                  flow_evidence, decision_timestamp, observed_until):
     report = {"success": False, "cross_id": str(cross_id), "state": None,
               "fallback": None, "error": None}
     try:
@@ -183,6 +186,17 @@ def _process_platform_intersection(cross_id, current_plan, road_config, hour,
         report["state"] = state
         if state not in road_config:
             raise ValueError(f"selected platform program {state} is missing")
+        if observed_until is not None:
+            permission = flow_dispatch_permission(state, road_config[state], observed_until, decision_timestamp)
+            report["flow_dispatch"] = permission
+            if permission["mode"] == "withheld":
+                report["timing_source"] = "withheld"
+                return None, report
+            if permission["mode"] == "reference":
+                times = permission["period"]["phase_times"]
+                report.update(success=True, timing_source="controller_period", fallback="controller_period",
+                              reference_reason="missing_flow_approaches", controller_period=permission["period"])
+                return times + [0] * (9 - len(times)) + [int(state)], report
         if len(current_plan) != 10:
             raise ValueError("direction vector must contain ten slots")
         directions = ("U", "D", "L", "R", "UTL", "DTL", "LTL", "RTL")
@@ -198,7 +212,7 @@ def _process_platform_intersection(cross_id, current_plan, road_config, hour,
                 report.update(timing_source="selected_program_stage_projection",
                               cold_start_programs=observed["program_ids"])
         reference = _controller_timing(road_config[state], current_plan, flow_evidence, phase_plan,
-                                       decision_timestamp, report)
+                                       decision_timestamp, report, coverage_known=observed_until is not None)
         if reference is not None:
             times, audit = reference
         elif not any(current_plan[:8]):
@@ -230,6 +244,11 @@ def _process_platform_intersection(cross_id, current_plan, road_config, hour,
         return plan, report
     except Exception as exc:
         report["error"] = f"{type(exc).__name__}: {exc}"
+        if observed_until is not None and "flow_dispatch" not in report:
+            report.update(timing_source="withheld", flow_dispatch={
+                "mode": "withheld", "reason": "flow_program_not_verified", "program": report["state"],
+            })
+            return None, report
         # 转换失败时只允许回退至经过边界校验的默认方案；不把方向向量当相位下发。
         try:
             default = str(program_id_override(cross_id, 1))
@@ -257,13 +276,13 @@ def _process_platform_intersection(cross_id, current_plan, road_config, hour,
 
 def process_flow_intersection(cross_id, current_plan, road_config, hour,
                               forced_state_selector, schedule_loader, *, cold_start_phase_plan=None,
-                              flow_evidence=None, decision_timestamp=None):
+                              flow_evidence=None, decision_timestamp=None, observed_until=None):
     original = list(current_plan)
     platform = uses_platform_phase_timing(cross_id)
     if platform:
         plan, report = _process_platform_intersection(
             cross_id, current_plan, road_config, hour, forced_state_selector, schedule_loader,
-            cold_start_phase_plan, flow_evidence, decision_timestamp,
+            cold_start_phase_plan, flow_evidence, decision_timestamp, observed_until,
         )
     else:
         plan, report = _process_legacy_flow_intersection(
@@ -271,7 +290,7 @@ def process_flow_intersection(cross_id, current_plan, road_config, hour,
         )
     report["road_group"] = road_group(cross_id)
     report["input_direction_vector"] = original
-    report["adapted_phase_vector"] = list(plan)
+    report["adapted_phase_vector"] = list(plan) if plan is not None else None
     report["is_final"] = False
     if report["road_group"] is not None or platform:
         report["batch_id"] = decision_batch_id.get()

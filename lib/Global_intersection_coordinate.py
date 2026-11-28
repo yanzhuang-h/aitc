@@ -1343,6 +1343,7 @@ def coordinate(result_action_map, coordinate_map_set, online_data_map, OverFlow,
                 print("error_cross", Cross_id)
             continue
 
+    restricted_flow_plans = {}
     for cross_id in (
         video_flow_road if ROAD_PROCESSOR_FLOW in enabled_processors else ()
     ):
@@ -1352,10 +1353,12 @@ def coordinate(result_action_map, coordinate_map_set, online_data_map, OverFlow,
         coordinate_info = coordinate_map_set.get(Cross_id)
         if not isinstance(coordinate_info, dict):
             coordinate_info = {}
+        observed_until = coordinate_info.get("flow_observed_until")
+        config = road_info.get(Cross_id, {}) if observed_until is not None else road_info[Cross_id]
         flow_plan, flow_report = process_flow_intersection(
             Cross_id,
             result_action_map[Cross_id],
-            road_info[Cross_id],
+            config,
             hour,
             lambda selected_cross_id, state: _apply_forced_state(
                 selected_cross_id, state, road_info
@@ -1364,7 +1367,14 @@ def coordinate(result_action_map, coordinate_map_set, online_data_map, OverFlow,
             cold_start_phase_plan=coordinate_info.get("cold_start_phase_plan"),
             flow_evidence=coordinate_info.get("platform_flow_evidence"),
             decision_timestamp=decision_timestamp,
+            observed_until=observed_until,
         )
+        permission = flow_report.get("flow_dispatch")
+        if permission is not None:
+            coordinate_info["flow_dispatch"] = permission
+            if permission["mode"] != "observed_flow":
+                restricted_flow_plans[Cross_id] = flow_plan
+                continue
         if flow_report["success"]:
             result_action_map[Cross_id] = flow_plan
         elif uses_platform_phase_timing(Cross_id):
@@ -1377,6 +1387,9 @@ def coordinate(result_action_map, coordinate_map_set, online_data_map, OverFlow,
         online_data_map, road_map, se_map, coordinate_map_set, hour,
         Get_time_map, get_min_sub,
     )
+    # 缺测路口不能参加走廊再分配；核准时段方案在浮动调整之后按原阶段顺序恢复。
+    for road in restricted_flow_plans:
+        del result_action_map[road]
     result_action_map = complete_minimum_cycle(result_action_map)
 
 
@@ -1568,6 +1581,7 @@ def coordinate(result_action_map, coordinate_map_set, online_data_map, OverFlow,
     for i in result_action_map:
         # if int(i) in ceshi_road :
         print(i, result_action_map[i],result_action_map[i][0] + result_action_map[i][1] + result_action_map[i][2] + result_action_map[i][3] +result_action_map[i][4])
+    result_action_map.update({road: plan for road, plan in restricted_flow_plans.items() if plan is not None})
     return result_action_map
 
 

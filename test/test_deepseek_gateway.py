@@ -12,6 +12,7 @@ from pydantic import ValidationError
 from app.config import ModelSettings, RuntimeSettings
 from models import DeepSeekProvider, ModelGateway, ModelRequest, OpenAICompatibleLLMClient
 from runtime.application import create_application
+from test.fixtures.v2_acceptance import without_platform_observations
 from test.fixtures.v2_baseline_controller import isolated_runtime
 from test.test_model_gateway import _Response
 from test.test_model_gateway_integration import model_application
@@ -115,8 +116,8 @@ class DeepSeekGatewayTest(unittest.TestCase):
         ) as network:
             app.decision_pipeline.worker_count = 1
             actual = app.decision_pipeline.run_once()
+            self.assertCountEqual((r["additional"]["tlLogic"]["id"] for r in actual), without_platform_observations())
         self.assertEqual(actual, expected)
-        self.assertEqual(len(actual), 235)
         network.assert_not_called()
 
 

@@ -14,6 +14,7 @@ from models import (
     ModelResponseError, ModelTimeoutError, ModelUnavailableError, MockProvider, QwenProvider,
 )
 from runtime.application import create_application
+from test.fixtures.v2_acceptance import without_platform_observations
 from test.fixtures.v2_baseline_controller import isolated_runtime
 
 
@@ -145,7 +146,8 @@ class ModelGatewayIntegrationTest(unittest.TestCase):
                 app.start()
                 app.decision_pipeline.worker_count = 1
                 outputs.append(app.decision_pipeline.run_once())
-                self.assertEqual(len(outputs[-1]), 235)
+                self.assertCountEqual((r["additional"]["tlLogic"]["id"] for r in outputs[-1]),
+                                      without_platform_observations())
                 self.assertEqual(outputs[-1], app.decision_pipeline.result_warehouse.snapshot())
                 # qwen 只有启动检查，其失败不引入周期图中的模型调用。
                 self.assertEqual(network.call_count, 1 if provider == "qwen" else 0)

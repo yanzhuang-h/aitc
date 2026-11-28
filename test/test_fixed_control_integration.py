@@ -12,6 +12,7 @@ from app.config import RuntimeSettings
 from control.policies import BaselineController
 from datahub import TrafficDataHub
 from phase_check import phase_check
+from test.fixtures.v2_acceptance import without_platform_observations
 from test.fixtures.v2_baseline_controller import (
     FIXED_TIME, FIXTURE, compact_round, full_replay,
 )
@@ -63,7 +64,7 @@ class FixedControlIntegrationTest(unittest.TestCase):
                 app.decision_pipeline, "coordinate", side_effect=lambda action, *_args: action,
             ), patch.object(app.decision_pipeline, "phase_check", side_effect=lambda action: (action, {})):
                 result = app.decision_pipeline.run_once()
-            self.assertEqual(len(result), len(Lambdas.intersection_list))
+            self.assertCountEqual((r["additional"]["tlLogic"]["id"] for r in result), without_platform_observations())
             self.assertEqual(selector.call_count, len(Lambdas.intersection_list))
             health.assert_not_called()
 

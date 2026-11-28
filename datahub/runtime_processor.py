@@ -22,10 +22,10 @@ class RuntimeDataProcessor:
         self.cache = cache
         self.lambdas = lambdas_module
 
-    def flow(self):
+    def flow(self, *, observed_lanes=None):
         return cache_processor.process_flow_data(
             self.cache.recent_data(DataKind.FLOW), self.lambdas,
-            window_seconds=self.cache.windows[DataKind.FLOW],
+            window_seconds=self.cache.windows[DataKind.FLOW], observed_lanes=observed_lanes,
         )
 
     def flow_duration(self, duration_seconds: int):

@@ -122,8 +122,9 @@ class DecisionTrace(BaseModel):
     fallback_reason: list[str] = Field(default_factory=list)
     quality_issues: list[str] = Field(default_factory=list)
     errors: list[TraceError] = Field(default_factory=list)
-    status: Literal["pending", "published", "batch_failed"] = "pending"
-    publication_target: Literal["result_warehouse"] = "result_warehouse"
+    flow_dispatch: dict[str, Any] | None = None
+    status: Literal["pending", "published", "withheld", "batch_failed"] = "pending"
+    publication_target: Literal["result_warehouse"] | None = "result_warehouse"
     latency_ms: float = Field(default=0, ge=0)
     stage_latency_ms: dict[str, float] = Field(default_factory=dict)
     _started_ns: int = PrivateAttr(default_factory=perf_counter_ns)

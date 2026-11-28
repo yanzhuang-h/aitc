@@ -266,20 +266,23 @@ def run_worker(options, mode):
                 expected = set(app.decision_pipeline.lambdas.intersection_list)
                 result_ids = [item['additional']['tlLogic']['id'] for item in result]
                 trace_ids = [trace['intersection_id'] for trace in traced]
-                if (len(result_ids) != len(expected) or set(result_ids) != expected
-                        or len(trace_ids) != len(expected) or set(trace_ids) != expected
-                        or any(trace['status'] != 'published' for trace in traced)):
-                    raise ReplayError('Incomplete, duplicate, or unpublished intersection batch')
-                published += sum(trace['status'] == 'published' for trace in traced)
+                published_ids = {trace['intersection_id'] for trace in traced if trace['status'] == 'published'}
+                withheld_ids = {trace['intersection_id'] for trace in traced if trace['status'] == 'withheld'
+                                and trace.get('fallback_reason') and trace.get('publication_target') is None}
+                if (len(trace_ids) != len(expected) or set(trace_ids) != expected
+                        or (published_ids | withheld_ids) != expected
+                        or len(result_ids) != len(published_ids) or set(result_ids) != published_ids):
+                    raise ReplayError('Incomplete, duplicate, or inconsistent intersection batch')
+                published += len(published_ids)
                 gaps.update((trace['intersection_id'], str(trace['final_signal_plan']['program_id']), rule)
-                            for trace in traced if trace['safety_report']
+                            for trace in traced if trace['status'] == 'published' and trace['safety_report']
                             for rule in trace['safety_report']['missing_rules'])
                 rounds.append({'round': index + 1, 'decision_time': decision_time,
-                               'ingested_total': cursor, 'result_count': len(result),
+                               'ingested_total': cursor, 'result_count': len(result), 'withheld_count': len(withheld_ids),
                                'window_counts': {kind.value: app.datahub.cache.size(kind) for kind in
                                                  (DataKind.FLOW, DataKind.QUEUE, DataKind.RADAR, DataKind.BOYAN)},
                                'routes': dict(Counter(' → '.join(trace['route']) for trace in traced)),
-                               'safety': dict(Counter(trace['safety_report']['safety_status'] for trace in traced))})
+                               'safety': dict(Counter(trace['safety_report']['safety_status'] for trace in traced if trace['safety_report']))})
         report = {'mode': mode, 'model_enabled': False,
                   'seed': options['seed'], 'round_interval_seconds': options['interval'],
                   'capture_provenance': 'operator_supplied_local_capture',

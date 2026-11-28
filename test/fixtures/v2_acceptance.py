@@ -10,7 +10,9 @@ import tempfile
 import threading
 from unittest.mock import Mock, patch
 
+import Lambdas
 from app.config import RuntimeSettings, TrafficMemorySettings
+from lib.intersection_strategy import PLATFORM_PHASE_ROAD_IDS
 from datahub.classifier import DataKind, DataSource
 from runtime.application import create_application
 
@@ -18,6 +20,11 @@ from runtime.application import create_application
 VIDEO_INTERSECTION = "1300068"
 RADAR_INTERSECTION = "1300271"
 RADAR_DEVICE = "radar-ximenzi-333-01"
+
+
+def without_platform_observations():
+    """验收输入只喂旧路口，其他历史控制器仍逐个生成报文。"""
+    return set(Lambdas.intersection_list) - PLATFORM_PHASE_ROAD_IDS
 
 
 def source_payloads(now):
