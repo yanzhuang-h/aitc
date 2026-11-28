@@ -499,6 +499,7 @@ def _read_queue_records(
 ):
     detector_index, ambiguous = _detector_index(cross_info, target_cross_ids)
     values = defaultdict(lambda: defaultdict(lambda: defaultdict(dict)))
+    blocked_lanes = defaultdict(set)
     totals = Counter()
     minimum_time = int(start_time) - QUEUE_LOOKBACK_SECONDS
     with open(queue_path, "r", encoding="utf-8") as file:
@@ -537,6 +538,9 @@ def _read_queue_records(
                 if str(lane) not in lane_map or not 0 <= lane < LANE_COUNT:
                     totals["invalid_lane"] += 1
                     continue
+                if lane_row.get("downstream_blocked") is True:
+                    window = timestamp // WINDOW_SECONDS * WINDOW_SECONDS
+                    blocked_lanes[cross_id, direction, window].add(lane)
                 if queue < 0:
                     totals["unknown_queue_value"] += 1
                     continue
@@ -547,7 +551,7 @@ def _read_queue_records(
                     continue
                 values[cross_id][direction][lane][timestamp] = queue
                 totals["accepted_lane_samples"] += 1
-    return values, dict(totals)
+    return blocked_lanes, dict(totals)
 
 
 def _full_window_bounds(start_time, end_time):
@@ -582,8 +586,9 @@ def normalize_raw_feedback(
         cross_info,
         target_cross_ids=target_cross_ids,
     )
+    blocked_lanes = {}
     if queue_path:
-        _, queue_report = _read_queue_records(
+        blocked_lanes, queue_report = _read_queue_records(
             queue_path,
             cross_info,
             target_cross_ids,
@@ -689,7 +694,10 @@ def normalize_raw_feedback(
                         green_runs,
                         excluded_uncontrolled,
                     )
-                    candidate_lanes = set(evidence["near_capacity_lane_indexes"])
+                    blocked = lanes.intersection(blocked_lanes.get((cross_id, direction[0], window_start), ()))
+                    if blocked:
+                        evidence["excluded_blocked_lane_indexes"] = sorted(blocked)
+                    candidate_lanes = set(evidence["near_capacity_lane_indexes"]) - blocked
                     observations.append({
                         "CrossId": cross_id,
                         "direction": direction,
@@ -697,7 +705,7 @@ def normalize_raw_feedback(
                         "observed_flow": flow_vectors[direction],
                         "quality_gate_passed": True,
                         "control_executed": None,
-                        "downstream_blocked": None,
+                        "downstream_blocked": True if blocked == lanes else None,
                         "saturation_confirmed": evidence["saturation_confirmed"],
                         "saturation_state": evidence["saturation_state"],
                         "capacity_lane_indexes": sorted(candidate_lanes),
@@ -712,7 +720,7 @@ def normalize_raw_feedback(
                         "selected_green_run_count": len(all_green_runs),
                         "flow_window_green_run_count": len(green_runs),
                         "control_evidence": "actual_stage_observed_but_release_unconfirmed",
-                        "downstream_evidence": "not_available_in_flow_extend_queue",
+                        "downstream_evidence": "reported_blocked_lanes" if blocked else "not_available_in_flow_extend_queue",
                     })
                     cross_summary["observations"] += 1
                     cross_summary[f"flow_{evidence['saturation_state']}"] += 1
@@ -748,6 +756,9 @@ def build_near_capacity_candidate_samples(observations):
     for observation in observations:
         if observation.get("quality_gate_passed") is not True:
             stats["excluded_quality_gate"] += 1
+            continue
+        if observation.get("downstream_blocked") is True:
+            stats["excluded_downstream_blocked"] += 1
             continue
         try:
             road_id = str(observation["CrossId"])
@@ -801,6 +812,8 @@ def build_near_capacity_candidate_samples(observations):
                 "excluded_unverified_lane_indexes", []
             ),
         }
+        if evidence.get("excluded_blocked_lane_indexes"):
+            metadata["excluded_blocked_lane_indexes"] = evidence["excluded_blocked_lane_indexes"]
         candidates["roads"].setdefault(road_id, {"directions": {}})[
             "directions"
         ].setdefault(direction, {}).setdefault(green_time, []).append({
@@ -817,6 +830,7 @@ def build_near_capacity_candidate_samples(observations):
         "accepted_samples",
         "recorded_lanes",
         "excluded_quality_gate",
+        "excluded_downstream_blocked",
         "excluded_invalid_observation",
         "excluded_no_near_capacity_lanes",
         "excluded_green_time_out_of_range",

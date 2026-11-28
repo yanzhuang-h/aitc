@@ -457,6 +457,7 @@ def normalize_runtime_extend(
     max_stage_gap_seconds=DEFAULT_MAX_STAGE_GAP_SECONDS,
     valid_stages=None,
     prefer_source_time=False,
+    track_phase_service=False,
 ):
     """Convert Server ``extend`` records to one cleaned stage per second."""
     if not isinstance(extend_map_single_intersection, dict):
@@ -468,6 +469,7 @@ def normalize_runtime_extend(
     invalid_stage_seconds = set()
     stats = Counter()
     observations = []
+    stage_plans = {}
     event_seconds = set()
     timebase = {"timestamp_basis": "mapping_key",
                 "comparison_time_field": "payload.time",
@@ -512,7 +514,7 @@ def normalize_runtime_extend(
                                          ("key_minus_payload_time_max_seconds", max)):
                         previous = timebase[key]
                         timebase[key] = difference if previous is None else combine(previous, difference)
-            observations.append((timestamp, event_second, payload.get("curStageNo")))
+            observations.append((timestamp, event_second, payload))
 
     # 无源时间的旧报文沿用缓存键。有源时间时整窗使用同一时钟，缺失或超窗记录排除。
     use_source_time = prefer_source_time and bool(event_seconds or timebase["payload_time_invalid_records"])
@@ -520,15 +522,24 @@ def normalize_runtime_extend(
         timebase["timestamp_basis"] = "payload.time"
         timebase["payload_time_excluded_records"] = 0
         earliest_second = max(received for received, _, _ in observations) - DEFAULT_TARGET_FLOW_SECONDS
-    for received_second, event_second, raw_stage in observations:
+    for received_second, event_second, payload in observations:
         timestamp = received_second
         if use_source_time:
             if (event_second is None or event_second < earliest_second
                     or event_second > received_second + MAX_EXTEND_CLOCK_LEAD_SECONDS):
                 timebase["payload_time_excluded_records"] += 1
+                if track_phase_service and (event_second is None or event_second > received_second + MAX_EXTEND_CLOCK_LEAD_SECONDS):
+                    timebase["last_unplaced_received_second"] = max(
+                        received_second, timebase.get("last_unplaced_received_second", 0))
                 continue
             timestamp = event_second
-        stage = _normalized_stage(raw_stage)
+        if track_phase_service:
+            plan = payload.get("stagePlanNo")
+            if plan is not None and str(plan).strip() not in ("", "-1"):
+                stage_plans.setdefault(timestamp, set()).add(str(plan).strip())
+            if payload.get("CrossId") is None:
+                stats["last_uncertain_stage_second"] = max(timestamp, stats["last_uncertain_stage_second"])
+        stage = _normalized_stage(payload.get("curStageNo"))
         unconfigured = (stage is not None and stage != "-1"
                         and configured_stages is not None and stage not in configured_stages)
         if stage is None or unconfigured:
@@ -539,6 +550,12 @@ def normalize_runtime_extend(
             continue
         stage_candidates.setdefault(timestamp, set()).add(stage)
         stats["accepted_payload_records"] += 1
+
+    last_plan = None
+    for second, plans in sorted(stage_plans.items()):
+        if len(plans) != 1 or (last_plan is not None and last_plan not in plans):
+            stats["last_uncertain_stage_second"] = max(second, stats["last_uncertain_stage_second"])
+        last_plan = next(iter(plans)) if len(plans) == 1 else None
 
     timebase["payload_time_observed_seconds"] = len(event_seconds)
     timebase["payload_time_span_seconds"] = max(event_seconds) - min(event_seconds) + 1 if event_seconds else 0
@@ -595,6 +612,8 @@ def normalize_runtime_extend(
             stage = observed[timestamp]
             last_observed_timestamp = timestamp
             if stage == "-1":
+                if track_phase_service:
+                    stats["last_uncertain_stage_second"] = max(timestamp, stats["last_uncertain_stage_second"])
                 if last_valid_stage is None:
                     cleaned[timestamp] = "-1"
                     stats["unresolved_minus_one_seconds"] += 1
@@ -633,8 +652,7 @@ def normalize_runtime_extend(
     }
 
 
-def _select_complete_cycle_segment(stage_map, cross_config):
-    patterns = normalize_cycle_patterns(cross_config)
+def _select_complete_cycle_segment(layers, patterns, cycles):
     audit = {
         "configured_patterns": patterns,
         "complete_cycle_count": 0,
@@ -644,17 +662,10 @@ def _select_complete_cycle_segment(stage_map, cross_config):
     if not patterns:
         audit["status"] = "cycle_patterns_unconfigured"
         return [], audit
-    if not stage_map:
+    if not layers:
         audit["status"] = "extend_data_empty"
         return [], audit
 
-    layers = compress_stage_layers(stage_map)
-    cycles = find_complete_cycles(
-        layers,
-        patterns,
-        min(stage_map),
-        max(stage_map),
-    )
     audit["complete_cycle_count"] = len(cycles)
     groups = group_consecutive_same_pattern_cycles(cycles)
     segments = []
@@ -761,6 +772,7 @@ def allocate_from_runtime_data(
     left_turn_extra_seconds=0,
     safe_fallback_green_time=DEFAULT_SAFE_FALLBACK_GREEN_TIME,
     zero_demand_fallback=False,
+    phase_service_inputs=None,
     target_flow_seconds=DEFAULT_TARGET_FLOW_SECONDS,
     full_window_min_seconds=DEFAULT_FULL_WINDOW_MIN_SECONDS,
     max_stage_gap_seconds=DEFAULT_MAX_STAGE_GAP_SECONDS,
@@ -797,11 +809,12 @@ def allocate_from_runtime_data(
         max_stage_gap_seconds=max_stage_gap_seconds,
         valid_stages=cross_config.get("phase", {}),
         prefer_source_time=online_road,
+        track_phase_service=phase_service_inputs is not None,
     )
-    selected_cycles, cycle_audit = _select_complete_cycle_segment(
-        stage_map,
-        cross_config,
-    )
+    layers = compress_stage_layers(stage_map)
+    patterns = normalize_cycle_patterns(cross_config)
+    cycles = find_complete_cycles(layers, patterns, layers[0]["start"], layers[-1]["end"]) if layers else []
+    selected_cycles, cycle_audit = _select_complete_cycle_segment(layers, patterns, cycles)
 
     target_flow_seconds = int(target_flow_seconds)
     full_window_min_seconds = int(full_window_min_seconds)
@@ -914,6 +927,12 @@ def allocate_from_runtime_data(
         "observed_stage_seconds": dict(Counter(stage_map.values())),
         "cycle": cycle_audit,
     }
+    if phase_service_inputs is not None and quality_passed:
+        from lib.data_ANS.phase_service import observe_phase_service
+        service = observe_phase_service(layers, cycles, patterns, extend_stats, cross_config,
+                                        flow_map_single_intersection, **phase_service_inputs)
+        if service is not None:
+            result["phase_service"] = service
     if stage_feedback_issue:
         result["runtime_input"]["stage_feedback_issue"] = stage_feedback_issue
     return result

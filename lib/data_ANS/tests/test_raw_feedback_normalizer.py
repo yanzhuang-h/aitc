@@ -69,6 +69,34 @@ class RawFeedbackNormalizerTests(unittest.TestCase):
                     self.assertEqual(sum(sample["flow"]), 2)
                     self.assertEqual(sample["window_start"], base)
 
+                    queue_path = Path(directory) / "queue.txt"
+                    queue_path.write_text(json.dumps({
+                        "jtll_ddbh": "10", "start_time": (base + 434) * 1000,
+                        "car_nums": [{"ycsb_cdbh": 1, "queue": 2, "downstream_blocked": True}],
+                    }))
+                    blocked, _ = normalize_raw_feedback(
+                        flow_path, extend_path, queue_path, config, "2023-11-14", base, base + 599,
+                    )
+                    self.assertTrue(blocked[0]["downstream_blocked"])
+                    self.assertEqual(blocked[0]["capacity_lane_indexes"], [])
+                    filtered, stats = build_near_capacity_candidate_samples(blocked)
+                    self.assertEqual(filtered["roads"], {})
+                    self.assertEqual(stats["excluded_downstream_blocked"], 1)
+
+                    config[road]["LaneNo"]["U"]["2"] = "1B"
+                    first_lane = [json.loads(line) for line in flow_path.read_text().splitlines()]
+                    with flow_path.open("a") as stream:
+                        for row in first_lane:
+                            stream.write("\n" + json.dumps({**row, "ycsb_cdbh": 2}))
+                    partial, _ = normalize_raw_feedback(
+                        flow_path, extend_path, queue_path, config, "2023-11-14", base, base + 599,
+                    )
+                    filtered, stats = build_near_capacity_candidate_samples(partial)
+                    sample = filtered["roads"][road]["directions"]["U"]["90"][0]
+                    self.assertEqual(sample["metadata"]["capacity_lane_indexes"], [2])
+                    self.assertEqual(sample["metadata"]["excluded_blocked_lane_indexes"], [1])
+                    self.assertEqual(sample["flow"][1:3], [0, 2])
+
     def test_crossing_cycle_must_be_observed_consecutive_and_stable(self):
         from lib.data_ANS.cycle_quality import compress_stage_layers
 

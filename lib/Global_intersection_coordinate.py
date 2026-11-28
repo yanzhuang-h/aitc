@@ -23,6 +23,7 @@ from lib.control_functions.global_processors.mixed_control import (
     process_mixed_intersection,
 )
 from lib.control_functions.global_processors.flow_control import process_flow_intersection
+from lib.control_functions.global_processors.phase_demand import phase_service_baseline
 from lib.control_functions.global_processors.finalization import complete_minimum_cycle, finalize_plan_values
 from lib.control_functions.global_processors.special_intersections import apply_special_intersection_adjustments
 
@@ -1343,7 +1344,22 @@ def coordinate(result_action_map, coordinate_map_set, online_data_map, OverFlow,
                 print("error_cross", Cross_id)
             continue
 
+    # 同一批使用同一份走廊清单；已启用走廊的周期仍交给原协调流程。
+    try:
+        green_wave_corridors = load_enabled_green_wave_corridors()
+        corridors_known = True
+    except Exception as error:
+        green_wave_corridors = []
+        corridors_known = False
+        print(f"读取绿波走廊配置失败，本轮跳过绿波协调: {error}")
+    green_wave_cross_ids = {
+        str(item["cross_id"]) for corridor in green_wave_corridors
+        for item in corridor.get("intersections", [])
+    }
+    from phase_check import get_intersection_result_config
+    static_by_road = get_intersection_result_config()
     restricted_flow_plans = {}
+    observed_adjustments = {}
     for cross_id in (
         video_flow_road if ROAD_PROCESSOR_FLOW in enabled_processors else ()
     ):
@@ -1368,10 +1384,17 @@ def coordinate(result_action_map, coordinate_map_set, online_data_map, OverFlow,
             flow_evidence=coordinate_info.get("platform_flow_evidence"),
             decision_timestamp=decision_timestamp,
             observed_until=observed_until,
+            allow_phase_adjustment=corridors_known and Cross_id not in green_wave_cross_ids,
+            static_programs=static_by_road.get(Cross_id),
         )
         permission = flow_report.get("flow_dispatch")
         if permission is not None:
             coordinate_info["flow_dispatch"] = permission
+            if permission["mode"] == "phase_service" and permission["baseline_mode"] == "observed_flow":
+                observed_adjustments[Cross_id] = flow_plan
+                count = len(permission["phases"])
+                result_action_map[Cross_id] = permission["baseline_greens"] + flow_plan[count:]
+                continue
             if permission["mode"] != "observed_flow":
                 restricted_flow_plans[Cross_id] = flow_plan
                 continue
@@ -1387,27 +1410,13 @@ def coordinate(result_action_map, coordinate_map_set, online_data_map, OverFlow,
         online_data_map, road_map, se_map, coordinate_map_set, hour,
         Get_time_map, get_min_sub,
     )
-    # 缺测路口不能参加走廊再分配；核准时段方案在浮动调整之后按原阶段顺序恢复。
+    # 缺测参考及基于它的微调保留原阶段顺序和经核实的秒数。
     for road in restricted_flow_plans:
         del result_action_map[road]
     result_action_map = complete_minimum_cycle(result_action_map)
 
 
     print('-----------------------试验区------------------------\n')
-
-    # 每轮从 JSON 读取所有启用的绿波走廊，新增或启停配置后无需修改代码。
-    try:
-        green_wave_corridors = load_enabled_green_wave_corridors()
-    except Exception as error:
-        green_wave_corridors = []
-        print(f"读取绿波走廊配置失败，本轮跳过绿波协调: {error}")
-
-    # 汇总全部启用走廊的路口。
-    green_wave_cross_ids = {
-        str(item["cross_id"])
-        for corridor in green_wave_corridors
-        for item in corridor.get("intersections", [])
-    }
 
     configured_action_map = green_wave_coordination.round_next_plan({
         cross_id: result_action_map[cross_id]
@@ -1581,6 +1590,17 @@ def coordinate(result_action_map, coordinate_map_set, online_data_map, OverFlow,
     for i in result_action_map:
         # if int(i) in ceshi_road :
         print(i, result_action_map[i],result_action_map[i][0] + result_action_map[i][1] + result_action_map[i][2] + result_action_map[i][3] +result_action_map[i][4])
+    for road, adjusted in observed_adjustments.items():
+        permit = coordinate_map_set[road]["flow_dispatch"]
+        base = result_action_map[road]
+        if base[:len(permit["phases"])] == permit["baseline_greens"] and str(base[9]) == permit["program"]:
+            result_action_map[road] = adjusted
+        else:
+            # 运维指定的浮动秒数与路口专用规则优先。同一批按最终基准重新做发送校验。
+            coordinate_map_set[road]["flow_dispatch"] = {
+                **phase_service_baseline(permit), "checked_greens": base[:len(permit["phases"])],
+                "phase_service_skipped": "configured_timing",
+            }
     result_action_map.update({road: plan for road, plan in restricted_flow_plans.items() if plan is not None})
     return result_action_map
 

@@ -12,10 +12,12 @@ class ResultSender:
     """只负责把结果发给客户端并记录发送日志。"""
 
     def __init__(self, writer: Any | None = None, logger: Any | None = None,
-                 *, frame_allowed: Callable[[dict, str | None], bool] | None = None) -> None:
+                 *, frame_allowed: Callable[[dict, str | None], bool] | None = None,
+                 select_frame: Callable[[dict, str | None], dict | None] | None = None) -> None:
         self.writer = writer
         self.logger = logger
         self.frame_allowed = frame_allowed
+        self.select_frame = select_frame
 
     def send_batch(
         self,
@@ -29,13 +31,18 @@ class ResultSender:
         for client_socket in clients:
             try:
                 for result in results:
-                    data = (json.dumps(result) + "\n").encode("utf-8")
-                    if self.frame_allowed is not None and not self.frame_allowed(result, batch_id):
+                    selected = self.select_frame(result, batch_id) if self.select_frame else result
+                    if selected is None:
+                        continue
+                    data = (json.dumps(selected) + "\n").encode("utf-8")
+                    if self.frame_allowed is not None and not self.frame_allowed(selected, batch_id):
                         continue
                     client_socket.sendall(data)
                     sent_frames += 1
                     if self.writer is not None:
-                        record = result if batch_id is None else {**result, "AITC_DECISION_BATCH_ID": batch_id}
+                        record = selected if batch_id is None else {**selected, "AITC_DECISION_BATCH_ID": batch_id}
+                        if selected is not result:
+                            record = {**record, "AITC_TIMING_SOURCE": "phase_service_expired_baseline"}
                         self.writer.write_send_result(record)
             except (socket.error, BrokenPipeError):
                 disconnected.append(client_socket)

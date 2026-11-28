@@ -229,7 +229,7 @@ def create_application(logger=None, settings: RuntimeSettings | None = None) -> 
     config_service = ConfigService()
     warehouse = ResultWarehouse()
     query_service = MemoryQueryLayer(short_term_memory=cache, result_warehouse=warehouse, config_service=config_service, long_term_memory=repository, quality_monitor=quality_monitor, datahub=datahub)
-    sender = ResultSender(writer=writer, logger=logger, frame_allowed=PeriodDispatchGuard(warehouse.flow_permission).allows)
+    sender = ResultSender(writer=writer, logger=logger, select_frame=PeriodDispatchGuard(warehouse.flow_permission).select_frame)
     prediction_repository = FilePredictionRepository(root=settings.prediction_data_dir)
     flow_predictor = FlowPredictionService(Flow_predict, prediction_repository)
     queue_predictor = QueuePredictionService(Queue_predict, prediction_repository)

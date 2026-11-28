@@ -159,9 +159,14 @@ def DQN_select_online(
             fallback = chuli_shuju3(cross_id, flow_map_single_intersection)
         elif cross_id not in _TIMETABLE_FALLBACK_ROADS:
             fallback = chuli_shuju(cross_id, flow_map_single_intersection, extend_map_single_intersection)
+    # The historical per-road aliases use the same signature and may pass 0
+    # for the context. The dispatcher supplies observations from this batch.
+    pilot_inputs = {}
+    if isinstance(coordinate_map_set, dict) and "phase_service_inputs" in coordinate_map_set:
+        pilot_inputs["phase_service_inputs"] = coordinate_map_set["phase_service_inputs"]
     sch = select_pilot_schedule(
         cross_id, fallback, flow_map_single_intersection, extend_map_single_intersection,
-        coordinate_set=coordinate_set,
+        coordinate_set=coordinate_set, **pilot_inputs,
     )
     logging.getLogger(__name__).debug("在线配时 road=%s candidate=%s", cross_id, sch)
     return sch, coordinate_set, model_map, EXP_map
@@ -263,11 +268,15 @@ def DQN_select(
     EXP_list = {}  # 空字典
     if cross_id in Cross_Video:
         if supports_online_experience_growth(cross_id):
+            context = {}
+            if uses_platform_phase_timing(cross_id) and flow_map_single_intersection and extend_map_single_intersection:
+                context["phase_service_inputs"] = {"as_of": current_time, "queue_map": queue_map_single_intersection,
+                                                   "overflow_map": overflowMap}
             return DQN_select_online(
                 cross_id, traffic_vector, queue_vector, traffic_vector_duration2,
                 current_time, flow_map_single_intersection, queue_map_single_intersection,
                 stage_map_single_intersection, extend_map_single_intersection,
-                0, cur_flow_pre_map, cur_queue_pre_map,
+                context, cur_flow_pre_map, cur_queue_pre_map,
             )
         schedule = Get_time_map(cross_id)
         if not schedule:
