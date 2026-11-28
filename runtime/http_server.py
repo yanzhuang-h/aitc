@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from ipaddress import ip_address
 from pathlib import Path
 import threading
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -231,6 +232,9 @@ class HttpRuntimeServer(LoggingMixin):
                     self._send_json(200, runtime_server._health_payload())
                     return
                 if path == "/api/controller-heartbeats":
+                    if not ip_address(self.client_address[0]).is_loopback:
+                        self._send_json(403, {"error": "仅限本机运维查询"})
+                        return
                     self._send_json(200, runtime_server.query_service.get_controller_heartbeats())
                     return
                 if path == "/api/agent/calls":

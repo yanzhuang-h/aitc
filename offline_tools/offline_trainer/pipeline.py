@@ -19,6 +19,7 @@ from .capacity_estimator import estimate_capacity_experience
 from .interpolator import run_buqi_completion
 from .validator import (
     ExperienceValidationError,
+    carry_forward_untrained_directions,
     merge_experience_tables,
     validate_experience_table,
 )
@@ -236,6 +237,9 @@ def run_offline_pipeline(
     if merge_to_online:
         LOGGER.info("── 阶段四：无损合并成果到生产底表: %s ──", target_table_path)
         active_table = _load_json(target_table_path, default={})
+        replacement, retained_directions = carry_forward_untrained_directions(
+            active_table, completed_experience, cross_info,
+        )
         target_table_path.parent.mkdir(parents=True, exist_ok=True)
 
         backup_path = None
@@ -247,7 +251,7 @@ def run_offline_pipeline(
 
         merged_table, updated_roads = merge_experience_tables(
             active_table=active_table,
-            candidate_table=completed_experience,
+            candidate_table=replacement,
             replace_road_ids=target_roads,
         )
 
@@ -269,6 +273,7 @@ def run_offline_pipeline(
                     pass
 
         merge_result = {
+            "retained_directions": retained_directions,
             "target_table": str(target_table_path),
             "backup_path": str(backup_path) if backup_path else None,
             "updated_roads": updated_roads,

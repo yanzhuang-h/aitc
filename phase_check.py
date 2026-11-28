@@ -12,7 +12,9 @@ from pathlib import Path
 
 from app.paths import INTERSECTION_RESULT_CONFIG_PATH as INTERSECTION_CONFIG_PATH
 from lib.control_functions.global_processors.phase_adapter import phase_bounds
-from lib.controller_timetable import controller_period_at, validate_fixed_reference
+from lib.controller_timetable import (
+    controller_period_at, effective_period_bounds, validate_controller_periods, validate_fixed_reference,
+)
 from lib.intersection_strategy import uses_platform_phase_timing
 from lib.road_groups import road_group
 _config_lock = threading.RLock()
@@ -136,17 +138,31 @@ def _load_road_info_config():
     path = Path(ROAD_INFO_PATH)
     with _road_info_lock:
         if _ROAD_INFO_CACHE.get("path") != path:
-            _ROAD_INFO_CACHE.update(path=path, signature=None, data={}, error=None)
+            _ROAD_INFO_CACHE.update(path=path, signature=None, data={}, error=None, rejected_signature=None)
+        signature = None
         try:
             stat = path.stat()
             signature = (stat.st_ino, stat.st_mtime_ns, stat.st_size)
+            if signature == _ROAD_INFO_CACHE.get("rejected_signature"):
+                return _ROAD_INFO_CACHE["data"]
             if signature != _ROAD_INFO_CACHE["signature"]:
                 data = json.loads(path.read_text(encoding="utf-8-sig"))
                 if not isinstance(data, dict):
                     raise ValueError("road_info must be a JSON object")
-                _ROAD_INFO_CACHE.update(signature=signature, data=data)
+                for programs in data.values():
+                    if not isinstance(programs, dict):
+                        raise ValueError("road programs must be a JSON object")
+                    for state in programs.values():
+                        if not isinstance(state, dict):
+                            raise ValueError("road program must be a JSON object")
+                        if "controller_periods" in state:
+                            phases, lows, highs = phase_bounds(state)
+                            validate_controller_periods(state["controller_periods"], len(phases), highs, lows)
+                _ROAD_INFO_CACHE.update(signature=signature, data=data, rejected_signature=None)
             _ROAD_INFO_CACHE["error"] = None
-        except (ValueError, OSError) as error:
+        except (KeyError, TypeError, ValueError, OSError) as error:
+            if isinstance(error, (KeyError, TypeError, ValueError)):
+                _ROAD_INFO_CACHE["rejected_signature"] = signature
             if str(error) != _ROAD_INFO_CACHE.get("error"):
                 LOGGER.warning("road_info_unavailable path=%s error=%s", path, error)
                 _ROAD_INFO_CACHE["error"] = str(error)
@@ -197,46 +213,50 @@ def _period_phase_rules(states, plan_id, rules, timestamp):
     period = controller_period_at(periods, len(phases), timestamp)
     if not period or ("min_phase_times" not in period and period.get("mode") != "reference"):
         return None
-    minimums = period.get("min_phase_times", [0] * len(phases))
-    effective = dict(rules or {})
-    for i, floor in enumerate(minimums):
-        low, high = effective.get(str(i), [lows[i], highs[i]])
-        lows[i], highs[i] = max(lows[i], low, floor), min(highs[i], high)
-        if lows[i] > highs[i]:
-            raise ValueError(f"period minimum exceeds effective maximum for phase {i}")
-        effective[str(i)] = [lows[i], highs[i]]
+    lows, highs = effective_period_bounds(lows, highs, rules, period.get("min_phase_times"))
     if period.get("mode") == "reference":
         validate_fixed_reference(period["phase_times"], lows, highs)
-        for i, seconds in enumerate(period["phase_times"]):
-            effective[str(i)] = [seconds, seconds]
+        lows = highs = period["phase_times"]
+    effective = {str(i): [low, high] for i, (low, high) in enumerate(zip(lows, highs))}
     return effective, period, len(phases)
 
 
-def filter_period_dispatch(results, batch_id=None, *, checked_at=None):
-    """在重发前复核当前时段。过期报文等待下一批，保留原批次内容与发送证据。"""
-    road_info = _load_road_info_config()
-    static = get_intersection_result_config()
-    now = time.time() if checked_at is None else checked_at
-    eligible = []
-    for payload in results:
+class PeriodDispatchGuard:
+    """逐帧复核，已过期的路口批次在本次决策的整个生命周期内失效。"""
+
+    def __init__(self):
+        self._rejected = {}
+
+    def allows(self, payload, batch_id=None, *, checked_at=None):
         plan = payload.get("additional", {}).get("tlLogic", {})
         road, program = str(plan.get("id")), str(plan.get("programID"))
         stages = plan.get("phase") or []
+        if not stages and program == "0":
+            return True
+        identity = batch_id or payload.get("AITC_PLAN_SHA256")
+        if identity is None:
+            identity = (program, tuple(stage.get("duration") for stage in stages))
+        if self._rejected.get(road) == identity:
+            return False
         try:
-            timed = _period_phase_rules(road_info.get(road), program, static.get(road, {}).get(program), now)
+            road_info = _load_road_info_config()
+            if (not road_info and road_group(road) in ("19", "49")
+                    or uses_platform_phase_timing(road) and program not in road_info.get(road, {})):
+                raise ValueError("no verified road program configuration")
+            static = get_intersection_result_config().get(road, {}).get(program)
+            now = time.time() if checked_at is None else checked_at
+            timed = _period_phase_rules(road_info.get(road), program, static, now)
             if timed:
-                rules, period, count = timed
+                rules, _, count = timed
                 if len(stages) != count or any(not rules[str(i)][0] <= stage["duration"] <= rules[str(i)][1]
                                                for i, stage in enumerate(stages)):
-                    LOGGER.warning("period_dispatch_deferred road=%s program=%s batch=%s period=%s",
-                                   road, program, batch_id, period)
-                    continue
+                    raise ValueError("stages violate the active controller period")
         except (KeyError, TypeError, ValueError, NotImplementedError) as error:
-            LOGGER.warning("period_dispatch_deferred road=%s program=%s batch=%s error=%s",
+            self._rejected[road] = identity
+            LOGGER.warning("period_dispatch_rejected road=%s program=%s batch=%s reason=%s",
                            road, program, batch_id, error)
-            continue
-        eligible.append(payload)
-    return eligible
+            return False
+        return True
 
 
 def phase_check(current_result, *, config_snapshot=None, checked_at=None):

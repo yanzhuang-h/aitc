@@ -280,11 +280,45 @@ class OfflineTrainingQualityTest(unittest.TestCase):
     def test_all_zero_training_for_one_road_cannot_replace_its_existing_experience(self):
         from offline_tools.offline_trainer.validator import validate_experience_table
 
-        table = {"1700087": {"D": {"39": [0] * 10}}, "1700125": {"L": {"40": [1] + [0] * 9}}}
+        table = {"1700125": {"L": {"40": [1] + [0] * 9}}, "1700087": {"D": {"39": [0] * 10}}}
         self.assertTrue(validate_experience_table(table)["valid"])
         checked = validate_experience_table(table, require_positive_flow=True)
         self.assertFalse(checked["valid"])
         self.assertEqual(checked["errors"], ["1700087: 新训练经验中没有正流量记录"])
+
+    def test_partial_retraining_keeps_previous_valid_directions(self):
+        from offline_tools.offline_trainer.validator import carry_forward_untrained_directions
+
+        old = {"35": [0, 6] + [0] * 8}
+        new = {"40": [0, 9] + [0] * 8}
+        zero = {"35": [0] * 10}
+        cross = {"road": {"LaneNo": {key: {"1": "1B"} for key in ("D", "L", "R")}}}
+        trained = {"road": {"D": new, "L": zero}}
+        combined, retained = carry_forward_untrained_directions(
+            {"road": {"D": old, "L": old, "R": old}}, trained, cross)
+        self.assertEqual(retained, {"road": ["L", "R"]})
+        self.assertEqual(combined, {"road": {"D": new, "L": old, "R": old}})
+        self.assertEqual(trained["road"]["L"], zero)
+
+    def test_zero_training_aborts_before_merge(self):
+        from offline_tools.offline_trainer import pipeline
+        from offline_tools.offline_trainer.validator import ExperienceValidationError
+
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            cross = root / "cross.json"
+            cross.write_text(json.dumps({"road": {"LaneNo": {"D": {"1": "1B"}}}}))
+            active = root / "active.json"
+            active.write_text("original")
+            table = {"road": {"D": {"39": [0] * 10}}}
+            with patch.object(pipeline, "check_input_data_availability", return_value=(["2026-11-27"], {})), \
+                    patch.object(pipeline, "estimate_capacity_experience", return_value=(table, {})), \
+                    patch.object(pipeline, "run_buqi_completion", return_value=(table, {})), \
+                    self.assertRaises(ExperienceValidationError):
+                pipeline.run_offline_pipeline(road_ids=["road"], dates=["2026-11-27"],
+                    logs_dir=root, cross_info_path=cross, output_dir=root/"out",
+                    target_table_path=active, merge_to_online=True)
+            self.assertEqual(active.read_text(), "original")
 
 
 if __name__ == "__main__":

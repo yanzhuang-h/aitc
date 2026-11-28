@@ -12,10 +12,10 @@ class ResultSender:
     """只负责把结果发给客户端并记录发送日志。"""
 
     def __init__(self, writer: Any | None = None, logger: Any | None = None,
-                 *, dispatch_filter: Callable | None = None) -> None:
+                 *, frame_allowed: Callable[[dict, str | None], bool] | None = None) -> None:
         self.writer = writer
         self.logger = logger
-        self.dispatch_filter = dispatch_filter
+        self.frame_allowed = frame_allowed
 
     def send_batch(
         self,
@@ -26,11 +26,11 @@ class ResultSender:
     ) -> list[socket.socket]:
         disconnected: list[socket.socket] = []
         sent_frames = 0
-        if clients and self.dispatch_filter is not None:
-            results = self.dispatch_filter(results, batch_id)
         for client_socket in clients:
             try:
                 for result in results:
+                    if self.frame_allowed is not None and not self.frame_allowed(result, batch_id):
+                        continue
                     # 与 TCP 接收端一致，使用 \n 作为帧分隔符
                     client_socket.sendall((json.dumps(result) + "\n").encode("utf-8"))
                     sent_frames += 1

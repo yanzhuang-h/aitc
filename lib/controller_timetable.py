@@ -13,6 +13,17 @@ _BEIJING = ZoneInfo("Asia/Shanghai")
 _CLOCK = re.compile(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]")
 
 
+def effective_period_bounds(minimums, maximums, static_rules, period_floors=None):
+    lows, highs = list(minimums), list(maximums)
+    for i, (low, high) in enumerate(zip(minimums, maximums)):
+        static_low, static_high = (static_rules or {}).get(str(i), (low, high))
+        floor = 0 if period_floors is None else period_floors[i]
+        lows[i], highs[i] = max(low, static_low, floor), min(high, static_high)
+        if lows[i] > highs[i]:
+            raise ValueError(f"period minimum exceeds effective maximum for phase {i}")
+    return lows, highs
+
+
 def validate_fixed_reference(greens, minimums, maximums):
     resolved, cycle = complete_phase_cycle(greens, minimums, maximums)
     if resolved != greens or cycle["unmet_minimum_cycle_seconds"]:
@@ -32,6 +43,8 @@ def _day_windows(rows, phase_count, maximums, static_minimums):
         if not isinstance(end, str) or not (_CLOCK.fullmatch(end) or end == "24:00"):
             raise ValueError("controller_periods end must be HH:MM or 24:00")
         minimums = row.get("min_phase_times")
+        if ("phase_times" in row and greens is None) or ("min_phase_times" in row and minimums is None):
+            raise ValueError("phase_times and min_phase_times must be arrays when supplied")
         mode = row.get("mode", "adaptive")
         if mode not in ("adaptive", "reference"):
             raise ValueError("controller_periods mode must be adaptive or reference")

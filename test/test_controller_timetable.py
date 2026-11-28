@@ -11,7 +11,7 @@ from lib.control_functions.global_processors.flow_control import process_flow_in
 from lib.control_functions.global_processors.phase_adapter import phase_flow_evidence
 from lib.data_ANS.flow_allocator_shadow import select_pilot_schedule
 from lib.controller_timetable import validate_controller_periods
-from phase_check import _load_road_info_config, filter_period_dispatch, phase_check
+from phase_check import PeriodDispatchGuard, _load_road_info_config, phase_check
 from safety.service import ControlSafetyEngine
 
 
@@ -137,6 +137,11 @@ class ControllerTimetableTests(TestCase):
             return {"additional": {"tlLogic": {"id": intersection, "programID": 1,
                     "phase": [{"duration": t} for t in times]}}}
 
+        guard = PeriodDispatchGuard()
+
+        def eligible(frames, *, checked_at, batch_id=None):
+            return [f for f in frames if guard.allows(f, batch_id, checked_at=checked_at)]
+
         old, current, other = frame(road, 20, 42), frame(road, 45, 42), frame("1700125", 20, 42)
         with patch("phase_check._load_road_info_config", return_value={road: self.plans}), \
                 patch("phase_check.get_intersection_result_config", return_value=static), \
@@ -145,15 +150,18 @@ class ControllerTimetableTests(TestCase):
             self.assertEqual(final[road][:2], [45, 42])
             self.assertEqual(original[:2], [20, 42])
             self.assertEqual(reports[road]["controller_period"]["min_phase_times"], [45, 35])
-            self.assertEqual(filter_period_dispatch([old, other], checked_at=hour-1), [old, other])
-            self.assertEqual(filter_period_dispatch([old, other], checked_at=hour), [other])
-            self.assertEqual(filter_period_dispatch([current, other], checked_at=hour), [current, other])
-            self.assertEqual(filter_period_dispatch([frame(road), other], checked_at=hour), [other])
+            self.assertEqual(eligible([old, other], checked_at=hour-1), [old, other])
+            self.assertEqual(eligible([old, other], checked_at=hour), [other])
+            later = timestamp("2026-11-27T10:00")
+            self.assertEqual(eligible([old, other], checked_at=later), [other])
+            self.assertEqual(eligible([old, other], checked_at=later, batch_id="new"), [old, other])
+            self.assertEqual(eligible([current, other], checked_at=hour), [current, other])
+            self.assertEqual(eligible([frame(road), other], checked_at=hour), [other])
             static[road]["1"]["0"] = [20, 40]
             final, reports = dispatcher.finalize({road: original})
             self.assertEqual(final[road], [0] * 10)
             self.assertIn("invalid_period_phase_bounds", reports[road]["fallback_reason"])
-            self.assertEqual(filter_period_dispatch([current, other], checked_at=hour), [other])
+            self.assertEqual(eligible([current, other], checked_at=hour), [other])
 
     def test_fixed_reference_and_missing_reference_report(self):
         self.periods["workday"][0]["mode"] = "reference"
@@ -171,7 +179,7 @@ class ControllerTimetableTests(TestCase):
 
     def test_floor_validation_at_sync(self):
         for extra in ({"min_phase_times": [45]}, {"min_phase_times": [-1, 35]},
-                      {"min_phase_times": [True, 35]}, {"min_phase_times": [101, 35]},
+                      {"min_phase_times": [True, 35]}, {"min_phase_times": [45, 35], "phase_times": None}, {"min_phase_times": [101, 35]},
                       {"min_phase_times": [45, 35], "phase_times": [40, 42]},
                       {"mode": "reference", "min_phase_times": [45, 35]},
                       {"mode": "reference", "phase_times": [30, 15]},
@@ -189,5 +197,17 @@ class ControllerTimetableTests(TestCase):
                 self.assertEqual(_load_road_info_config(), original)
                 file.write_text('{"1700035":')
                 self.assertEqual(_load_road_info_config(), original)
-                file.write_text('{}')
+                file.write_text(json.dumps({"1700035": {"1": {"controller_periods": "invalid"}}}))
+                self.assertEqual(_load_road_info_config(), original)
+                file.write_text("{}")
                 self.assertEqual(_load_road_info_config(), {})
+
+    def test_sync_rejects_fixed_reference_outside_current_server_bounds(self):
+        from lib.road_info_functions import _normalize_road_info
+        fields = {**self.config, "platform_max_pass_time": [100, 100],
+                  "platform_min_pass_time": [20, 35], "phase_weight": [1, 1]}
+        fields["controller_periods"] = {"workday": [{**period("07:00", "09:00", 58, 42),
+                                                      "mode": "reference"}]}
+        with patch("phase_check.get_intersection_result_config",
+                   return_value={"1700035": {"1": {"0": [20, 50]}}}), self.assertRaises(ValueError):
+            _normalize_road_info({"Cross_id": "1700035", "road_info": {"1": fields}})
