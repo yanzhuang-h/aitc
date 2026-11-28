@@ -6,12 +6,31 @@ from zoneinfo import ZoneInfo
 
 from chinese_calendar import is_workday
 
+from lib.control_functions.global_processors.phase_adapter import complete_phase_cycle
+
 
 _BEIJING = ZoneInfo("Asia/Shanghai")
 _CLOCK = re.compile(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]")
 
 
-def _day_windows(rows, phase_count):
+def effective_period_bounds(minimums, maximums, static_rules, period_floors=None):
+    lows, highs = list(minimums), list(maximums)
+    for i, (low, high) in enumerate(zip(minimums, maximums)):
+        static_low, static_high = (static_rules or {}).get(str(i), (low, high))
+        floor = 0 if period_floors is None else period_floors[i]
+        lows[i], highs[i] = max(low, static_low, floor), min(high, static_high)
+        if lows[i] > highs[i]:
+            raise ValueError(f"period minimum exceeds effective maximum for phase {i}")
+    return lows, highs
+
+
+def validate_fixed_reference(greens, minimums, maximums):
+    resolved, cycle = complete_phase_cycle(greens, minimums, maximums)
+    if resolved != greens or cycle["unmet_minimum_cycle_seconds"]:
+        raise ValueError("scheduled reference conflicts with effective phase or cycle limits")
+
+
+def _day_windows(rows, phase_count, maximums, static_minimums):
     if not isinstance(rows, list):
         raise ValueError("controller_periods day must contain a list of periods")
     starts, next_morning = [], []
@@ -23,9 +42,27 @@ def _day_windows(rows, phase_count):
             raise ValueError("controller_periods start must be HH:MM")
         if not isinstance(end, str) or not (_CLOCK.fullmatch(end) or end == "24:00"):
             raise ValueError("controller_periods end must be HH:MM or 24:00")
-        if (not isinstance(greens, list) or len(greens) != phase_count
-                or any(type(green) is not int or green <= 0 for green in greens)):
+        minimums = row.get("min_phase_times")
+        if ("phase_times" in row and greens is None) or ("min_phase_times" in row and minimums is None):
+            raise ValueError("phase_times and min_phase_times must be arrays when supplied")
+        mode = row.get("mode", "adaptive")
+        if mode not in ("adaptive", "reference"):
+            raise ValueError("controller_periods mode must be adaptive or reference")
+        if greens is None and (minimums is None or mode == "reference"):
+            raise ValueError("a reference period requires phase_times")
+        if greens is not None and (not isinstance(greens, list) or len(greens) != phase_count
+                                   or any(type(green) is not int or green <= 0 for green in greens)):
             raise ValueError("controller_periods requires a positive integer green time per phase")
+        if minimums is not None:
+            if (not isinstance(minimums, list) or len(minimums) != phase_count
+                    or any(type(low) is not int or low < 0 for low in minimums)):
+                raise ValueError("min_phase_times requires a nonnegative integer per phase")
+            if maximums is not None and any(low > high for low, high in zip(minimums, maximums)):
+                raise ValueError("min_phase_times exceeds the configured phase maximum")
+            if greens is not None and any(low > green for low, green in zip(minimums, greens)):
+                raise ValueError("min_phase_times exceeds the reference green")
+        if mode == "reference" and maximums is not None:
+            validate_fixed_reference(greens, static_minimums or [0] * phase_count, maximums)
         if end == "00:00":
             end = "24:00"
         if start == end:
@@ -37,10 +74,10 @@ def _day_windows(rows, phase_count):
     return starts, next_morning
 
 
-def validate_controller_periods(periods, phase_count):
+def validate_controller_periods(periods, phase_count, maximums=None, minimums=None):
     if not isinstance(periods, dict) or set(periods) - {"workday", "weekend"}:
         raise ValueError("controller_periods must be an object keyed by workday or weekend")
-    days = {day: _day_windows(rows, phase_count) for day, rows in periods.items()}
+    days = {day: _day_windows(rows, phase_count, maximums, minimums) for day, rows in periods.items()}
     # 调休或节假日前后，两种日型都可能相邻。跨午夜的延续段也不能有两种解释。
     for starts, _ in days.values():
         for _, next_morning in days.values():
@@ -59,6 +96,6 @@ def controller_period_at(periods, phase_count, timestamp):
         day = "workday" if is_workday(start_date) else "weekend"
         for start, end, row in days.get(day, ((), ()))[offset]:
             if start <= minute < end:
-                return {"day_type": day, "start": row["start"], "end": row["end"],
-                        "phase_times": row["phase_times"]}
+                return {"day_type": day, **{key: row[key] for key in
+                        ("start", "end", "phase_times", "min_phase_times", "mode") if key in row}}
     return None

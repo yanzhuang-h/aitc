@@ -61,6 +61,7 @@ def validate_experience_table(
     cross_info: Optional[dict] = None,
     required_road_ids: Optional[Sequence[str]] = None,
     allow_legacy_records: bool = False,
+    *, require_positive_flow: bool = False,
 ) -> Dict[str, Any]:
     """验证经验表结构、方向、绿灯范围与车道有效性。"""
     errors: List[str] = []
@@ -95,6 +96,7 @@ def validate_experience_table(
                 errors.append(f"{road_id}: cross_info.json 中缺少该路口配置")
                 continue
 
+        road_positive_values = 0
         for direction, time_map in road_data.items():
             summary["directions"] += 1
             if direction not in VALID_DIRECTIONS:
@@ -149,7 +151,11 @@ def validate_experience_table(
                         (warnings if allow_legacy_records else errors).append(message)
 
                 summary["points"] += 1
-                summary["nonzero_lane_values"] += sum(1 for v in normalized if v > 0)
+                road_positive_values += sum(1 for v in normalized if v > 0)
+
+        summary["nonzero_lane_values"] += road_positive_values
+        if require_positive_flow and road_positive_values == 0:
+            errors.append(f"{road_id}: 新训练经验中没有正流量记录")
 
     return {
         "valid": not errors,
@@ -158,6 +164,32 @@ def validate_experience_table(
         "summary": summary,
         "lane_policy": policy_metadata(),
     }
+
+
+def _has_controlled_flow(curve, lanes):
+    return any(isinstance(vector, list) and any(
+        lane < len(vector) and isinstance(vector[lane], (int, float)) and vector[lane] > 0
+        for lane in lanes) for vector in curve.values())
+
+
+def carry_forward_untrained_directions(active_table, trained_table, cross_info):
+    """保留本次未学到、且仍符合当前车道配置的有效方向，避免部分补训抹去旧经验。"""
+    combined = copy.deepcopy(trained_table)
+    retained = {}
+    for road, new_directions in combined.items():
+        for direction, previous in active_table.get(road, {}).items():
+            if direction not in VALID_DIRECTIONS or not isinstance(previous, dict):
+                continue
+            lanes = configured_movement_lane_policy(cross_info[road], direction)["eligible"]
+            if _has_controlled_flow(new_directions.get(direction, {}), lanes) or not _has_controlled_flow(previous, lanes):
+                continue
+            check = validate_experience_table({road: {direction: previous}}, cross_info,
+                                              require_positive_flow=True)
+            if not check["valid"]:
+                raise ExperienceValidationError(f"{road}/{direction}: 原有有效流量与当前车道配置需核对，暂停合并")
+            new_directions[direction] = copy.deepcopy(previous)
+            retained.setdefault(road, []).append(direction)
+    return combined, retained
 
 
 def merge_experience_tables(

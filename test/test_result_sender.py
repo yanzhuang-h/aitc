@@ -4,8 +4,11 @@ from __future__ import annotations
 
 import json
 import unittest
+from unittest.mock import patch
+from datetime import datetime
 
 from datahub.result_sender import ResultSender
+from phase_check import PeriodDispatchGuard
 
 
 class _FakeSocket:
@@ -50,6 +53,32 @@ class ResultSenderTest(unittest.TestCase):
         self.assertEqual(json.loads(lines[1]), results[1])
         # 每条结果都记录了发送日志
         self.assertEqual(writer.records, results)
+
+    def test_slow_broadcast_rechecks_each_client_and_holds_expired_frame(self):
+        hour = datetime.fromisoformat("2026-11-27T07:00:00+08:00").timestamp()
+        clock = [hour - 1]
+        class SlowSocket(_FakeSocket):
+            def sendall(self, data):
+                super().sendall(data)
+                clock[0] = hour
+
+        config = {"1700035": {"1": {"phase": ["LR", "U"], "min_pass_time": [20, 35],
+                  "max_pass_time": [100, 100], "controller_periods": {"workday": [
+                      {"start": "07:00", "end": "09:00", "min_phase_times": [45, 35]}]}}}}
+        frame = {"additional": {"tlLogic": {"id": "1700035", "programID": 1,
+                 "phase": [{"duration": 20}, {"duration": 42}]}}}
+        first, second = SlowSocket(), _FakeSocket()
+        writer = _Writer()
+        sender = ResultSender(writer=writer, frame_allowed=PeriodDispatchGuard().allows)
+        with patch("phase_check._load_road_info_config", return_value=config), \
+                patch("phase_check.get_intersection_result_config", return_value={}), \
+                patch("phase_check.time.time", side_effect=lambda: clock[0]):
+            sender.send_batch([first, second], [frame], batch_id="original")
+            self.assertEqual((len(first.sent), len(second.sent), len(writer.records)), (1, 0, 1))
+            clock[0] = hour + 7200
+            sender.send_batch([second], [frame], batch_id="original")
+            sender.send_batch([second], [frame], batch_id="fresh")
+            self.assertEqual([r["AITC_DECISION_BATCH_ID"] for r in writer.records], ["original", "fresh"])
 
     def test_send_batch_marks_disconnected_client(self) -> None:
         sock = _BrokenSocket()

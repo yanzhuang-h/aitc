@@ -2,7 +2,7 @@ import copy
 import os
 import threading
 
-from lib.controller_timetable import validate_controller_periods
+from lib.controller_timetable import effective_period_bounds, validate_controller_periods
 from lib.control_functions.global_processors.phase_adapter import phase_bounds
 from lib._local_json_store import read_json_object, write_json_object
 
@@ -66,8 +66,12 @@ def _normalize_road_info(payload):
             )
         if "controller_periods" in state_config:
             periods = state_config["controller_periods"]
-            phases, _, _ = phase_bounds(normalized_state)
-            validate_controller_periods(periods, len(phases))
+            phases, minimums, maximums = phase_bounds(normalized_state)
+            from phase_check import get_intersection_result_config
+
+            static_rules = get_intersection_result_config().get(str(payload.get("Cross_id")), {}).get(state_key)
+            minimums, maximums = effective_period_bounds(minimums, maximums, static_rules)
+            validate_controller_periods(periods, len(phases), maximums, minimums)
             normalized_state["controller_periods"] = copy.deepcopy(periods)
         normalized[state_key] = normalized_state
 

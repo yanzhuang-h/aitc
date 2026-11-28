@@ -16,7 +16,7 @@ import Flow_predict
 import Queue_predict
 import Lambdas
 from lib.Global_intersection_coordinate import coordinate
-from phase_check import get_intersection_result_config, phase_check
+from phase_check import PeriodDispatchGuard, get_intersection_result_config, phase_check
 
 from app.config import RuntimeSettings
 from app.paths import PROJECT_ROOT
@@ -108,6 +108,7 @@ class AITCApplication(LoggingMixin):
         self.logger = logger
         self._stop_event = threading.Event()
         self._decision_thread: threading.Thread | None = None
+        self._heartbeat_thread: threading.Thread | None = None
 
     def start(self) -> None:
         self._stop_event.clear()
@@ -118,6 +119,10 @@ class AITCApplication(LoggingMixin):
         self.http_server.start()
         self._decision_thread = threading.Thread(target=self._run_decision_loop, daemon=True)
         self._decision_thread.start()
+        if self.datahub is not None and self.datahub.controller_heartbeats.timeouts:
+            self._heartbeat_thread = threading.Thread(target=self.datahub.controller_heartbeats.run,
+                                                      args=(self._stop_event,), daemon=True)
+            self._heartbeat_thread.start()
         self.tcp_server.start_broadcast_thread()
         if self.enable_prediction_scheduler:
             self.prediction_scheduler.start()
@@ -149,6 +154,8 @@ class AITCApplication(LoggingMixin):
 
     def stop(self) -> None:
         self._stop_event.set()
+        if self._heartbeat_thread is not None:
+            self._heartbeat_thread.join()
         if self.enable_config_sync:
             self.config_sync_manager.stop()
         if self.enable_prediction_scheduler:
@@ -208,7 +215,8 @@ def create_application(logger=None, settings: RuntimeSettings | None = None) -> 
         cache=cache, lambdas_module=Lambdas,
         overflow_warning_map=overflow_warning_map, radar_event_map=radar_event_map,
         memory_window=settings.traffic_memory.memory_window,
-        event_limit=settings.traffic_memory.datahub_event_limit, logger=logger,
+        event_limit=settings.traffic_memory.datahub_event_limit,
+        heartbeat_timeouts=settings.traffic_memory.road_heartbeat_timeouts, logger=logger,
     )
     experts = {
         "video": VideoExpert(datahub, flow_duration_seconds=settings.flow_duration_seconds),
@@ -221,7 +229,7 @@ def create_application(logger=None, settings: RuntimeSettings | None = None) -> 
     config_service = ConfigService()
     warehouse = ResultWarehouse()
     query_service = MemoryQueryLayer(short_term_memory=cache, result_warehouse=warehouse, config_service=config_service, long_term_memory=repository, quality_monitor=quality_monitor, datahub=datahub)
-    sender = ResultSender(writer=writer, logger=logger)
+    sender = ResultSender(writer=writer, logger=logger, frame_allowed=PeriodDispatchGuard().allows)
     prediction_repository = FilePredictionRepository(root=settings.prediction_data_dir)
     flow_predictor = FlowPredictionService(Flow_predict, prediction_repository)
     queue_predictor = QueuePredictionService(Queue_predict, prediction_repository)
