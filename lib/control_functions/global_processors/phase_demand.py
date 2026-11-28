@@ -45,6 +45,15 @@ def _ordered_stages(phases, service, now):
     return stages[-offset:] + stages[:-offset] if offset else stages
 
 
+def phase_service_baseline(permission):
+    return {
+        **permission,
+        "mode": permission["baseline_mode"],
+        "valid_until": permission["baseline_valid_until"],
+        "checked_greens": permission["baseline_greens"],
+    }
+
+
 def adjust_phase_service(greens, config, static, permission, service, observed_until, now):
     """返回已授权的新绿时与发送依据。无可靠调整空间时原方案继续。"""
     phases = permission["phases"]

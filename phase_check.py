@@ -12,6 +12,7 @@ from pathlib import Path
 
 from app.paths import INTERSECTION_RESULT_CONFIG_PATH as INTERSECTION_CONFIG_PATH
 from lib.control_functions.global_processors.phase_adapter import phase_bounds
+from lib.control_functions.global_processors.phase_demand import phase_service_baseline
 from lib.controller_timetable import (
     controller_period_at, effective_period_bounds, limit_period_total, traffic_period_at,
     validate_controller_periods, validate_fixed_reference,
@@ -300,8 +301,7 @@ def select_flow_frame(road, plan, permission, now, *, states=None, static=None):
         return plan, permission
     except PhaseServiceExpired:
         greens = permission["baseline_greens"]
-        base = {**permission, "mode": permission["baseline_mode"],
-                "valid_until": permission["baseline_valid_until"], "checked_greens": greens}
+        base = phase_service_baseline(permission)
         stages = [{**stage, "duration": green} for stage, green in zip(plan["phase"], greens)]
         baseline = {**plan, "phase": stages}
         verify_flow_frame(road, baseline, base, now, states=states, static=static)

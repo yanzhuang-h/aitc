@@ -1,6 +1,8 @@
 """通州同放方向、分时总量、陈旧证据和实际发送报文的回归。"""
 
+import io
 import json
+from contextlib import redirect_stdout
 from datetime import datetime
 from unittest import TestCase
 from unittest.mock import Mock, patch
@@ -158,6 +160,50 @@ class PhaseDemandTests(TestCase):
             self.assertRaises(ValueError),
         ):
             verify_flow_frame(ROAD, frame, proof, MORNING + 1, states={"1": config}, static={})
+
+    def test_configured_operator_offset_takes_precedence_at_normal_coordinator(self):
+        from lib import Global_intersection_coordinate as control
+
+        vector = [50, 0, 48, 48] + [0] * 6
+        evidence = {
+            "direction_vector": vector,
+            "movement_flows": {"L": 12, "R": 12, "U": 12},
+            "phase_service": {
+                "phase_names": ["LR", "U"],
+                "stages": [IDLE, IDLE],
+                "valid_until": AFTERNOON + 20,
+            },
+        }
+        with (
+            patch.object(control, "video_flow_road", {int(ROAD)}),
+            patch.object(control, "inter_road_state", {}),
+            patch.object(control, "intern_road_id", set()),
+            patch.object(
+                control, "apply_special_intersection_adjustments", side_effect=lambda plans, *args: plans
+            ),
+            patch.object(control, "load_enabled_green_wave_corridors", return_value=[]),
+            patch("time.time", return_value=AFTERNOON),
+            redirect_stdout(io.StringIO()),
+        ):
+            for offset, expected, mode in ((0, [45, 47], "phase_service"), (7, [55, 50], "observed_flow")):
+                ctx = {
+                    "flow_observed_until": dict.fromkeys(("L", "R", "U"), AFTERNOON + 90),
+                    "platform_flow_evidence": evidence,
+                }
+                manual = {
+                    "Cross_id": ROAD,
+                    "Change_id": "1",
+                    "IS_work_day": "yes",
+                    "time_during_start": "00:00",
+                    "time_during_end": "23:50",
+                    "phase_offset": [offset, 0],
+                }
+                with (
+                    self.subTest(offset=offset),
+                    patch("lib.floating_value._load_floating_value", return_value=[manual]),
+                ):
+                    final = control.coordinate_flow_roads({ROAD: vector.copy()}, {ROAD: ctx}, {}, {})
+                    self.assertEqual((final[ROAD][:2], ctx["flow_dispatch"]["mode"]), (expected, mode))
 
     def test_slow_send_uses_only_the_still_valid_baseline_from_this_batch(self):
         greens, proof, config = decide(now=AFTERNOON, row=None, evidence_end=AFTERNOON + 5)
