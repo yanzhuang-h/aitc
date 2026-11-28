@@ -1,12 +1,13 @@
 """平台按信号机方案同步的分时段绿时，随 road_info 整份更新。"""
 
 from datetime import datetime, timedelta
+import math
 import re
 from zoneinfo import ZoneInfo
 
 from chinese_calendar import is_workday
 
-from lib.control_functions.global_processors.phase_adapter import complete_phase_cycle
+from lib.control_functions.global_processors.phase_adapter import MINIMUM_TOTAL_GREEN_SECONDS, complete_phase_cycle
 
 
 _BEIJING = ZoneInfo("Asia/Shanghai")
@@ -30,6 +31,35 @@ def validate_fixed_reference(greens, minimums, maximums):
         raise ValueError("scheduled reference conflicts with effective phase or cycle limits")
 
 
+def traffic_period_at(period, timestamp):
+    """路口自己的时段优先，未标注时沿用通州回放的早晚高峰保护窗口。"""
+    if period and period.get("traffic_period"):
+        return period["traffic_period"]
+    hour = datetime.fromtimestamp(timestamp, _BEIJING).hour
+    return "peak" if 7 <= hour < 9 or 17 <= hour < 19 else "off_peak"
+
+
+def limit_period_total(greens, minimums, maximum_total):
+    """按各阶段高出下限的余量分摊，把整轮纯绿时限制在核准总量内。"""
+    if maximum_total is None or sum(greens) <= maximum_total:
+        return list(greens)
+    minimums = [math.ceil(low) for low in minimums]
+    greens = [max(low, math.floor(green)) for low, green in zip(minimums, greens)]
+    available = maximum_total - sum(minimums)
+    if maximum_total < MINIMUM_TOTAL_GREEN_SECONDS or available < 0:
+        raise ValueError("period total green limit conflicts with effective minimums")
+    if sum(greens) <= maximum_total:
+        return greens
+    slack = [green - low for green, low in zip(greens, minimums)]
+    total_slack = sum(slack)
+    shares = [divmod(extra * available, total_slack) for extra in slack]
+    result = [low + share for low, (share, _) in zip(minimums, shares)]
+    remaining = maximum_total - sum(result)
+    for i in sorted(range(len(shares)), key=lambda i: -shares[i][1])[:remaining]:
+        result[i] += 1
+    return result
+
+
 def _day_windows(rows, phase_count, maximums, static_minimums):
     if not isinstance(rows, list):
         raise ValueError("controller_periods day must contain a list of periods")
@@ -48,7 +78,16 @@ def _day_windows(rows, phase_count, maximums, static_minimums):
         mode = row.get("mode", "adaptive")
         if mode not in ("adaptive", "reference"):
             raise ValueError("controller_periods mode must be adaptive or reference")
-        if greens is None and (minimums is None or mode == "reference"):
+        band = row.get("traffic_period")
+        limit = row.get("max_total_green")
+        source = row.get("reference_source")
+        if "traffic_period" in row and band not in ("peak", "off_peak"):
+            raise ValueError("traffic_period must be peak or off_peak")
+        if "max_total_green" in row and (type(limit) is not int or limit < MINIMUM_TOTAL_GREEN_SECONDS):
+            raise ValueError("max_total_green must be a positive integer at least as large as the minimum cycle")
+        if "reference_source" in row and (source not in ("controller", "verified_history") or greens is None):
+            raise ValueError("reference_source requires phase_times and a known source")
+        if greens is None and (mode == "reference" or minimums is None and band is None and limit is None):
             raise ValueError("a reference period requires phase_times")
         if greens is not None and (not isinstance(greens, list) or len(greens) != phase_count
                                    or any(type(green) is not int or green <= 0 for green in greens)):
@@ -61,6 +100,11 @@ def _day_windows(rows, phase_count, maximums, static_minimums):
                 raise ValueError("min_phase_times exceeds the configured phase maximum")
             if greens is not None and any(low > green for low, green in zip(minimums, greens)):
                 raise ValueError("min_phase_times exceeds the reference green")
+        if limit is not None:
+            lows = [max(a, b) for a, b in zip(static_minimums or [0] * phase_count,
+                                               minimums or [0] * phase_count)]
+            if sum(lows) > limit or (greens is not None and sum(greens) > limit):
+                raise ValueError("max_total_green is smaller than the reference or effective minimums")
         if mode == "reference" and maximums is not None:
             validate_fixed_reference(greens, static_minimums or [0] * phase_count, maximums)
         if end == "00:00":
@@ -102,11 +146,14 @@ def controller_period_at(periods, phase_count, timestamp):
     local = datetime.fromtimestamp(timestamp, _BEIJING)
     minute = local.strftime("%H:%M")
     days = validate_controller_periods(periods, phase_count)
+    if not any(starts or spill for starts, spill in days.values()):
+        return None
     for offset in (0, 1):
         start_date = local.date() - timedelta(days=offset)
         day = "workday" if is_workday(start_date) else "weekend"
         for start, end, row in days.get(day, ((), ()))[offset]:
             if start <= minute < end:
                 return {"day_type": day, **{key: row[key] for key in
-                        ("start", "end", "phase_times", "min_phase_times", "mode") if key in row}}
+                        ("start", "end", "phase_times", "min_phase_times", "mode",
+                         "traffic_period", "max_total_green", "reference_source") if key in row}}
     return None

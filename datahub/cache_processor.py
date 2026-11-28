@@ -3,9 +3,10 @@ from datetime import datetime, timedelta
 import json
 import copy
 import logging
+import math
 import time
 
-from lib.intersection_strategy import supports_online_experience_growth
+from lib.intersection_strategy import supports_online_experience_growth, uses_platform_phase_timing
 
 logger = logging.getLogger("ProcessCacheData")
 
@@ -90,6 +91,27 @@ def aggregate_flow(cache, lambdas_module, *, window_seconds=None, as_of=None, ob
     return intersection_flow, flow_map, counters
 
 
+def _record_reported_queue(bucket, direction, lane, row):
+    """保留实报车道，模板零值和缺少的布尔标志都不能证明下游畅通。"""
+    reports = bucket.setdefault("lane_reports", {})
+    length = row["queue"]
+    if (isinstance(row["ycsb_cdbh"], (bool, float)) or type(length) not in (int, float)
+            or not math.isfinite(length) or length < 0):
+        return
+    flag = row.get("downstream_blocked")
+    # Conflicting or absent reports cannot confirm clearance. Keep a veto
+    # from any explicit blockage and both ends of the measured queue range.
+    low = high = length
+    blocked, clear = flag is True, flag is False
+    lanes = reports.setdefault(direction, {})
+    key = str(lane)
+    if key in lanes:
+        previous_low, previous_high, was_blocked, was_clear = lanes[key]
+        low, high = min(low, previous_low), max(high, previous_high)
+        blocked, clear = blocked or was_blocked, clear and was_clear
+    lanes[key] = (low, high, blocked, clear)
+
+
 def process_queue_data(cache, lambdas_module):
     logger.info("Processing queue data...")
     queue_map=copy.deepcopy(lambdas_module.map_lambda)
@@ -121,6 +143,7 @@ def process_queue_data(cache, lambdas_module):
             intersection_id,direction=location_to_intersection.get(ddbh)
             if lambdas_module.aibi_to_xinkongji.__contains__(intersection_id):
                 intersection_id=lambdas_module.aibi_to_xinkongji.get(intersection_id)
+            platform_timing = uses_platform_phase_timing(intersection_id)
             car_nums = item_data.get("car_nums")
             if not isinstance(car_nums, list):
                 continue  # 如果 car_nums 不是列表，跳过
@@ -141,7 +164,10 @@ def process_queue_data(cache, lambdas_module):
                             if start_time_second not in queue_map[intersection_id]:
                                 queue_map[intersection_id][start_time_second] = copy.deepcopy(lambdas_module.queue_map_single_intersection_lambda)
                             queue_map[intersection_id][start_time_second]["queue"][direction][ycsb_cdbh]=queue_length
-                            queue_map[intersection_id][start_time_second]["all"][direction][ycsb_cdbh]=all_nums
+                            bucket = queue_map[intersection_id][start_time_second]
+                            bucket["all"][direction][ycsb_cdbh] = all_nums
+                            if platform_timing:
+                                _record_reported_queue(bucket, direction, ycsb_cdbh, queue_data)
                     except ValueError:
                         logger.warning(f"Invalid ycsb_cdbh value: {ycsb_cdbh} in data: {data}")
                         continue

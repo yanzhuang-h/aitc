@@ -13,7 +13,8 @@ from pathlib import Path
 from app.paths import INTERSECTION_RESULT_CONFIG_PATH as INTERSECTION_CONFIG_PATH
 from lib.control_functions.global_processors.phase_adapter import phase_bounds
 from lib.controller_timetable import (
-    controller_period_at, effective_period_bounds, validate_controller_periods, validate_fixed_reference,
+    controller_period_at, effective_period_bounds, limit_period_total, traffic_period_at,
+    validate_controller_periods, validate_fixed_reference,
 )
 from lib.cross_info_functions import CROSS_INFO_PATH
 from lib.data_ANS.experience_reader import load_json_cached
@@ -209,19 +210,25 @@ def _period_phase_rules(states, plan_id, rules, timestamp):
         return None
     if not isinstance(periods, dict):
         raise ValueError("invalid controller periods")
-    if not any(isinstance(row, dict) and ("min_phase_times" in row or row.get("mode") == "reference")
+    if not any(isinstance(row, dict) and ("min_phase_times" in row or "max_total_green" in row or row.get("mode") == "reference")
                for rows in periods.values() if isinstance(rows, list) for row in rows):
         return None
     phases, lows, highs = phase_bounds(state)
     period = controller_period_at(periods, len(phases), timestamp)
-    if not period or ("min_phase_times" not in period and period.get("mode") != "reference"):
+    if not period or not ("min_phase_times" in period or "max_total_green" in period or period.get("mode") == "reference"):
         return None
     lows, highs = effective_period_bounds(lows, highs, rules, period.get("min_phase_times"))
+    if "max_total_green" in period and sum(math.ceil(low) for low in lows) > period["max_total_green"]:
+        raise ValueError("period total green limit conflicts with current minimums")
     if period.get("mode") == "reference":
         validate_fixed_reference(period["phase_times"], lows, highs)
         lows = highs = period["phase_times"]
     effective = {str(i): [low, high] for i, (low, high) in enumerate(zip(lows, highs))}
     return effective, period, len(phases)
+
+
+class PhaseServiceExpired(ValueError):
+    """本批微调过期；同批原方案仍须独立验证。"""
 
 
 def verify_flow_frame(road, plan, permission, now, *, states=None, static=None):
@@ -243,10 +250,11 @@ def verify_flow_frame(road, plan, permission, now, *, states=None, static=None):
         raise ValueError("invalid_flow_green")
     if phases != permission["phases"] or len(greens) != len(phases):
         raise ValueError("flow_dispatch_phases_changed")
-    if permission["mode"] == "observed_flow":
-        expiry = permission["valid_until"]
-        if expiry is not None and now >= expiry:
-            raise ValueError("flow_observations_expired")
+    if permission["mode"] in ("observed_flow", "phase_service"):
+        if permission["mode"] == "phase_service":
+            period = controller_period_at(state.get("controller_periods", {}), len(phases), now)
+            if period != permission["period"] or traffic_period_at(period, now) != permission["traffic_period"]:
+                raise ValueError("phase_service_period_changed")
         try:
             live_layout = load_json_cached(CROSS_INFO_PATH).get(road, {})
         except (OSError, ValueError, TypeError) as error:
@@ -255,8 +263,16 @@ def verify_flow_frame(road, plan, permission, now, *, states=None, static=None):
             raise ValueError("flow_sensor_layout_changed")
         if greens != permission["checked_greens"]:
             raise ValueError("formatted_greens_differ_from_checked_plan")
+        expiry = permission["valid_until"]
+        if expiry is not None and now >= expiry:
+            if permission["mode"] == "phase_service":
+                raise PhaseServiceExpired("phase_service_expired")
+            raise ValueError("flow_observations_expired")
         timed = _period_phase_rules(states, program, static, now)
         if timed:
+            limit = timed[1].get("max_total_green")
+            if limit is not None and sum(greens) > limit:
+                raise ValueError("flow_total_green_exceeds_period_limit")
             bounds = [timed[0][str(i)] for i in range(len(phases))]
         else:
             lows, highs = effective_period_bounds(lows, highs, static)
@@ -264,6 +280,8 @@ def verify_flow_frame(road, plan, permission, now, *, states=None, static=None):
         if any(not low <= green <= high for green, (low, high) in zip(greens, bounds)):
             raise ValueError("flow_greens_outside_current_bounds")
         return
+    if permission["mode"] != "reference":
+        raise ValueError("unknown_flow_permission")
     if now >= permission["valid_until"]:
         raise ValueError("controller_reference_expired")
     period = controller_period_at(state.get("controller_periods", {}), len(phases), now)
@@ -275,6 +293,21 @@ def verify_flow_frame(road, plan, permission, now, *, states=None, static=None):
         raise ValueError("formatted_greens_differ_from_controller_reference")
 
 
+def select_flow_frame(road, plan, permission, now, *, states=None, static=None):
+    """复核实际报文。仅微调过期时尝试同批、同方案、仍有效的原配时。"""
+    try:
+        verify_flow_frame(road, plan, permission, now, states=states, static=static)
+        return plan, permission
+    except PhaseServiceExpired:
+        greens = permission["baseline_greens"]
+        base = {**permission, "mode": permission["baseline_mode"],
+                "valid_until": permission["baseline_valid_until"], "checked_greens": greens}
+        stages = [{**stage, "duration": green} for stage, green in zip(plan["phase"], greens)]
+        baseline = {**plan, "phase": stages}
+        verify_flow_frame(road, baseline, base, now, states=states, static=static)
+        return baseline, base
+
+
 class PeriodDispatchGuard:
     """逐帧复核，已过期的路口批次在本次决策的整个生命周期内失效。"""
 
@@ -283,22 +316,25 @@ class PeriodDispatchGuard:
         self._flow_permission = flow_permission
 
     def allows(self, payload, batch_id=None, *, checked_at=None):
+        return self.select_frame(payload, batch_id, checked_at=checked_at) is payload
+
+    def select_frame(self, payload, batch_id=None, *, checked_at=None):
         try:
             plan = payload["additional"]["tlLogic"]
             road, program = str(plan["id"]), str(plan["programID"])
             stages = plan.get("phase") or []
             if not isinstance(stages, list) or any(not isinstance(stage, dict) for stage in stages):
-                return False
+                return None
         except (KeyError, TypeError):
-            return False
+            return None
         checked_flow = self._flow_permission is not None and uses_platform_phase_timing(road)
         if not stages and program == "0" and not checked_flow:
-            return True
+            return payload
         identity = batch_id or payload.get("AITC_PLAN_SHA256")
         if identity is None:
             identity = (program, tuple(stage.get("duration") for stage in stages))
         if self._rejected.get(road) == identity:
-            return False
+            return None
         try:
             road_info = _load_road_info_config()
             if (not road_info and road_group(road) in ("19", "49")
@@ -308,14 +344,19 @@ class PeriodDispatchGuard:
             now = time.time() if checked_at is None else checked_at
             if checked_flow:
                 permission = self._flow_permission(road, batch_id)
-                verify_flow_frame(road, plan, permission, now, states=road_info.get(road, {}), static=static)
+                selected, _ = select_flow_frame(road, plan, permission, now, states=road_info.get(road, {}), static=static)
                 # 校验配置期间也可能发布或撤销批次，最后一次读取决定此帧是否准入发送。
                 if self._flow_permission(road, batch_id) is not permission:
                     raise ValueError("flow_batch_withdrawn")
-                return True
+                if selected is not plan:
+                    return {**payload, "additional": {**payload["additional"], "tlLogic": selected}}
+                return payload
             timed = _period_phase_rules(road_info.get(road), program, static, now)
             if timed:
                 rules, _, count = timed
+                limit = timed[1].get("max_total_green")
+                if limit is not None and sum(stage["duration"] for stage in stages) > limit:
+                    raise ValueError("flow_total_green_exceeds_period_limit")
                 if len(stages) != count or any(not rules[str(i)][0] <= stage["duration"] <= rules[str(i)][1]
                                                for i, stage in enumerate(stages)):
                     raise ValueError("stages violate the active controller period")
@@ -323,8 +364,8 @@ class PeriodDispatchGuard:
             self._rejected[road] = identity
             LOGGER.warning("period_dispatch_rejected road=%s program=%s batch=%s reason=%s",
                            road, program, batch_id, error)
-            return False
-        return True
+            return None
+        return payload
 
 
 def phase_check(current_result, *, config_snapshot=None, checked_at=None):
@@ -448,6 +489,13 @@ def phase_check(current_result, *, config_snapshot=None, checked_at=None):
                     phase_list[i] = max_val
                     res["modifications"].append(f"Phase {i}: {val} -> {max_val}")
 
+        if timed is not None and "max_total_green" in res["controller_period"]:
+            greens = phase_list[:phase_count]
+            lows = [plan_rules[str(i)][0] for i in range(phase_count)]
+            bounded = limit_period_total(greens, lows, res["controller_period"]["max_total_green"])
+            if bounded != greens:
+                res["modifications"].append(f"Period total green: {sum(greens)} -> {sum(bounded)}")
+                phase_list[:phase_count] = bounded
         report[inter_id] = res
 
     # 返回修改后的数据字典和详细报告

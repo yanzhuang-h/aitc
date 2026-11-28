@@ -88,7 +88,10 @@ def phase_bounds(state_config):
     return phases, minimums, maximums
 
 
-def complete_phase_cycle(times, minimums, maximums, minimum_cycle=60):
+MINIMUM_TOTAL_GREEN_SECONDS = 60
+
+
+def complete_phase_cycle(times, minimums, maximums, minimum_cycle=MINIMUM_TOTAL_GREEN_SECONDS):
     """沿用最小周期规则，但逐相位受有效上下界约束；容量不足时明确记录缺口。"""
     times = [max(low, min(high, int(value)))
              for value, low, high in zip(times, minimums, maximums)]

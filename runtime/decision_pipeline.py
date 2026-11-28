@@ -27,7 +27,7 @@ from lib.cross_info_functions import CROSS_INFO_PATH
 from lib.data_ANS.experience_reader import load_json_cached
 from lib.intersection_strategy import uses_platform_phase_timing
 from lib.platform_flow_coverage import flow_observed_until, sensor_layout_digest
-from phase_check import verify_flow_frame
+from phase_check import select_flow_frame
 from .tracing import DecisionTrace, emit_batch_input, trace_stage, trace_value
 from .input_diagnostics import summarize_input_timebases
 
@@ -144,7 +144,7 @@ class PeriodicDecisionPipeline(LoggingMixin):
                 permission = self.last_coordinate_set.get(road, {}).get("flow_dispatch")
                 if permission is None:
                     permission = {"mode": "withheld", "reason": "flow_program_not_verified"}
-                if permission["mode"] == "observed_flow":
+                if permission["mode"] in ("observed_flow", "phase_service"):
                     permission = {**permission, "flow_layout_sha256": self.last_coordinate_set[road]["flow_layout_sha256"]}
                 traces[road].flow_dispatch = permission
                 if permission["mode"] == "withheld":
@@ -190,7 +190,15 @@ class PeriodicDecisionPipeline(LoggingMixin):
                 tl_logic = additional.get("tlLogic") if isinstance(additional, dict) else None
                 if intersection_id in flow_permissions:
                     try:
-                        verify_flow_frame(intersection_id, tl_logic or {}, flow_permissions[intersection_id], time.time())
+                        selected_plan, validated = select_flow_frame(intersection_id, tl_logic or {}, permission, time.time())
+                        if selected_plan is not tl_logic:
+                            tl_logic = selected_plan
+                            payload["additional"]["tlLogic"] = tl_logic
+                            flow_permissions[intersection_id] = validated
+                            trace.flow_dispatch = validated
+                            trace.fallback_reason.append("phase_service_expired_baseline")
+                            result["result_action"][:len(validated["phases"])] = validated["checked_greens"]
+                            trace.capture_plan(result["result_action"], final=True)
                     except (KeyError, TypeError, ValueError, NotImplementedError) as error:
                         trace.status = "withheld"
                         trace.flow_dispatch = {**flow_permissions[intersection_id], "mode": "withheld", "reason": str(error)}

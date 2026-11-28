@@ -1,0 +1,129 @@
+"""根据最近几个完整放行阶段微调各阶段秒数，以及一轮的纯绿总时长。"""
+
+import math
+
+from lib.controller_timetable import (
+    controller_period_at,
+    controller_period_end,
+    effective_period_bounds,
+    traffic_period_at,
+)
+from lib.data_ANS.phase_definitions import PHASE_DIRECTION_MAP
+from lib.platform_flow_coverage import missing_flow
+from .phase_adapter import MINIMUM_TOTAL_GREEN_SECONDS, matching_phase_offsets, phase_bounds
+
+
+# 每阶段以及一整轮新增绿时的单次调整幅度。重复使用同一批观测不会累计秒数。
+MAX_GREEN_STEP_SECONDS = 3
+
+
+def _ordered_stages(phases, service, now):
+    if not isinstance(service, dict):
+        return None
+    until = service.get("valid_until")
+    names, stages = service.get("phase_names"), service.get("stages")
+    if (
+        type(until) not in (int, float)
+        or not math.isfinite(until)
+        or until <= now
+        or not isinstance(names, list)
+        or not isinstance(stages, list)
+        or len(names) != len(phases)
+        or len(stages) != len(phases)
+        or any(not isinstance(s, dict) for s in stages)
+        or any(not isinstance(p, str) or p not in PHASE_DIRECTION_MAP for p in names)
+    ):
+        return None
+    # 重复同放的两个阶段不能靠方向名称区别，继续使用原方案。
+    groups = [frozenset(PHASE_DIRECTION_MAP[p]) for p in names]
+    if len(set(groups)) != len(groups):
+        return None
+    offsets = matching_phase_offsets(phases, names)
+    if len(offsets) != 1:
+        return None
+    offset = offsets[0]
+    return stages[-offset:] + stages[:-offset] if offset else stages
+
+
+def adjust_phase_service(greens, config, static, permission, service, observed_until, now):
+    """返回已授权的新绿时与发送依据。无可靠调整空间时原方案继续。"""
+    phases = permission["phases"]
+    stages = _ordered_stages(phases, service, now)
+    if stages is None:
+        return None
+    period = permission.get("period") or controller_period_at(
+        config.get("controller_periods", {}), len(phases), now
+    )
+    if period and period.get("mode") == "reference":
+        return None
+    _, lows, highs = phase_bounds(config)
+    settings = period or {}
+    lows, highs = effective_period_bounds(lows, highs, static, settings.get("min_phase_times"))
+    lows, highs = [math.ceil(low) for low in lows], [math.floor(high) for high in highs]
+    if any(not low <= g <= high for g, low, high in zip(greens, lows, highs)):
+        return None
+    band = traffic_period_at(period, now)
+    total = sum(greens)
+    reference_total = sum(settings.get("phase_times", []))
+    # 未给额外周期空间时，只在原预算或已确认的参考总量内调配。
+    limit = settings.get("max_total_green", max(total, reference_total))
+    if total > limit or total < MINIMUM_TOTAL_GREEN_SECONDS:
+        return None
+    ceiling = min(limit, total + MAX_GREEN_STEP_SECONDS)
+    adjusted = list(greens)
+    requests = []
+    expiries = []
+    for i, (phase, stage) in enumerate(zip(phases, stages)):
+        missing, _, _ = missing_flow([phase], observed_until, now)
+        reporting = [
+            observed_until[m] for m in PHASE_DIRECTION_MAP[phase] if observed_until.get(m, 0) > now
+        ]
+        if not reporting:
+            continue
+        idle = stage.get("idle_seconds", 0)
+        served = stage.get("service_floor_seconds")
+        duration = stage.get("stage_seconds")
+        queued = stage.get("residual_queue") is True
+        if (
+            band == "off_peak"
+            and not missing
+            and not queued
+            and type(idle) is int
+            and idle > 0
+            and type(served) is int
+            and served > 0
+        ):
+            cut = min(MAX_GREEN_STEP_SECONDS, idle, greens[i] - max(lows[i], served))
+            if cut > 0:
+                adjusted[i] -= cut
+                expiries.extend(reporting)
+        if queued and stage.get("receiving_clear") is True and type(duration) is int and duration > 0:
+            target = min(highs[i], greens[i] + MAX_GREEN_STEP_SECONDS, duration + MAX_GREEN_STEP_SECONDS)
+            if target > greens[i]:
+                requests.append((i, target))
+                expiries.extend(reporting)
+
+    # 同时有多个受压方向时轮流分配。先用空放节省的秒数，再动用核准的总量余量。
+    for _ in range(MAX_GREEN_STEP_SECONDS):
+        for i, target in requests:
+            if adjusted[i] < target and sum(adjusted) < ceiling:
+                adjusted[i] += 1
+    while sum(adjusted) < MINIMUM_TOTAL_GREEN_SECONDS:
+        i = max(range(len(phases)), key=lambda j: greens[j] - adjusted[j])
+        adjusted[i] += 1
+    if adjusted == greens:
+        return None
+    expires = min(permission["valid_until"], service["valid_until"], *expiries)
+    if period:
+        expires = min(expires, controller_period_end(period, now))
+    return adjusted, {
+        **permission,
+        "mode": "phase_service",
+        "valid_until": expires,
+        "period": period,
+        "traffic_period": band,
+        "baseline_greens": list(greens),
+        "checked_greens": adjusted,
+        "baseline_mode": permission["mode"],
+        "baseline_valid_until": permission["valid_until"],
+    }

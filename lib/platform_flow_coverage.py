@@ -17,7 +17,7 @@ from lib.data_ANS.lane_policy import classify_lane_type, configured_movement_lan
 def sensor_layout_digest(config):
     if not isinstance(config, dict):
         return None
-    layout = [config.get("jtll_ddbh", {}), config.get("LaneNo", {})]
+    layout = [config.get("jtll_ddbh", {}), config.get("LaneNo", {}), config.get("phase", {}), config.get("Cycle", [])]
     return sha256(json.dumps(layout, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 

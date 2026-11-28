@@ -277,6 +277,7 @@ def record_shadow_comparison(
     log_directory=None,
     observed_at=None,
     runtime_mode="shadow",
+    phase_service_inputs=None,
 ):
     """Evaluate and record one shadow result without ever raising to DQN."""
     road_id = str(road_id)
@@ -326,7 +327,10 @@ def record_shadow_comparison(
             cross_info=cross_info,
             road_info=road_info,
             zero_demand_fallback=platform_timing,
+            phase_service_inputs=phase_service_inputs if full_detail and platform_timing and runtime_mode == "new" else None,
         )
+        if "phase_service" in result:
+            record["phase_service"] = result["phase_service"]
         new_vector = _schedule_vector(result["time_vector"])
         decisions = _decision_summary(result)
         runtime = result.get("runtime_input", {})
@@ -453,6 +457,7 @@ def select_pilot_schedule(
     extend_map_single_intersection,
     *,
     coordinate_set=None,
+    phase_service_inputs=None,
 ):
     """Select legacy/shadow/new output for one explicitly wired DQN road.
 
@@ -475,6 +480,7 @@ def select_pilot_schedule(
         flow_map_single_intersection,
         extend_map_single_intersection,
         runtime_mode=mode,
+        **({"phase_service_inputs": phase_service_inputs} if phase_service_inputs is not None else {}),
     )
     if not isinstance(record, dict):
         return legacy_vector
@@ -490,6 +496,8 @@ def select_pilot_schedule(
                     if record["cold_start"]["status"] == "insufficient_stable_stage_feedback" else None
                 ),
             }
+            if "phase_service" in record:
+                coordinate_set["platform_flow_evidence"]["phase_service"] = record["phase_service"]
         if record.get("selected_schedule_source") != "new":
             return selected
         cold = record["cold_start"]

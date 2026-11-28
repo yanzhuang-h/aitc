@@ -6,6 +6,7 @@ from infra.logging import decision_batch_id
 
 from lib.controller_timetable import controller_period_at
 from lib.platform_flow_coverage import flow_dispatch_permission
+from .phase_demand import adjust_phase_service
 from lib.data_ANS.phase_definitions import PHASE_DIRECTION_MAP
 from lib.road_groups import road_group
 from lib.intersection_strategy import uses_platform_phase_timing, program_id_override
@@ -276,7 +277,8 @@ def _process_platform_intersection(cross_id, current_plan, road_config, hour,
 
 def process_flow_intersection(cross_id, current_plan, road_config, hour,
                               forced_state_selector, schedule_loader, *, cold_start_phase_plan=None,
-                              flow_evidence=None, decision_timestamp=None, observed_until=None):
+                              flow_evidence=None, decision_timestamp=None, observed_until=None,
+                              allow_phase_adjustment=True, static_programs=None):
     original = list(current_plan)
     platform = uses_platform_phase_timing(cross_id)
     if platform:
@@ -284,6 +286,22 @@ def process_flow_intersection(cross_id, current_plan, road_config, hour,
             cross_id, current_plan, road_config, hour, forced_state_selector, schedule_loader,
             cold_start_phase_plan, flow_evidence, decision_timestamp, observed_until,
         )
+        service = (flow_evidence or {}).get("phase_service")
+        permission = report.get("flow_dispatch")
+        if (allow_phase_adjustment and road_group(cross_id) in ("19", "49") and plan and permission
+                and service and not flow_evidence.get("input_issue") and flow_evidence.get("direction_vector") == original):
+            count = len(permission["phases"])
+            state = permission["program"]
+            try:
+                adjustment = adjust_phase_service(plan[:count], road_config[state], (static_programs or {}).get(state),
+                                                  permission, service, observed_until, decision_timestamp)
+            except (ValueError, TypeError, KeyError, NotImplementedError) as error:
+                # 保留本路口原有的发送校验，单个过期或不一致的时段不能打断整批决策。
+                report["phase_service_error"] = str(error)
+                adjustment = None
+            if adjustment:
+                plan[:count], report["flow_dispatch"] = adjustment
+                report.update(timing_source="phase_service", base_timing_source=report.get("timing_source"))
     else:
         plan, report = _process_legacy_flow_intersection(
             cross_id, current_plan, road_config, hour, forced_state_selector, schedule_loader,

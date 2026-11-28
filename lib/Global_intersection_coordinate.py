@@ -1343,6 +1343,20 @@ def coordinate(result_action_map, coordinate_map_set, online_data_map, OverFlow,
                 print("error_cross", Cross_id)
             continue
 
+    # 同一批使用同一份走廊清单；已启用走廊的周期仍交给原协调流程。
+    try:
+        green_wave_corridors = load_enabled_green_wave_corridors()
+        corridors_known = True
+    except Exception as error:
+        green_wave_corridors = []
+        corridors_known = False
+        print(f"读取绿波走廊配置失败，本轮跳过绿波协调: {error}")
+    green_wave_cross_ids = {
+        str(item["cross_id"]) for corridor in green_wave_corridors
+        for item in corridor.get("intersections", [])
+    }
+    from phase_check import get_intersection_result_config
+    static_by_road = get_intersection_result_config()
     restricted_flow_plans = {}
     for cross_id in (
         video_flow_road if ROAD_PROCESSOR_FLOW in enabled_processors else ()
@@ -1368,6 +1382,8 @@ def coordinate(result_action_map, coordinate_map_set, online_data_map, OverFlow,
             flow_evidence=coordinate_info.get("platform_flow_evidence"),
             decision_timestamp=decision_timestamp,
             observed_until=observed_until,
+            allow_phase_adjustment=corridors_known and Cross_id not in green_wave_cross_ids,
+            static_programs=static_by_road.get(Cross_id),
         )
         permission = flow_report.get("flow_dispatch")
         if permission is not None:
@@ -1387,27 +1403,13 @@ def coordinate(result_action_map, coordinate_map_set, online_data_map, OverFlow,
         online_data_map, road_map, se_map, coordinate_map_set, hour,
         Get_time_map, get_min_sub,
     )
-    # 缺测路口不能参加走廊再分配；核准时段方案在浮动调整之后按原阶段顺序恢复。
+    # 缺测参考与已按阶段核准的微调保留其原顺序和秒数，避免浮动或走廊二次修改。
     for road in restricted_flow_plans:
         del result_action_map[road]
     result_action_map = complete_minimum_cycle(result_action_map)
 
 
     print('-----------------------试验区------------------------\n')
-
-    # 每轮从 JSON 读取所有启用的绿波走廊，新增或启停配置后无需修改代码。
-    try:
-        green_wave_corridors = load_enabled_green_wave_corridors()
-    except Exception as error:
-        green_wave_corridors = []
-        print(f"读取绿波走廊配置失败，本轮跳过绿波协调: {error}")
-
-    # 汇总全部启用走廊的路口。
-    green_wave_cross_ids = {
-        str(item["cross_id"])
-        for corridor in green_wave_corridors
-        for item in corridor.get("intersections", [])
-    }
 
     configured_action_map = green_wave_coordination.round_next_plan({
         cross_id: result_action_map[cross_id]
