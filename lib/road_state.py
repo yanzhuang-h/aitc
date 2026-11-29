@@ -5,10 +5,11 @@ import tempfile
 import threading
 import time
 
+from app.paths import ROAD_INFO_PATH
+
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 ROAD_STATE_PATH = os.path.join(BASE_DIR, "road_state.json")
-ROAD_INFO_PATH = os.path.join(BASE_DIR, "road_info.json")
 
 _cache_mtime = None
 _cache_data = {}
