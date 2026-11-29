@@ -1,4 +1,5 @@
 from Lambdas import platform_added_roads
+from app import paths
 from lib.road_groups import road_group
 from infra.logging import decision_batch_id
 import logging
@@ -1270,7 +1271,7 @@ def coordinate(result_action_map, coordinate_map_set, online_data_map, OverFlow,
     decision_timestamp = time.time()
     hour = time.localtime(decision_timestamp).tm_hour
     Hour = str(hour)
-    with open('lib/road_info.json', 'r', encoding='utf-8') as f:
+    with paths.ROAD_INFO_PATH.open(encoding="utf-8-sig") as f:
         road_info = json.load(f)
     forced_aibi_roads = _get_forced_aibi_roads(road_info)
     Fine = Get_Fine_map()

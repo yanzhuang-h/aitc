@@ -1,11 +1,12 @@
 """缺测路口须有可核对的分时参考，逐车 FLOW 的有效零需求可继续采用。"""
 
-import io
 import json
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest import TestCase
 from unittest.mock import Mock, patch
 
+from app import paths
 from datahub import ResultSender, ResultWarehouse
 from datahub.classifier import DataKind
 from lib.control_functions.global_processors.flow_control import process_flow_intersection
@@ -238,21 +239,16 @@ class PlatformFlowCoverageTests(TestCase):
             self.assertEqual(store.snapshot(), [])
 
     def test_real_pipeline_keeps_healthy_neighbor_and_drops_invalid_final_reference(self):
-        states = json.loads(Path("lib/road_info.json").read_text())
+        states = json.loads((paths.PROJECT_ROOT / "lib" / "road_info.json").read_text(encoding="utf-8"))
         states[ROAD]["1"]["controller_periods"] = REFERENCE["controller_periods"]
         del states["2706150"]
 
-        def open_config(path, *args, **kwargs):
-            if str(path) == "lib/road_info.json":
-                return io.StringIO(json.dumps(states))
-            return real_open(path, *args, **kwargs)
-
-        real_open = open
+        config_path = Path(self.enterContext(TemporaryDirectory())) / "road_info.json"
+        config_path.write_text(json.dumps(states), encoding="utf-8")
         with (
             isolated_runtime(),
+            patch.object(paths, "ROAD_INFO_PATH", config_path),
             acceptance_application() as (app, logger),
-            patch("lib.Global_intersection_coordinate.open", open_config),
-            patch("phase_check._load_road_info_config", return_value=states),
         ):
             pipeline = app.decision_pipeline
             for camera in ["110128", "110149", "110150", "110151"]:
@@ -273,15 +269,17 @@ class PlatformFlowCoverageTests(TestCase):
             with patch.object(control, "finalize_plan_values", side_effect=check_floating) as floating:
                 plans = {r["additional"]["tlLogic"]["id"]: r for r in pipeline.run_once()}
                 floating.assert_called_once()
+            decisions = {row["intersection_id"]: row for row in records(logger)}
+            reference = decisions[ROAD]
+            self.assertEqual(reference["status"], "published", reference["fallback_reason"])
+            self.assertEqual(reference["flow_dispatch"]["mode"], "reference")
             self.assertEqual(
                 plans[ROAD]["additional"]["tlLogic"]["phase"], frame()["additional"]["tlLogic"]["phase"]
             )
             self.assertIn("1700452", plans)
             self.assertNotIn("2706150", plans)
-            missing = next(r for r in records(logger) if r["intersection_id"] == "2706150")
-            self.assertIn("flow_program_not_verified", missing["fallback_reason"])
-            good = next(r for r in records(logger) if r["intersection_id"] == "1700452")
-            self.assertEqual(good["flow_dispatch"]["mode"], "observed_flow")
+            self.assertIn("flow_program_not_verified", decisions["2706150"]["fallback_reason"])
+            self.assertEqual(decisions["1700452"]["flow_dispatch"]["mode"], "observed_flow")
             original = pipeline.select_data_to_send
 
             def changed(road, *args):

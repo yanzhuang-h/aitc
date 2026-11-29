@@ -1,14 +1,11 @@
 import copy
-import os
 import threading
 
+from app.paths import ROAD_INFO_PATH
 from lib.controller_timetable import effective_period_bounds, validate_controller_periods
 from lib.control_functions.global_processors.phase_adapter import phase_bounds
 from lib._local_json_store import read_json_object, write_json_object
 
-
-BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-ROAD_INFO_PATH = os.path.join(BASE_DIR, "road_info.json")
 
 _ROAD_STATE_FIELDS = (
     "phase",
