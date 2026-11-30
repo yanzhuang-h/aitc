@@ -20,14 +20,19 @@ def config(phases):
 
 
 class PlatformEntryTests(unittest.TestCase):
-    def test_all_49_aliases_preserve_call_signature_and_orchestration(self):
+    def test_legacy_aliases_preserve_their_names_signatures_and_calls(self):
         # 保留外部旧调用名；只模拟经验选择和观测特征，不依赖测试机的经验表。
         args = [object() for _ in range(11)]
         expected_names = ["traffic_vector", "queue_vector", "traffic_vector_duration2", "current_time",
                           "flow_map_single_intersection", "queue_map_single_intersection",
                           "stage_map_single_intersection", "extend_map_single_intersection",
                           "coordinate_map_set", "cur_flow_pre_map", "cur_queue_pre_map"]
-        for road in TONGZHOU_49:
+        # 1700458 与后来的平台登记路口一样，从未提供过独立编号入口。
+        legacy_roads = (TONGZHOU_19 | TONGZHOU_49) - {"1700458"}
+        exported = {name.removeprefix("DQN_select_") for name in vars(selectors)
+                    if name.startswith("DQN_select_")}
+        self.assertEqual(exported & strategy.PLATFORM_PHASE_ROAD_IDS, legacy_roads)
+        for road in sorted(legacy_roads):
             with self.subTest(road=road), patch.object(selectors, "get_model_map", return_value="model") as model, \
                     patch.object(selectors, "get_exp", return_value="experience") as experience, \
                     patch.object(selectors, "select_pilot_schedule", return_value=[31, 42]+[0]*8) as pilot:

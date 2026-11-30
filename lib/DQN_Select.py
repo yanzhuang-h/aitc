@@ -130,8 +130,6 @@ Cross_Video = {
 }
 
 
-Cross_Video.update({road: {"Cross_type": "Video"} for road in platform_added_roads})
-
 Cross_Radar = {}
 
 
@@ -161,75 +159,13 @@ def DQN_select_online(
     return sch, coordinate_set, model_map, EXP_map
 
 
-# 保留已有调用名和参数顺序，业务实现只有上面一份。
+# 旧脚本可以按内置通州路口的编号导入。后来从平台接入的路口只用公共入口。
 DQN_select_platform = DQN_select_online
-DQN_select_1700067 = partial(DQN_select_online, "1700067")
-DQN_select_1700079 = partial(DQN_select_online, "1700079")
-DQN_select_1700085 = partial(DQN_select_online, "1700085")
-DQN_select_1700086 = partial(DQN_select_online, "1700086")
-DQN_select_1700087 = partial(DQN_select_online, "1700087")
-DQN_select_1700124 = partial(DQN_select_online, "1700124")
-DQN_select_1700125 = partial(DQN_select_online, "1700125")
-DQN_select_1700126 = partial(DQN_select_online, "1700126")
-DQN_select_1700262 = partial(DQN_select_online, "1700262")
-DQN_select_1700275 = partial(DQN_select_online, "1700275")
-DQN_select_1700276 = partial(DQN_select_online, "1700276")
-DQN_select_1700293 = partial(DQN_select_online, "1700293")
-DQN_select_1700448 = partial(DQN_select_online, "1700448")
-DQN_select_1700449 = partial(DQN_select_online, "1700449")
-DQN_select_1700450 = partial(DQN_select_online, "1700450")
-DQN_select_1700542 = partial(DQN_select_online, "1700542")
-DQN_select_1700545 = partial(DQN_select_online, "1700545")
-DQN_select_2702736 = partial(DQN_select_online, "2702736")
-DQN_select_1700035 = partial(DQN_select_platform, "1700035")
-DQN_select_1700062 = partial(DQN_select_platform, "1700062")
-DQN_select_1700151 = partial(DQN_select_platform, "1700151")
-DQN_select_1700240 = partial(DQN_select_platform, "1700240")
-DQN_select_1700267 = partial(DQN_select_platform, "1700267")
-DQN_select_1700269 = partial(DQN_select_platform, "1700269")
-DQN_select_1700311 = partial(DQN_select_platform, "1700311")
-DQN_select_1700312 = partial(DQN_select_platform, "1700312")
-DQN_select_1700314 = partial(DQN_select_platform, "1700314")
-DQN_select_1700315 = partial(DQN_select_platform, "1700315")
-DQN_select_1700345 = partial(DQN_select_platform, "1700345")
-DQN_select_1700347 = partial(DQN_select_platform, "1700347")
-DQN_select_1700348 = partial(DQN_select_platform, "1700348")
-DQN_select_1700451 = partial(DQN_select_platform, "1700451")
-DQN_select_1700452 = partial(DQN_select_platform, "1700452")
-DQN_select_1700453 = partial(DQN_select_platform, "1700453")
-DQN_select_1700454 = partial(DQN_select_platform, "1700454")
-DQN_select_1700455 = partial(DQN_select_platform, "1700455")
-DQN_select_1700456 = partial(DQN_select_platform, "1700456")
-DQN_select_1700544 = partial(DQN_select_platform, "1700544")
-DQN_select_1700546 = partial(DQN_select_platform, "1700546")
-DQN_select_1700548 = partial(DQN_select_platform, "1700548")
-DQN_select_1700549 = partial(DQN_select_platform, "1700549")
-DQN_select_1700553 = partial(DQN_select_platform, "1700553")
-DQN_select_1700555 = partial(DQN_select_platform, "1700555")
-DQN_select_1700556 = partial(DQN_select_platform, "1700556")
-DQN_select_2703310 = partial(DQN_select_platform, "2703310")
-DQN_select_2703314 = partial(DQN_select_platform, "2703314")
-DQN_select_2703317 = partial(DQN_select_platform, "2703317")
-DQN_select_2703318 = partial(DQN_select_platform, "2703318")
-DQN_select_2703320 = partial(DQN_select_platform, "2703320")
-DQN_select_2703491 = partial(DQN_select_platform, "2703491")
-DQN_select_2703802 = partial(DQN_select_platform, "2703802")
-DQN_select_2704257 = partial(DQN_select_platform, "2704257")
-DQN_select_2704740 = partial(DQN_select_platform, "2704740")
-DQN_select_2704746 = partial(DQN_select_platform, "2704746")
-DQN_select_2705189 = partial(DQN_select_platform, "2705189")
-DQN_select_2705192 = partial(DQN_select_platform, "2705192")
-DQN_select_2705194 = partial(DQN_select_platform, "2705194")
-DQN_select_2706110 = partial(DQN_select_platform, "2706110")
-DQN_select_2706134 = partial(DQN_select_platform, "2706134")
-DQN_select_2706149 = partial(DQN_select_platform, "2706149")
-DQN_select_2706150 = partial(DQN_select_platform, "2706150")
-DQN_select_2706152 = partial(DQN_select_platform, "2706152")
-DQN_select_2706537 = partial(DQN_select_platform, "2706537")
-DQN_select_2706540 = partial(DQN_select_platform, "2706540")
-DQN_select_2707788 = partial(DQN_select_platform, "2707788")
-DQN_select_2709471 = partial(DQN_select_platform, "2709471")
-DQN_select_2710273 = partial(DQN_select_platform, "2710273")
+for _road_id in Cross_Video:
+    if uses_platform_phase_timing(_road_id):
+        globals()[f"DQN_select_{_road_id}"] = partial(DQN_select_online, _road_id)
+
+Cross_Video.update({road: {"Cross_type": "Video"} for road in platform_added_roads})
 
 
 def DQN_select(
