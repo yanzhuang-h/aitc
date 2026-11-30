@@ -2,8 +2,7 @@ from datetime import date
 import logging
 from functools import partial
 from Lambdas import platform_added_roads
-from lib.intersection_strategy import supports_online_experience_growth, uses_platform_phase_timing
-from lib.road_groups import TONGZHOU_19
+from lib.intersection_strategy import uses_platform_phase_timing
 
 from chinese_calendar import is_workday
 from lib.AITC_tool import *
@@ -136,36 +135,26 @@ Cross_Video.update({road: {"Cross_type": "Video"} for road in platform_added_roa
 Cross_Radar = {}
 
 
-_FLOW_ONLY_FALLBACK_ROADS = frozenset({"1700086", "1700275", "1700276"})
-_TIMETABLE_FALLBACK_ROADS = frozenset({"1700448", "1700449", "1700450", "1700542", "1700545"})
-
-
 def DQN_select_online(
     cross_id, traffic_vector, queue_vector, traffic_vector_duration2, current_time,
     flow_map_single_intersection, queue_map_single_intersection,
     stage_map_single_intersection, extend_map_single_intersection,
     coordinate_map_set, cur_flow_pre_map, cur_queue_pre_map,
 ):
-    """在线候选共用入口，根据路口原有策略准备回退方案。"""
+    """平台路口共用的方向需求候选。零向量交由协调层按当前方案取基准。"""
     model_map = get_model_map(
         traffic_vector, queue_map_single_intersection, stage_map_single_intersection,
     )
     EXP_map = get_exp(traffic_vector, traffic_vector_duration2)
     coordinate_set = {"Start1": 1, "start2": 0}
     cross_id = str(cross_id)
-    fallback = [0] * 10
-    if cross_id in TONGZHOU_19 and not uses_platform_phase_timing(cross_id):
-        if cross_id in _FLOW_ONLY_FALLBACK_ROADS:
-            fallback = chuli_shuju3(cross_id, flow_map_single_intersection)
-        elif cross_id not in _TIMETABLE_FALLBACK_ROADS:
-            fallback = chuli_shuju(cross_id, flow_map_single_intersection, extend_map_single_intersection)
     # The historical per-road aliases use the same signature and may pass 0
     # for the context. The dispatcher supplies observations from this batch.
     pilot_inputs = {}
     if isinstance(coordinate_map_set, dict) and "phase_service_inputs" in coordinate_map_set:
         pilot_inputs["phase_service_inputs"] = coordinate_map_set["phase_service_inputs"]
     sch = select_pilot_schedule(
-        cross_id, fallback, flow_map_single_intersection, extend_map_single_intersection,
+        cross_id, [0] * 10, flow_map_single_intersection, extend_map_single_intersection,
         coordinate_set=coordinate_set, **pilot_inputs,
     )
     logging.getLogger(__name__).debug("在线配时 road=%s candidate=%s", cross_id, sch)
@@ -267,9 +256,9 @@ def DQN_select(
     model_info_list = {}  # 空字典
     EXP_list = {}  # 空字典
     if cross_id in Cross_Video:
-        if supports_online_experience_growth(cross_id):
+        if uses_platform_phase_timing(cross_id):
             context = {}
-            if uses_platform_phase_timing(cross_id) and flow_map_single_intersection and extend_map_single_intersection:
+            if flow_map_single_intersection and extend_map_single_intersection:
                 context["phase_service_inputs"] = {"as_of": current_time, "queue_map": queue_map_single_intersection,
                                                    "overflow_map": overflowMap}
             return DQN_select_online(

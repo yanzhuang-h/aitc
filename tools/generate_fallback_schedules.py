@@ -1,6 +1,6 @@
 """为缺少时段方案的路口生成兜底方案。
 
-输入 lib/road_info.json 的 state "0"（相位最小放行），生成 24 小时的
+按路口登记的方案号从 lib/road_info.json 取相位最小放行时间，生成 24 小时的
 Time_schedule_<cross>.json 与 Time_schedule_weekend_<cross>.json，
 并更新 time_schedule/schedule_json/time_schedule_manifest.json。
 
@@ -53,6 +53,8 @@ def generate(root: Path, cross_ids: list[str] | None, apply: bool) -> int:
     manifest_path = schedule_dir / "time_schedule_manifest.json"
 
     road_info = _load(road_info_path)
+    registry = root / "lib" / "plan_id_overrides.json"
+    defaults = _load(registry) if registry.is_file() else {}
     manifest = _load(manifest_path)
 
     candidates = sorted(road_info)
@@ -67,17 +69,25 @@ def generate(root: Path, cross_ids: list[str] | None, apply: bool) -> int:
     for cross_id in candidates:
         workday = schedule_dir / f"Time_schedule_{cross_id}.json"
         weekend = schedule_dir / f"Time_schedule_weekend_{cross_id}.json"
-        if workday.exists() and weekend.exists():
+        missing_files = [path for path in (workday, weekend) if not path.exists()]
+        if not missing_files:
             continue
 
         states = road_info[cross_id]
-        state_key = "0" if "0" in states else sorted(states)[0]
+        entry = defaults.get(cross_id)
+        program = entry.get("program_id") if isinstance(entry, dict) else entry
+        if not isinstance(states, dict) or not states:
+            print(f"[skip] {cross_id}: road_info 缺少可用状态")
+            continue
+        state_key = str(program) if program is not None else ("0" if "0" in states else min(states))
         state_config = states.get(state_key)
         if not isinstance(state_config, dict):
             print(f"[skip] {cross_id}: road_info 缺少可用状态")
             continue
 
         vector = _fallback_vector(state_config)
+        if program is not None:
+            vector[9] = int(state_key)
         payload = _schedule(vector)
         print(f"[plan] {cross_id} state={state_key}: {vector[:8]}")
         created += 1
@@ -85,14 +95,10 @@ def generate(root: Path, cross_ids: list[str] | None, apply: bool) -> int:
             continue
 
         schedule_dir.mkdir(parents=True, exist_ok=True)
-        workday.write_text(
-            json.dumps(payload, ensure_ascii=False, indent=4) + "\n",
-            encoding="utf-8",
-        )
-        weekend.write_text(
-            json.dumps(payload, ensure_ascii=False, indent=4) + "\n",
-            encoding="utf-8",
-        )
+        for path in missing_files:
+            with path.open("x", encoding="utf-8") as output:
+                json.dump(payload, output, ensure_ascii=False, indent=4)
+                output.write("\n")
 
         item = manifest["items"].get(cross_id)
         if item is None:

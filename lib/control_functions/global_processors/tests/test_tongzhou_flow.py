@@ -2,6 +2,7 @@ import json
 from pathlib import Path
 import unittest
 
+from lib.intersection_strategy import PLATFORM_PHASE_ROAD_IDS, program_id_override
 from lib.road_groups import TONGZHOU_19, TONGZHOU_49, road_group
 from lib.control_functions.global_processors.flow_control import (
     process_flow_intersection, select_flow_control_state,
@@ -22,7 +23,9 @@ def config(phases, lows=None, highs=None):
 class TongzhouFlowTests(unittest.TestCase):
     def test_batch_membership_matches_onboarding_registry(self):
         registered = json.loads((ROOT / "lib/plan_id_overrides.json").read_text())
-        self.assertTrue(TONGZHOU_49 <= registered.keys())
+        self.assertTrue((TONGZHOU_19 | TONGZHOU_49) <= registered.keys())
+        self.assertEqual(PLATFORM_PHASE_ROAD_IDS, {rid for rid, entry in registered.items()
+                                                  if isinstance(entry, dict) and "program_id" in entry})
         self.assertEqual(len(TONGZHOU_19), 19)
         self.assertTrue(TONGZHOU_19.isdisjoint(TONGZHOU_49))
         self.assertEqual(road_group("1700125"), "19")
@@ -36,19 +39,20 @@ class TongzhouFlowTests(unittest.TestCase):
             demand[direction] = 100
             self.assertEqual(select_flow_control_state("1700267", demand, states, 17), "1")
 
-    def test_all_49_configs_select_existing_default_and_convert(self):
+    def test_all_registered_configs_select_existing_default_and_convert(self):
         roads = json.loads((ROOT / "lib/road_info.json").read_text())
-        for rid in sorted(TONGZHOU_49):
+        for rid in sorted(PLATFORM_PHASE_ROAD_IDS):
             with self.subTest(road=rid):
                 source = [80, 60, 100, 70, 20, 15, 25, 20, 0, 0]
                 result, report = process_flow_intersection(
                     rid, source, roads[rid], 17,
                     lambda road, state: state, lambda road: {})
                 self.assertTrue(report["success"], report)
-                self.assertEqual(report["state"], "1")
-                phases, lows, highs = phase_bounds(roads[rid]["1"])
+                program = program_id_override(rid)
+                self.assertEqual(report["state"], str(program))
+                phases, lows, highs = phase_bounds(roads[rid][str(program)])
                 self.assertEqual(len(result), 10)
-                self.assertEqual(result[9], 1)
+                self.assertEqual(result[9], program)
                 self.assertEqual(result[len(phases):9], [0] * (9-len(phases)))
                 for value, low, high in zip(result, lows, highs):
                     self.assertLessEqual(low, value)
@@ -124,7 +128,7 @@ class TongzhouFlowTests(unittest.TestCase):
     def test_output_program_resolution_preserves_selected_platform_program(self):
         from lib.intersection_strategy import resolve_output_program_id
         self.assertEqual(resolve_output_program_id("1700267", 2), 2)
-        self.assertEqual(resolve_output_program_id("1700267", 0), 1)
+        self.assertEqual(resolve_output_program_id("1700267", 0), 0)
 
     def test_forced_program_layout_survives_actual_payload_formatting(self):
         import Lambdas
@@ -166,16 +170,17 @@ class TongzhouFlowTests(unittest.TestCase):
         plans, _ = finalize_plan_values(plans, road_info={"1700267":{"1":state}})
         self.assertEqual(plans["1700267"][:2], [20,20])
 
-    def test_old_19_1700125_retains_existing_rules(self):
+    def test_first_batch_1700125_uses_its_registered_bounds(self):
         roads = json.loads((ROOT / "lib/road_info.json").read_text())
         plan, report = process_flow_intersection(
             "1700125", [30,30,4,4,0,0,30,30,0,0], roads["1700125"], 16,
             lambda road, state: state, lambda road: {})
         self.assertEqual(plan[:3], [55,32,40])
+        self.assertEqual(report["state"], "0")
         self.assertEqual(report["road_group"], "19")
 
 
-    def test_19_final_log_records_floating_result_without_changing_legacy_bounds(self):
+    def test_first_batch_floating_adjustment_is_clamped_and_recorded(self):
         from unittest.mock import patch
         from lib.control_functions.global_processors.finalization import finalize_plan_values
 
@@ -196,52 +201,32 @@ class TongzhouFlowTests(unittest.TestCase):
                 plans, road_info={"1700125": {"0": state}},
             )
 
-        self.assertEqual(result["1700125"], [102, 32, 40] + [0] * 7)
+        self.assertEqual(result["1700125"], [98, 32, 40] + [0] * 7)
         self.assertIs(report, floating_report)
         record = json.loads(captured.records[0].getMessage().split(" ", 1)[1])
         self.assertEqual(record["road_group"], "19")
         self.assertEqual(record["state"], "0")
-        self.assertEqual(record["phase_names"], ["LR", "LRL", "UD", 0, 0, 0, 0, 0])
+        self.assertEqual(record["phase_names"], ["LR", "LRL", "UD"])
         self.assertEqual(record["output_phase_vector"], result["1700125"])
         self.assertTrue(record["is_final"])
+        self.assertEqual(record["bounded_phase_changes"], [{"index": 0, "before": 102, "after": 98}])
 
-    def test_19_final_log_does_not_require_config_or_log_historical_roads(self):
-        from unittest.mock import patch
+    def test_missing_first_batch_program_cannot_borrow_another_program(self):
+        from unittest.mock import Mock
+        timetable = Mock()
+        plan, report = process_flow_intersection(
+            "1700125", [60, 32, 40] + [0] * 7, {"9": config(["UD"])}, 8,
+            lambda road, state: state, timetable, observed_until={}, decision_timestamp=12345,
+        )
+        self.assertIsNone(plan)
+        self.assertEqual(report["flow_dispatch"]["mode"], "withheld")
+        timetable.assert_not_called()
+
+    def test_first_batch_rejects_a_hole_in_the_configured_stage_chain(self):
         from lib.control_functions.global_processors.finalization import finalize_plan_values
-
-        plans = {"1700125": [60, 32, 40] + [0] * 7,
-                 "1300069": [50, 30] + [0] * 8}
-        with patch(
-            "lib.control_functions.global_processors.finalization.apply_floating_value",
-            return_value=(plans, {}),
-        ), self.assertLogs("FlowControl", level="INFO") as captured:
-            result, _ = finalize_plan_values(plans, road_info={})
-
-        self.assertEqual(result, plans)
-        self.assertEqual(len(captured.records), 1)
-        record = json.loads(captured.records[0].getMessage().split(" ", 1)[1])
-        self.assertEqual(record["cross_id"], "1700125")
-        self.assertEqual(record["phase_names"], [])
-        self.assertEqual(record["output_phase_vector"], [60, 32, 40] + [0] * 7)
-
-
-    def test_19_final_log_keeps_sparse_phase_slots_aligned(self):
-        from unittest.mock import patch
-        from lib.control_functions.global_processors.finalization import finalize_plan_values
-
         plans = {"1700125": [60, 0, 40] + [0] * 7}
-        with patch(
-            "lib.control_functions.global_processors.finalization.apply_floating_value",
-            return_value=(plans, {}),
-        ), self.assertLogs("FlowControl", level="INFO") as captured:
-            result, _ = finalize_plan_values(
-                plans, road_info={"1700125": {"0": {"phase": ["LR", 0, "UD"]}}},
-            )
-
-        record = json.loads(captured.records[0].getMessage().split(" ", 1)[1])
-        self.assertEqual(record["phase_names"], ["LR", 0, "UD"])
-        self.assertEqual(record["output_phase_vector"], [60, 0, 40] + [0] * 7)
-
+        with self.assertRaises(ValueError):
+            finalize_plan_values(plans, road_info={"1700125": {"0": config(["LR", 0, "UD"])}})
 
 if __name__ == "__main__":
     unittest.main()

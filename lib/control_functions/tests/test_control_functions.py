@@ -30,10 +30,10 @@ class ControlFunctionTests(unittest.TestCase):
             get_intersection_processing_types("1300069"),
             ("internet", "mixed"),
         )
-        self.assertEqual(
-            get_intersection_processing_types("1700086"),
-            ("internet", "flow"),
-        )
+        from lib.intersection_strategy import PLATFORM_PHASE_ROAD_IDS
+        for road in PLATFORM_PHASE_ROAD_IDS:
+            with self.subTest(road=road):
+                self.assertEqual(get_intersection_processing_types(road), ("flow",))
 
     @patch("lib.control_functions.global_control.coordinate_internet_roads")
     def test_internet_wrapper_forwards_legacy_maps(self, coordinate_mock):

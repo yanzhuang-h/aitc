@@ -178,7 +178,8 @@ class FlowAllocatorShadowTests(unittest.TestCase):
             self.assertEqual(list(Path(directory).iterdir()), [])
 
     def test_all_default_target_roads_are_recorded(self):
-        road_ids = sorted(SHADOW.DEFAULT_TARGET_ROAD_IDS)
+        with mock.patch.dict(os.environ, {}, clear=True):
+            road_ids = sorted(SHADOW._target_road_ids())
         with tempfile.TemporaryDirectory() as directory:
             records = []
             for road_id in road_ids:
@@ -292,7 +293,7 @@ class FlowAllocatorShadowTests(unittest.TestCase):
                     [9] * 10,
                 )
 
-    def test_newly_wired_19_roads_compare_before_adopting(self):
+    def test_first_batch_uses_new_mode_in_default_and_pilot_scope(self):
         road = "1700067"
         legacy = [25] * 8 + [0, 0]
         envs = ({}, {"AITC_FLOW_ALLOCATOR_PILOT_ROADS": road})
@@ -304,7 +305,7 @@ class FlowAllocatorShadowTests(unittest.TestCase):
                                   return_value={"selected_schedule": legacy}) as recorder,
             ):
                 self.assertEqual(select_pilot_schedule(road, legacy, self.flow, self.extend), legacy)
-                recorder.assert_called_once_with(road, legacy, self.flow, self.extend, runtime_mode="shadow")
+                recorder.assert_called_once_with(road, legacy, self.flow, self.extend, runtime_mode="new")
         self.assertEqual(SHADOW._pilot_mode("1700125"), "new")
         self.assertEqual(SHADOW._pilot_mode("2706537"), "new")
 

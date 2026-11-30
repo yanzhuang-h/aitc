@@ -41,6 +41,8 @@ def _literal(node, known):
             else:
                 result[_literal(key, known)] = _literal(value, known)
         return result
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.BitOr):
+        return _literal(node.left, known) | _literal(node.right, known)
     if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.USub):
         return -_literal(node.operand, known)
     if isinstance(node, ast.Call) and not node.keywords:
@@ -202,7 +204,7 @@ def audit(root=ROOT, *, roads=None, group="all", environ=None):
     old, new = set(groups["TONGZHOU_19"]), set(groups["TONGZHOU_49"])
     if old & new:
         raise ValueError("19组与49组清单存在重叠")
-    platform_roads = (set(static(strategy_source, {"PLATFORM_PHASE_ROAD_IDS"})["PLATFORM_PHASE_ROAD_IDS"])
+    platform_roads = (set(static(strategy_source, {"PLATFORM_PHASE_ROAD_IDS"}, groups)["PLATFORM_PHASE_ROAD_IDS"])
                       if strategy_source in snapshot else new)
     registry = list(map(str, runtime["intersection_list"]))
     registered = set(registry)
@@ -241,7 +243,7 @@ def audit(root=ROOT, *, roads=None, group="all", environ=None):
     )
     timetable_fallback = (
         static("lib/DQN_Select.py", {"_TIMETABLE_FALLBACK_ROADS"})["_TIMETABLE_FALLBACK_ROADS"]
-        if "DQN_select_online" in functions else set()
+        if b"_TIMETABLE_FALLBACK_ROADS =" in snapshot["lib/DQN_Select.py"] else set()
     )
     env = _environment(root, os.environ if environ is None else environ)
     mode = env.get("AITC_FLOW_ALLOCATOR_PILOT_MODE", pilot["DEFAULT_PILOT_MODE"]).strip().lower()

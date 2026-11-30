@@ -97,6 +97,24 @@ with patch.object(paths, "ROAD_INFO_PATH", directory / "road_info.json"), \\
 """
         subprocess.run([sys.executable, "-c", probe, str(self.root / "lib")], cwd=ROOT, check=True, timeout=30)
 
+    def test_fallback_fills_only_missing_calendar_and_tags_the_registered_program(self):
+        from tools.generate_fallback_schedules import generate
+
+        self.assertEqual(self._apply("--program-id", "3"), 0)
+        directory = self.root / "time_schedule" / "schedule_json"
+        directory.mkdir(parents=True)
+        (directory / "time_schedule_manifest.json").write_text('{"version":1,"items":{}}')
+        workday = directory / "Time_schedule_999999.json"
+        workday.write_text('{"8":[70,0,0,0,0,0,0,0,0,1]}')
+        original = workday.read_bytes()
+        self.road_info.write_text(json.dumps({"999999": {"1": self.program,
+            "3": {**self.program, "min_pass_time": [42]}}}))
+        self.assertEqual(generate(self.root, ["999999"], apply=True), 0)
+        self.assertEqual(workday.read_bytes(), original)
+        weekend = json.loads((directory / "Time_schedule_weekend_999999.json").read_text())
+        self.assertEqual(set(weekend), {str(hour) for hour in range(24)})
+        self.assertTrue(all(row == [42] + [0] * 8 + [3] for row in weekend.values()))
+
     def test_onboard_is_idempotent(self):
         self._apply()
         registry = self.root / "lib" / "plan_id_overrides.json"

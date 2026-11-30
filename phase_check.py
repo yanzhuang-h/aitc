@@ -21,7 +21,6 @@ from lib.cross_info_functions import CROSS_INFO_PATH
 from lib.data_ANS.experience_reader import load_json_cached
 from lib.intersection_strategy import uses_platform_phase_timing
 from lib.platform_flow_coverage import sensor_layout_digest
-from lib.road_groups import road_group
 _config_lock = threading.RLock()
 LOGGER = logging.getLogger(__name__)
 
@@ -337,8 +336,7 @@ class PeriodDispatchGuard:
             return None
         try:
             road_info = _load_road_info_config()
-            if (not road_info and road_group(road) in ("19", "49")
-                    or uses_platform_phase_timing(road) and program not in road_info.get(road, {})):
+            if uses_platform_phase_timing(road) and program not in road_info.get(road, {}):
                 raise ValueError("no verified road program configuration")
             static = get_intersection_result_config().get(road, {}).get(program)
             now = time.time() if checked_at is None else checked_at
@@ -450,7 +448,7 @@ def phase_check(current_result, *, config_snapshot=None, checked_at=None):
             report[inter_id] = res
             continue
 
-        if road_group(inter_id) is not None:
+        if platform:
             LOGGER.info(
                 "phase_bounds cross_id=%s plan_id=%s source=%s bounds=%s",
                 inter_id, plan_id, bounds_source,

@@ -249,7 +249,7 @@ def allocate_green_times(
     incomplete.  Missing table points use a bounded, audited fallback instead
     of silently returning zero.
 
-    零需求保底仅由49组运行入口启用：没有更短经验点时保留既有安全时间，
+    零需求保底由平台阶段配时入口启用：没有更短经验点时保留既有安全时间，
     不因零计数借用其他方向的长经验，也不据此取消平台阶段。
     """
     saturation_ratio = float(saturation_ratio)

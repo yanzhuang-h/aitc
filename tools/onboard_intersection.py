@@ -133,10 +133,7 @@ def main(argv=None) -> int:
         print(f"[核对] {warning}")
     updated = dict(overrides)
     for road, program in sorted(program_ids.items()):
-        if road in registered or road not in runtime["intersection_list"]:
-            updated[road] = {"program_id": program}
-        else:
-            updated[road] = program
+        updated[road] = {"program_id": program}
         print(f"[登记] {road} 默认方案 {program}")
     if updated == overrides:
         print("登记无变化")

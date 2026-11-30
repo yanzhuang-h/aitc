@@ -41,25 +41,6 @@ def apply_special_intersection_adjustments(
                     num11 = random.randint(0, 9)
                     result_action_map["1300229"][i]=result_action_map["1300229"][i]+(num11+i)%3
 
-    if 1700124 in inter_road_state :
-        result_action_map["1700124"][0]+=3
-        result_action_map["1700124"][0]=max(min(result_action_map["1700124"][0],98),40)
-
-    if 1700125 in inter_road_state:
-        result_action_map["1700125"][0] += 3
-        result_action_map["1700125"][0] = max(min(result_action_map["1700125"][0], 98), 55)
-
-
-    if 1700126 in inter_road_state:
-        result_action_map["1700126"][0] += 3
-        result_action_map["1700126"][0] = max(min(result_action_map["1700126"][0], 88), 75)
-
-    if 1700079 in inter_road_state:
-        result_action_map["1700079"][0] += 3
-
-
-
-
     if (1300870 in inter_road_state
             and 1300870 not in forced_aibi_roads
             and result_action_map["1300870"][9] == 0):
@@ -129,15 +110,8 @@ def apply_special_intersection_adjustments(
                     result_action_map["1300271"][3] += 5
         print(result_action_map,"1300271========================")
         print("1300271========================")
-    if 1700087 in inter_road_state and result_action_map["1700087"][9] == 0:
-        if hour == 7 :
-            result_action_map['17002087'][0] += 5
     if 1300097 in inter_road_state and result_action_map["1300097"][9] == 0:
         result_action_map["1300097"][2] +=10
-    if 1700276 in inter_road_state and result_action_map["1700276"][9] == 0:
-        if hour >= 7 and hour <= 20:
-            result_action_map['1700276'][4]+=10
-
     if 2703062 in inter_road_state and result_action_map["2703062"][9] == 0:
             result_action_map['2703062'][1]=int(result_action_map['1300106'][1]*1.5)+5
     if 1300106 in inter_road_state and result_action_map["1300106"][9] == 0:
@@ -152,12 +126,6 @@ def apply_special_intersection_adjustments(
 
 
 
-    if 1700086 in inter_road_state and result_action_map["1700086"][9] == 0:
-        if hour >= 7 and hour <= 20:
-            result_action_map['1700086'][1]+=13
-            result_action_map['1700086'][0] += 12
-            result_action_map['1700086'][0]=min(65,max(result_action_map['1700086'][0],45))
-            result_action_map['1700086'][2]=min(60,max(result_action_map['1700086'][2],40))
     if 1300068 in inter_road_state and result_action_map["1300068"][9] == 0:#开南单
         if inter_road_state[1300068]["R"][0] > 0 and inter_road_state[1300068]["D"][0] > 0:
             if hour>=16 and hour<=20:

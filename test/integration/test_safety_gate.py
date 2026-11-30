@@ -133,9 +133,11 @@ class SafetyGateIntegrationTest(unittest.TestCase):
     def test_platform_fallback_requires_all_configured_phases(self):
         road = "2703314"
         controller = BaselineController()
-        gate = ControlSafetyEngine(config_supplier=get_intersection_result_config, phase_check=phase_check,
-                                   fallback_loader=controller.fallback_legacy, logger=Mock())
         with isolated_runtime():
+            self.assertIsNone(controller.fallback_legacy(road, sensor_request(road).current_time))
+            partial_plan = [50] + [0] * 8 + [1]
+            gate = ControlSafetyEngine(config_supplier=get_intersection_result_config, phase_check=phase_check,
+                                       fallback_loader=lambda road, now: partial_plan, logger=Mock())
             final, reports = gate.finalize({road: [0] * 10})
         self.assertEqual(final[road], [0] * 10)
         self.assertEqual(reports[road]["fallback_source"], "no_action")

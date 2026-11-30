@@ -315,7 +315,7 @@ def build_fixture():
         "schema_version": 1,
         "provenance": {
             "baseline_commit": "f59bb50",
-            "behavior_update": "49组按默认方案、阶段顺序和有效上下界配时。19组本批5个既有路口迁移到平台相位链，两轮回放的输出差异限于切换方案号的4个路口。",
+            "behavior_update": "通州统一按登记的方案和阶段边界配时。对比上版，两轮固定输入的发送帧差异均限于首批中的6个路口。",
             "generated_with": "direct original call_dqn_select and coordinate; no BaselineController calls",
             "local_clock": "2026-09-30 08:30:00 and 08:32:00 Asia/Shanghai",
             "workday": True, "random_seed": SEED,

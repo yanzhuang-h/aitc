@@ -241,7 +241,7 @@ class PlatformFlowCoverageTests(TestCase):
     def test_real_pipeline_keeps_healthy_neighbor_and_drops_invalid_final_reference(self):
         states = json.loads((paths.PROJECT_ROOT / "lib" / "road_info.json").read_text(encoding="utf-8"))
         states[ROAD]["1"]["controller_periods"] = REFERENCE["controller_periods"]
-        del states["2706150"]
+        del states["2706150"], states["1700125"]
 
         config_path = Path(self.enterContext(TemporaryDirectory())) / "road_info.json"
         config_path.write_text(json.dumps(states), encoding="utf-8")
@@ -277,8 +277,9 @@ class PlatformFlowCoverageTests(TestCase):
                 plans[ROAD]["additional"]["tlLogic"]["phase"], frame()["additional"]["tlLogic"]["phase"]
             )
             self.assertIn("1700452", plans)
-            self.assertNotIn("2706150", plans)
-            self.assertIn("flow_program_not_verified", decisions["2706150"]["fallback_reason"])
+            for road in ("2706150", "1700125"):
+                self.assertNotIn(road, plans)
+                self.assertIn("flow_program_not_verified", decisions[road]["fallback_reason"])
             self.assertEqual(decisions["1700452"]["flow_dispatch"]["mode"], "observed_flow")
             original = pipeline.select_data_to_send
 
