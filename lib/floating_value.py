@@ -2,7 +2,6 @@ import argparse
 import copy
 import json
 import logging
-from infra.logging import decision_batch_id
 import os
 import sys
 import tempfile
@@ -12,10 +11,11 @@ from datetime import date
 
 from chinese_calendar import is_workday
 
-try:
-    from lib.road_groups import road_group
-except ModuleNotFoundError:  # 兼容 python lib/floating_value.py 的既有用法。
-    from road_groups import road_group
+if __name__ == "__main__" and not __package__:
+    sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from infra.logging import decision_batch_id
+from lib.intersection_strategy import uses_platform_phase_timing
 
 
 LOGGER = logging.getLogger(__name__)
@@ -665,7 +665,7 @@ def apply_floating_value(action_map, current_time=None, path=FLOATING_VALUE_PATH
             matches["time"] += 1
             offsets = normalized["offsets"]
 
-        if road_group(intersection_id) is not None:
+        if uses_platform_phase_timing(intersection_id):
             LOGGER.info(
                 "floating_value_match batch_id=%s cross_id=%s plan_id=%s day=%s slot=%s matches=%s offsets=%s",
                 decision_batch_id.get(), intersection_id, plan_id, workday_key, time_slot_key, matches, offsets,

@@ -33,12 +33,12 @@ class SpecialIntersectionAdjustmentTests(unittest.TestCase):
 
     def test_applies_fixed_special_intersection_adjustments(self):
         plans = defaultdict(_plan)
-        plans["1700125"] = [10] + [0] * 9
+        plans["1700125"] = [60] + [0] * 9
         plans["1300094"] = [0, 0, 20, 30] + [0] * 6
 
         result = self._apply(plans, {1700125: {}})
 
-        self.assertEqual(result["1700125"][0], 55)
+        self.assertEqual(result["1700125"][0], 60)
         self.assertEqual(result["1300094"][2:4], [30, 40])
 
     def test_forced_aibi_road_skips_1300870_state_rewrite(self):

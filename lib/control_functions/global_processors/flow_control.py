@@ -22,7 +22,7 @@ def select_flow_control_state(cross_id, demand, road_config, hour):
     if uses_platform_phase_timing(cross_id):
         # 平台方案号不对应旧的 0/1/2 方向状态语义。
         # 使用配置中的默认方案，仍允许 road_state 显式指定其他方案。
-        state = str(program_id_override(cross_id, 1))
+        state = str(program_id_override(cross_id))
         if state in road_config:
             return state
         raise ValueError(f"Configured default platform program {state} is missing")
@@ -39,13 +39,9 @@ def select_flow_control_state(cross_id, demand, road_config, hour):
     # tuple 在后续 road_config[state] 查表时会抛 KeyError，整体回退到
     # 时段表方案（Get_time_map），这正是 V2.65 的原始行为，不能去掉。
     overrides = {
-        "1700079": (((7, 9), "21"), ((16, 19), "16")),
         "1300306": (((7, 8), "21"), ((17, 18), "21")),
-        "1700293": (((6, 6), "23"), ((7, 9), "22"), ((16, 19), "21")),
-        "2702736": (((16, 19), ("21",)),),
         "1300255": (((6, 8), ("21",)),),
         "1300364": (((7, 8), ("4",)), ((16, 18), ("4",))),
-        "1700124": (((7, 8), ("21",)), ((16, 19), ("21",))),
         "1300039": (((7, 8), ("2",)),),
         "1300108": (((16, 19), ("1",)),),
         "1300120": (((8, 11), ("2",)),),
@@ -252,7 +248,7 @@ def _process_platform_intersection(cross_id, current_plan, road_config, hour,
             return None, report
         # 转换失败时只允许回退至经过边界校验的默认方案；不把方向向量当相位下发。
         try:
-            default = str(program_id_override(cross_id, 1))
+            default = select_flow_control_state(cross_id, {}, road_config, hour)
             phases, lows, highs = phase_bounds(road_config[default])
             try:
                 vector = list(schedule_loader(int(cross_id))[str(hour)])
@@ -288,7 +284,7 @@ def process_flow_intersection(cross_id, current_plan, road_config, hour,
         )
         service = (flow_evidence or {}).get("phase_service")
         permission = report.get("flow_dispatch")
-        if (allow_phase_adjustment and road_group(cross_id) in ("19", "49") and plan and permission
+        if (allow_phase_adjustment and plan and permission
                 and service and not flow_evidence.get("input_issue") and flow_evidence.get("direction_vector") == original):
             count = len(permission["phases"])
             state = permission["program"]
@@ -310,7 +306,7 @@ def process_flow_intersection(cross_id, current_plan, road_config, hour,
     report["input_direction_vector"] = original
     report["adapted_phase_vector"] = list(plan) if plan is not None else None
     report["is_final"] = False
-    if report["road_group"] is not None or platform:
+    if platform:
         report["batch_id"] = decision_batch_id.get()
         state_config = road_config.get(str(report["state"]), {}) if isinstance(road_config, dict) else {}
         if not isinstance(state_config, dict):

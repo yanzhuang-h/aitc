@@ -27,7 +27,7 @@ def main(argv=None) -> int:
     parser.add_argument("--root", default=".", help="版本目录")
     parser.add_argument("--source-date", default="T-1", help="today/yesterday/T-1/T-2或YYYY-MM-DD")
     parser.add_argument("--min-samples", type=int, default=30, help="正式补训保持默认30")
-    parser.add_argument("--roads", default="online", help="默认19组及平台路口，或指定批次/ID")
+    parser.add_argument("--roads", default="online", help="默认全部已登记的平台配时路口，或指定批次/ID")
     parser.add_argument("--force", action="store_true", help="锁内复查日记录，已入池样本仍去重")
     args = parser.parse_args(argv)
     source_date = _resolve_date(args.source_date).isoformat()

@@ -48,7 +48,7 @@ def _road_ids(value, root):
 
     selection = value.strip().lower()
     if selection == "online":
-        return sorted(TONGZHOU_19 | PLATFORM_PHASE_ROAD_IDS)
+        return sorted(PLATFORM_PHASE_ROAD_IDS)
     if selection in {"19", "49"}:
         return sorted(TONGZHOU_19 if selection == "19" else TONGZHOU_49)
     if selection == "all":
@@ -65,7 +65,7 @@ def main(argv=None) -> int:
     parser.add_argument("--end", type=dt.date.fromisoformat, help="结束日期 YYYY-MM-DD")
     parser.add_argument("--days", type=int, help="最近完整天数，默认7，不含当天")
     parser.add_argument("--roads", default="online",
-                        help="online=19组及平台路口，19/49=指定批次，或逗号分隔ID；all保留旧登记范围")
+                        help="online=全部已登记的平台配时路口，19/49=指定批次，或逗号分隔ID；all保留旧登记范围")
     parser.add_argument("--min-samples", type=int, default=30, help="最小样本数，正式补训保持默认30")
     parser.add_argument("--force", action="store_true", help="锁内复查日记录，已入池样本仍去重")
     parser.add_argument("--apply", action="store_true", help="实际执行（默认只预览）")

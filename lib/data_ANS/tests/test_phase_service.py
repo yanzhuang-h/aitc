@@ -223,24 +223,30 @@ class PhaseServiceTest(TestCase):
                      row["ts"] == (START + ENDS[1] - 6) * 1000)]
         self.assertFalse(self.evidence()["stages"][0]["receiving_clear"])
 
-    def test_normal_selector_publishes_same_evidence_as_audit(self):
+    def test_normal_selector_publishes_phase_evidence_for_every_onboarding_group(self):
         self.terminal_traffic(downstream_blocked=False)
         flow, queue, extend = self.maps()
-        with TemporaryDirectory() as folder, mock.patch.dict(os.environ, {
-            "AITC_FLOW_ALLOCATOR_PILOT_MODE": "new", "AITC_FLOW_ALLOCATOR_SHADOW_ENABLED": "1",
-            "AITC_FLOW_ALLOCATOR_SHADOW_LOG_DIR": folder,
-        }), mock.patch.object(shadow, "_load_json_cached", return_value={ROAD: self.config}), \
-                mock.patch.object(shadow, "load_experience_table", return_value={}):
-            _, coordinate, _, _ = DQN_select([5]*4, [0]*4, [5]*4, self.now, flow, queue, {}, {},
-                                              {}, {}, extend, {}, {}, ROAD, {})
-            service = coordinate["platform_flow_evidence"]["phase_service"]
-            self.assertTrue(service["stages"][0]["receiving_clear"])
-            audit = json.loads(next(Path(folder).glob("*.jsonl")).read_text())
-            self.assertEqual(service, audit["phase_service"])
-            _, blocked, _, _ = DQN_select(
-                [5]*4, [0]*4, [5]*4, self.now, flow, queue, {}, {}, {}, {}, extend,
-                {"overflow_D": {"createTime": str(self.now)}}, {}, ROAD, {})
-            self.assertFalse(blocked["platform_flow_evidence"]["phase_service"]["stages"][0]["receiving_clear"])
+        for road in (ROAD, "1700125", "1700057", "2702794"):
+            with (
+                self.subTest(road=road),
+                TemporaryDirectory() as folder,
+                mock.patch.dict(os.environ, {"AITC_FLOW_ALLOCATOR_PILOT_MODE": "new",
+                    "AITC_FLOW_ALLOCATOR_SHADOW_ENABLED": "1", "AITC_FLOW_ALLOCATOR_SHADOW_LOG_DIR": folder}),
+                mock.patch.object(shadow, "_load_json_cached", return_value={road: self.config}),
+                mock.patch.object(shadow, "load_experience_table", return_value={}),
+            ):
+                stages = {t: [{**stage, "CrossId": road} for stage in values] for t, values in extend.items()}
+                def select(overflow):
+                    _, coordinate, _, _ = DQN_select([5]*4, [0]*4, [5]*4, self.now, flow, queue, {}, {},
+                                                      {}, {}, stages, overflow, {}, road, {})
+                    return coordinate["platform_flow_evidence"]["phase_service"]
+
+                service = select({})
+                self.assertTrue(service["stages"][0]["receiving_clear"])
+                audit = json.loads(next(Path(folder).glob("*.jsonl")).read_text())
+                self.assertEqual(service, audit["phase_service"])
+                blocked = select({"overflow_D": {"createTime": str(self.now)}})
+                self.assertFalse(blocked["stages"][0]["receiving_clear"])
 
     def test_1700035_observed_west_lane_can_extend_approved_peak_reference(self):
         from lib.control_functions.global_processors.flow_control import process_flow_intersection

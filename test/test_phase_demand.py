@@ -12,6 +12,7 @@ from datahub.result_sender import ResultSender
 from datahub.result_warehouse import ResultWarehouse
 from lib.controller_timetable import validate_controller_periods
 from lib.control_functions.global_processors.flow_control import process_flow_intersection
+from lib.intersection_strategy import program_id_override
 from lib.platform_flow_coverage import sensor_layout_digest
 from phase_check import PeriodDispatchGuard, phase_check, verify_flow_frame
 
@@ -27,6 +28,7 @@ WAITING = {"residual_queue": True, "receiving_clear": True, "stage_seconds": 64}
 
 def decide(
     *,
+    road=ROAD,
     now=MORNING,
     row=REFERENCE,
     observed=("L", "R", "U"),
@@ -50,18 +52,19 @@ def decide(
             "valid_until": now + 60 if evidence_end is None else evidence_end,
         },
     }
+    program = str(program_id_override(road))
     plan, report = process_flow_intersection(
-        ROAD,
+        road,
         vector,
-        {"1": config},
+        {program: config},
         8,
-        lambda road, selected: "1",
+        lambda _, selected: selected,
         Mock(),
         flow_evidence=evidence,
         decision_timestamp=now,
         observed_until={d: now + 50 for d in observed},
         allow_phase_adjustment=allowed,
-        static_programs={"1": static} if static else None,
+        static_programs={program: static} if static else None,
     )
     return plan[:2] if plan else None, report["flow_dispatch"], config
 
@@ -87,6 +90,13 @@ class PhaseDemandTests(TestCase):
         )
         self.assertEqual(decide(row=row, observed=(), stages=(WAITING, WAITING))[0], [60, 42])
         self.assertIsNone(decide(row=None, observed=("L",))[0])
+
+    def test_first_and_later_enrollments_use_the_same_peak_and_off_peak_rules(self):
+        for road in ("1700125", "1700057", "2702794"):
+            with self.subTest(road=road):
+                self.assertEqual(decide(road=road, observed=("L",), stages=(WAITING, {}))[0], [63, 42])
+                self.assertEqual(decide(road=road, now=AFTERNOON, row=None)[0], [45, 47])
+                self.assertIsNone(decide(road=road, row=None, observed=("L",))[0])
 
     def test_off_peak_shortens_only_observed_stages_and_respects_total_and_stage_floors(self):
         plan, proof, _ = decide(now=AFTERNOON, row=None)

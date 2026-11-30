@@ -102,14 +102,14 @@ class ZeroDemandFallbackTests(unittest.TestCase):
         self.assertTrue(report["success"])
         self.assertEqual(plan[:2], [45, 35])
 
-    def test_runtime_enables_policy_only_for_49_group(self):
+    def test_zero_demand_policy_applies_across_platform_roads(self):
         with mock.patch.dict(os.environ, {
             "AITC_FLOW_ALLOCATOR_PILOT_ROADS": "",
             "AITC_FLOW_ALLOCATOR_SHADOW_ROADS": "",
             "AITC_FLOW_ALLOCATOR_SHADOW_ENABLED": "1",
         }), tempfile.TemporaryDirectory() as directory:
             for road_id, expected_zero_time in [
-                ("1700240", 30), ("1700125", 60), ("1300069", 60),
+                ("1700240", 30), ("1700125", 30), ("1300069", 60),
             ]:
                 with self.subTest(road_id=road_id):
                     cross = {road_id: {

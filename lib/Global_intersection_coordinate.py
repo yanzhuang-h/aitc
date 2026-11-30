@@ -1,6 +1,5 @@
 from Lambdas import platform_added_roads
 from app import paths
-from lib.road_groups import road_group
 from infra.logging import decision_batch_id
 import logging
 from lib.intersection_strategy import uses_platform_phase_timing
@@ -44,7 +43,7 @@ direction = ""
 def _apply_forced_state(Cross_id, state, road_info):
     forced_state, road_state_report = get_forced_state(Cross_id, state, road_info)
     if road_state_report:
-        if road_group(Cross_id) is not None:
+        if uses_platform_phase_timing(Cross_id):
             logging.getLogger("FlowControl").info("road_state_match %s", json.dumps({
                 "cross_id": str(Cross_id), "batch_id": decision_batch_id.get(), **road_state_report,
             }, separators=(",", ":")))
@@ -321,9 +320,6 @@ intern_road_id= {
 1300044,
 1300069,
 1300047,
-1700086,
-1700275,
-1700276,
 1300974,
 1300649,
 1300650,
@@ -331,10 +327,6 @@ intern_road_id= {
 1300239,
 1300229,
 
-1700124,
-# 1700125,
-# 1700126,
-# 1700079,
 1300323,
 1300153,
 1300166,

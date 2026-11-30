@@ -39,35 +39,25 @@ class PlatformEntryTests(unittest.TestCase):
                 experience.assert_called_once_with(args[0], args[2])
                 pilot.assert_called_once_with(road, [0]*10, args[4], args[7], coordinate_set=result[1])
 
-    def test_registered_19_roads_preserve_their_fallbacks_through_shared_entry(self):
-        flow_only = {"1700086", "1700275", "1700276"}
-        timetable = {"1700448", "1700449", "1700450", "1700458", "1700542", "1700545"}
+    def test_registered_roads_use_the_same_selector_and_current_observations(self):
         args = {name: {} for name in inspect.signature(selectors.DQN_select).parameters}
-        flow, extend = args["flow_map_single_intersection"], args["extend_map_single_intersection"]
-        args.update(current_time=1)
+        flow, extend = {1: {"pass": {}}}, {1: []}
+        args.update(current_time=1, flow_map_single_intersection=flow, extend_map_single_intersection=extend)
         del args["cross_id"]
-        for road in TONGZHOU_19:
+        candidate = [35, 40] + [0] * 8
+        for road in sorted(strategy.PLATFORM_PHASE_ROAD_IDS):
             with (
                 self.subTest(road=road),
                 patch.object(selectors, "get_model_map", return_value="model"),
                 patch.object(selectors, "get_exp", return_value="experience"),
-                patch.object(selectors, "chuli_shuju", return_value=[34] * 10) as staged,
-                patch.object(selectors, "chuli_shuju3", return_value=[42] * 10) as flow_lookup,
-                patch.object(selectors, "select_pilot_schedule",
-                             side_effect=lambda _, fallback, f, e, *, coordinate_set: fallback) as pilot,
+                patch.object(selectors, "chuli_shuju", side_effect=AssertionError("旧阶段入口被调用")),
+                patch.object(selectors, "chuli_shuju3", side_effect=AssertionError("旧流量入口被调用")),
+                patch.object(selectors, "select_pilot_schedule", return_value=candidate) as pilot,
             ):
                 result = selectors.DQN_select(**args, cross_id=road)
-                expected = [0] * 10 if road in timetable else [42 if road in flow_only else 34] * 10
-                self.assertEqual(result, (expected, {"Start1": 1, "start2": 0}, "model", "experience"))
-                pilot.assert_called_once_with(road, expected, flow, extend, coordinate_set=result[1])
-                if road in flow_only:
-                    flow_lookup.assert_called_once_with(road, flow)
-                else:
-                    flow_lookup.assert_not_called()
-                if road not in (flow_only | timetable):
-                    staged.assert_called_once_with(road, flow, extend)
-                else:
-                    staged.assert_not_called()
+                self.assertEqual(result, (candidate, {"Start1": 1, "start2": 0}, "model", "experience"))
+                pilot.assert_called_once_with(road, [0] * 10, flow, extend, coordinate_set=result[1],
+                    phase_service_inputs={"as_of": 1, "queue_map": {}, "overflow_map": {}})
 
     def test_migrated_road_fallback_requires_the_configured_program(self):
         from test.fixtures.v2_baseline_controller import FixedDate
@@ -320,35 +310,26 @@ class PlatformEntryTests(unittest.TestCase):
                                return_value=(plans, {})):
                         plans, _ = finalize_plan_values(plans, road_info={road: states})
                     self.assertEqual(strategy.resolve_output_program_id(road, plans[road][9]), int(forced))
-                self.assertEqual(strategy.resolve_output_program_id(road, 0), 3)
+                self.assertEqual(strategy.resolve_output_program_id(road, 0), 0)
+                self.assertEqual(strategy.resolve_output_program_id(road, None), 3)
                 plan, report = process_flow_intersection(
                     road, [0]*10, states, 17, lambda rid, state: "9", lambda rid: {})
                 self.assertTrue(report["success"], report)
                 self.assertEqual(plan[9], 3)
                 self.assertEqual(plan[:2], [30,30])
 
-    def test_19_adoption_is_explicit_and_respects_global_mode_and_scope(self):
+    def test_all_registered_roads_follow_the_same_mode_and_pilot_scope(self):
         from lib.data_ANS import flow_allocator_shadow as shadow
 
-        road = "1700124"
-        with patch.dict("os.environ", {}, clear=True):
-            self.assertEqual(shadow._pilot_mode(road), "shadow")
-            self.assertEqual(shadow._pilot_mode("1700452"), "new")
+        for env, expected in (({}, "new"), ({"AITC_FLOW_ALLOCATOR_PILOT_MODE": "shadow"}, "shadow"),
+                              ({"AITC_FLOW_ALLOCATOR_PILOT_MODE": "legacy"}, "legacy")):
+            with self.subTest(env=env), patch.dict("os.environ", env, clear=True):
+                self.assertEqual({shadow._pilot_mode(r) for r in strategy.PLATFORM_PHASE_ROAD_IDS}, {expected})
+                self.assertTrue(strategy.PLATFORM_PHASE_ROAD_IDS <= shadow._target_road_ids())
 
-        enabled = {"AITC_FLOW_ALLOCATOR_19_NEW_ROADS": road}
-        with patch.dict("os.environ", enabled, clear=True):
-            self.assertEqual(shadow._pilot_mode(road), "new")
-            self.assertEqual(shadow._pilot_mode("1700067"), "shadow")
-
-        for mode in ("shadow", "legacy"):
-            with self.subTest(mode=mode), patch.dict(
-                "os.environ", {**enabled, "AITC_FLOW_ALLOCATOR_PILOT_MODE": mode}, clear=True,
-            ):
-                self.assertEqual(shadow._pilot_mode(road), mode)
-
-        with patch.dict("os.environ", {**enabled, "AITC_FLOW_ALLOCATOR_PILOT_ROADS": "1700452"}, clear=True):
+        with patch.dict("os.environ", {"AITC_FLOW_ALLOCATOR_PILOT_ROADS": "1700452"}, clear=True):
             with patch.object(shadow, "record_shadow_comparison") as compare:
-                self.assertEqual(shadow.select_pilot_schedule(road, [30] * 10, {}, {}), [30] * 10)
+                self.assertEqual(shadow.select_pilot_schedule("1700124", [30] * 10, {}, {}), [30] * 10)
                 compare.assert_not_called()
 
     def test_explicit_pilot_and_learning_scopes_remain_authoritative(self):

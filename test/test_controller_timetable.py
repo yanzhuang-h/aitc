@@ -142,7 +142,7 @@ class ControllerTimetableTests(TestCase):
         def eligible(frames, *, checked_at, batch_id=None):
             return [f for f in frames if guard.allows(f, batch_id, checked_at=checked_at)]
 
-        old, current, other = frame(road, 20, 42), frame(road, 45, 42), frame("1700125", 20, 42)
+        old, current, other = frame(road, 20, 42), frame(road, 45, 42), frame("1300069", 20, 42)
         with patch("phase_check._load_road_info_config", return_value={road: self.plans}), \
                 patch("phase_check.get_intersection_result_config", return_value=static), \
                 patch("phase_check.time.time", return_value=hour):

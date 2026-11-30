@@ -5,7 +5,7 @@ schedule, shadow the new allocator, or select the new result for explicitly
 configured pilot roads. Every error falls back to the legacy schedule.
 """
 
-from lib.road_groups import TONGZHOU_19, road_group
+from lib.road_groups import road_group
 from lib.intersection_strategy import (
     PLATFORM_PHASE_ROAD_IDS, supports_online_experience_growth, uses_platform_phase_timing,
 )
@@ -31,7 +31,6 @@ DEFAULT_TARGET_ROAD_IDS = frozenset({
     "1300069",
     "1300068",
     "1300070",
-    "1700125",
     "1300086",
     "1300364",
     "1300253",
@@ -54,62 +53,8 @@ DEFAULT_TARGET_ROAD_IDS = frozenset({
     "1300362",
     "1300087",
     "1300147",
-    "1700448",
-    "1700449",
-    "1700450",
-    "1700542",
-    "1700545",
     "2272",
     "2620",
-    '1700062',
-    '1700151',
-    '1700240',
-    '1700311',
-    '1700312',
-    '1700314',
-    '1700345',
-    '1700347',
-    '1700348',
-    '1700451',
-    '1700452',
-    '1700453',
-    '1700454',
-    '1700455',
-    '1700456',
-    '1700544',
-    '1700546',
-    '1700548',
-    '1700549',
-    '1700553',
-    '1700555',
-    '1700556',
-    '2703310',
-    '2703317',
-    '2703318',
-    '2703320',
-    '2703802',
-    '2704740',
-    '2704746',
-    '2706537',
-    '2706540',
-    '2707788',
-    '2709471',
-    '2710273',
-    '1700035',
-    '1700267',
-    '1700269',
-    '1700315',
-    '2703314',
-    '2703491',
-    '2704257',
-    '2705189',
-    '2705192',
-    '2705194',
-    '2706110',
-    '2706134',
-    '2706149',
-    '2706150',
-    '2706152',
 })
 DEFAULT_PILOT_MODE = "new"
 VALID_PILOT_MODES = frozenset({"legacy", "shadow", "new"})
@@ -154,7 +99,7 @@ def _target_road_ids():
     configured = _configured_road_ids()
     if configured is not None:
         return configured
-    return DEFAULT_TARGET_ROAD_IDS | PLATFORM_PHASE_ROAD_IDS | TONGZHOU_19
+    return DEFAULT_TARGET_ROAD_IDS | PLATFORM_PHASE_ROAD_IDS
 
 
 def _pilot_mode(road_id=None):
@@ -168,10 +113,6 @@ def _pilot_mode(road_id=None):
             mode,
         )
         return "legacy"
-    if (mode == "new" and road_id in TONGZHOU_19
-            and road_id not in DEFAULT_TARGET_ROAD_IDS and not uses_platform_phase_timing(road_id)):
-        approved = _road_ids(os.environ.get("AITC_FLOW_ALLOCATOR_19_NEW_ROADS", ""))
-        return "new" if road_id in approved else "shadow"
     return mode
 
 
@@ -327,7 +268,7 @@ def record_shadow_comparison(
             cross_info=cross_info,
             road_info=road_info,
             zero_demand_fallback=platform_timing,
-            phase_service_inputs=phase_service_inputs if full_detail and platform_timing and runtime_mode == "new" else None,
+            phase_service_inputs=phase_service_inputs if platform_timing and runtime_mode == "new" else None,
         )
         if "phase_service" in result:
             record["phase_service"] = result["phase_service"]
