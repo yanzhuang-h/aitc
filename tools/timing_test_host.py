@@ -36,18 +36,21 @@ def new_job(label):
 
 def run_job(checkout, job, label, module, *args):
     log = job / f"{label}.log"
-    command = [
-        "systemd-run", "--quiet", "--wait", "--pipe", "--collect", "--uid=nobody",
-        "--property=PrivateNetwork=yes", "--property=PrivateTmp=yes",
-        "--property=ProtectSystem=strict", "--property=ProtectHome=yes",
-        "--property=NoNewPrivileges=yes", f"--property=ReadWritePaths={job}",
-        f"--working-directory={checkout}", "--setenv=PYTHONDONTWRITEBYTECODE=1",
-        "--setenv=TZ=Asia/Shanghai", "--setenv=OPENBLAS_NUM_THREADS=1", "--setenv=OMP_NUM_THREADS=1",
-        f"--setenv=AITC_DATA_ROOT={job}/runtime",
-        str(ROOT / "venv/bin/python"), "-B", "-m", module, *map(str, args),
-    ]
     with log.open("w") as out:
-        rc = subprocess.run(command, stdout=out, stderr=subprocess.STDOUT).returncode
+        result = subprocess.run(
+            [
+                "/usr/bin/systemd-run", "--quiet", "--wait", "--pipe", "--collect", "--uid=nobody",
+                "--property=PrivateNetwork=yes", "--property=PrivateTmp=yes",
+                "--property=ProtectSystem=strict", "--property=ProtectHome=yes",
+                "--property=NoNewPrivileges=yes", f"--property=ReadWritePaths={job}",
+                f"--working-directory={checkout}", "--setenv=PYTHONDONTWRITEBYTECODE=1",
+                "--setenv=TZ=Asia/Shanghai", "--setenv=OPENBLAS_NUM_THREADS=1", "--setenv=OMP_NUM_THREADS=1",
+                f"--setenv=AITC_DATA_ROOT={job}/runtime", "--",
+                str(ROOT / "venv/bin/python"), "-B", "-m", module, *map(str, args),
+            ],
+            shell=False, stdout=out, stderr=subprocess.STDOUT,
+        )
+    rc = result.returncode
     if rc:
         raise SystemExit(f"{label} failed ({rc}). See {log}")
     return log
@@ -107,7 +110,11 @@ def replay(checkout, job, name, file, start, rounds, interval, road):
         when = datetime.fromtimestamp(start + i * interval).strftime("%H:%M:%S")
         seconds = "/".join(map(str, row["seconds"])) or "—"
         reason = ",".join(row["reason"]) or "—"
-        print(f"  {when}  {row['status']}  方案 {row['program']}  各阶段秒数 {seconds}  原因 {reason}", flush=True)
+        status = {"published": "生成方案", "withheld": "停发"}.get(row["status"], row["status"])
+        program = row["program"] if row["program"] is not None else "—"
+        if reason == "no_matching_controller_reference":
+            reason = "缺少匹配的信号机参考方案"
+        print(f"  {when}  {status}  方案 {program}  各阶段秒数 {seconds}  原因 {reason}", flush=True)
     return rows
 
 
