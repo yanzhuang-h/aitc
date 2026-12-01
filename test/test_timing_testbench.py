@@ -86,3 +86,25 @@ class TimingTestbenchTests(TestCase):
         with self.assertRaisesRegex(ValueError, "no timing inputs"):
             freeze(path, output, received_before=datetime(2000, 1, 1, tzinfo=timezone.utc))
         self.assertFalse(output.exists())
+
+    def test_recent_input_uses_last_source_time_across_an_upstream_restart(self):
+        from tools.timing_test_host import recent_inputs
+
+        begin = datetime(2026, 1, 1, 23, 55, tzinfo=timezone.utc)
+        end = begin + timedelta(minutes=10)
+        first_source_second = 1700000000
+        # The previous pass overlaps the new pass before progressing beyond its entire time window.
+        arrivals = [(0, 5, "previous"), (1, 1800, "previous-end"), (5, 1, "first"),
+                    (6, 4, "second"), (7, 3, "late"), (7, 4, "another-vehicle"), (8, 9, "last")]
+        files = []
+        for offset, source_offset, label in arrivals:
+            when = begin + timedelta(minutes=offset)
+            path = self.root / f"capture-{when:%Y-%m-%d}.jsonl"
+            record = {"received_at": when.isoformat(), "kind": "flow",
+                      "payload": {"ts": (first_source_second + source_offset) * 1000, "label": label}}
+            with path.open("a") as out:
+                out.write(json.dumps(record) + "\n")
+            if path not in files:
+                files.append(path)
+        data = recent_inputs(files, begin, end, first_source_second + 9)
+        self.assertEqual([row["label"] for row in data], ["first", "second", "late", "another-vehicle", "last"])
