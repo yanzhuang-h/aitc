@@ -72,8 +72,13 @@ class TimingTestbenchTests(TestCase):
     def test_invalid_data_and_empty_windows_cannot_publish_a_fixture(self):
         self.assertEqual(self.feed.append("tcp", json.dumps({**self.queue, "car_nums": ["invalid"]})), 0)
         self.assertFalse(list(self.root.glob("capture-*.jsonl")))
-        self.feed.append("tcp", json.dumps([{**self.queue, "start_time": 0}]))
-        path, _ = self.captured()
+        self.assertEqual(self.feed.append("tcp", json.dumps([{**self.queue, "start_time": 0}, self.flow])), 1)
+        path, rows = self.captured()
+        self.assertEqual([r["kind"] for r in rows], ["flow"])
+        self.assertEqual(self.feed.counts["invalid_clock"], 1)
+        # Old or hand-supplied captures are checked again when frozen.
+        rows[0]["payload"]["ts"] = 0
+        path.write_text(json.dumps(rows[0]) + "\n")
         output = self.root / "fixture.jsonl"
         with self.assertRaises(ValueError):
             freeze(path, output)

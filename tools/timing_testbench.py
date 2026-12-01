@@ -6,6 +6,7 @@ from collections import Counter
 from datetime import datetime, timezone
 import json
 import logging
+import math
 import os
 from pathlib import Path
 import tempfile
@@ -31,6 +32,20 @@ STAGE_FIELDS = (
     "CrossId", "time", "curStageNo", "curStageLen", "curStageRemainLen",
     "stageStartTime", "stageRunLen", "stagePlanNo",
 )
+
+
+SENSOR_CLOCK = {"flow": "ts", "queue": "start_time", "extend": "time", "stage": "time"}
+
+
+def valid_sensor_clock(kind, payload):
+    value = payload.get(SENSOR_CLOCK[kind])
+    if isinstance(value, bool) or not isinstance(value, (int, float, str)):
+        return False
+    try:
+        stamp = float(value)
+    except (ValueError, OverflowError):
+        return False
+    return math.isfinite(stamp) and stamp > 0
 
 
 def pick(data, fields):
@@ -76,6 +91,9 @@ class IntersectionFeed:
         counts = Counter()
         for row in items:
             kind, payload = self.select(row)
+            if payload is not None and not valid_sensor_clock(kind, payload):
+                counts["invalid_clock"] += 1
+                continue
             counts[kind] += 1
             if payload is not None:
                 record = {"received_at": stamp.isoformat(), "transport": source, "kind": kind, "payload": payload}
@@ -120,8 +138,7 @@ def freeze(source, output, *, received_after=None, received_before=None):
                 if (received_after and stamp < received_after) or (received_before and stamp >= received_before):
                     continue
                 kind, payload = row["kind"], row["payload"]
-                clock = {"flow": "ts", "queue": "start_time", "extend": "time", "stage": "time"}[kind]
-                if isinstance(payload[clock], bool) or int(payload[clock]) <= 0:
+                if not valid_sensor_clock(kind, payload):
                     raise ValueError(f"invalid {kind} sensor clock")
                 # Unwrapped replay inputs use ts/start_time/time. Preserve the receiver clock in the capture.
                 dest.write(json.dumps(payload, ensure_ascii=False, allow_nan=False, separators=(",", ":")) + "\n")
