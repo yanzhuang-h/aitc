@@ -131,6 +131,26 @@ def validate_controller_periods(periods, phase_count, maximums=None, minimums=No
     return days
 
 
+def reference_period_at(config, phase_count, timestamp, program, slot):
+    """平台给出纯绿秒数，本地显式固定方案及各时段的安全限制继续生效。"""
+    periods = config.get("controller_periods")
+    local = controller_period_at(periods, phase_count, timestamp) if periods else None
+    if not slot or slot["program"] != program or (local and local.get("mode") == "reference"):
+        return local
+    period = {**(local or {}), "start": slot["start"], "end": slot["end"],
+              "phase_times": slot["phase_times"], "reference_source": "controller",
+              "controller_program": slot["program"], "stage_numbers": slot["stage_numbers"],
+              "schedule_id": "1"}
+    if local:
+        minute = datetime.fromtimestamp(timestamp, _BEIJING).strftime("%H:%M")
+        # 本地策略可以跨午夜，平台切换点是当日时间。取当前共同有效的一段。
+        if local["start"] <= minute:
+            period["start"] = max(period["start"], local["start"])
+        if minute < local["end"]:
+            period["end"] = min(period["end"], local["end"])
+    return period
+
+
 def controller_period_end(period, timestamp):
     """本次命中时段的结束时刻，断线跨天后不能复用昨天同名时段的批次。"""
     local = datetime.fromtimestamp(timestamp, _BEIJING)

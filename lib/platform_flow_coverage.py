@@ -4,7 +4,7 @@ from hashlib import sha256
 import json
 
 from lib.controller_timetable import (
-    controller_period_at,
+    reference_period_at,
     controller_period_end,
     effective_period_bounds,
     validate_fixed_reference,
@@ -69,7 +69,7 @@ def missing_flow(phases, observed_until, now):
     return sorted(missing), sorted(unmapped), min(deadlines, default=None)
 
 
-def flow_dispatch_permission(program, config, observed_until, now):
+def flow_dispatch_permission(program, config, observed_until, now, *, schedule=None):
     phases, lows, highs = phase_bounds(config)
     missing, unmapped, expiry = missing_flow(phases, observed_until, now)
     permission = {
@@ -78,10 +78,14 @@ def flow_dispatch_permission(program, config, observed_until, now):
         "missing_approaches": missing,
         "unobservable_movements": unmapped,
     }
+    if schedule:
+        permission["platform_schedule"] = schedule
     if not missing:
+        if schedule:
+            expiry = min(expiry, controller_period_end(schedule, now))
         return {**permission, "mode": "observed_flow", "valid_until": expiry}
     try:
-        period = controller_period_at(config.get("controller_periods", {}), len(phases), now)
+        period = reference_period_at(config, len(phases), now, str(program), schedule)
         if not period:
             return {**permission, "mode": "withheld", "reason": "no_matching_controller_reference"}
         if "phase_times" not in period:
@@ -93,6 +97,8 @@ def flow_dispatch_permission(program, config, observed_until, now):
             }
         lows, highs = effective_period_bounds(lows, highs, None, period.get("min_phase_times"))
         validate_fixed_reference(period["phase_times"], lows, highs)
+        if "max_total_green" in period and sum(period["phase_times"]) > period["max_total_green"]:
+            raise ValueError("reference exceeds the configured total green limit")
     except (ValueError, TypeError, KeyError, NotImplementedError) as error:
         return {
             **permission,
@@ -100,9 +106,7 @@ def flow_dispatch_permission(program, config, observed_until, now):
             "reason": "invalid_controller_reference",
             "detail": str(error),
         }
-    return {
-        **permission,
-        "mode": "reference",
-        "period": period,
-        "valid_until": controller_period_end(period, now),
-    }
+    deadline = controller_period_end(period, now)
+    if schedule:
+        deadline = min(deadline, controller_period_end(schedule, now))
+    return {**permission, "mode": "reference", "period": period, "valid_until": deadline}

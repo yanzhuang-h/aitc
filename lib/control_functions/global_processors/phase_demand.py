@@ -3,7 +3,7 @@
 import math
 
 from lib.controller_timetable import (
-    controller_period_at,
+    reference_period_at,
     controller_period_end,
     effective_period_bounds,
     traffic_period_at,
@@ -60,8 +60,8 @@ def adjust_phase_service(greens, config, static, permission, service, observed_u
     stages = _ordered_stages(phases, service, now)
     if stages is None:
         return None
-    period = permission.get("period") or controller_period_at(
-        config.get("controller_periods", {}), len(phases), now
+    period = permission.get("period") or reference_period_at(
+        config, len(phases), now, permission.get("program"), permission.get("platform_schedule"),
     )
     if period and period.get("mode") == "reference":
         return None

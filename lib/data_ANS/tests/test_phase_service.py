@@ -300,6 +300,9 @@ class PhaseServiceTest(TestCase):
             self.assertEqual(greens, [63, 42])
             self.assertEqual(permission["baseline_greens"], [60, 42])
             self.assertIn("R", permission["missing_approaches"])
+            # 两个网关相差一秒到达，保留同一设备观测时间。阶段证据、绿时和发送依据相同。
+            em = process_extend_data(raw_extend + [(t + 1, event) for t, event in raw_extend], Lambdas)
+            self.assertEqual(plan(west), (stage, greens, permission))
             stage, greens, _ = plan(west + [row("110129", now-1, 1, True)])
             self.assertFalse(stage["receiving_clear"])
             self.assertEqual(greens, [60, 42])
