@@ -13,7 +13,9 @@ from pathlib import Path
 from app.paths import INTERSECTION_RESULT_CONFIG_PATH as INTERSECTION_CONFIG_PATH
 from lib.control_functions.global_processors.phase_adapter import phase_bounds
 from lib.control_functions.global_processors.phase_demand import phase_service_baseline
+from lib.platform_timetable import scheduled_period_at
 from lib.controller_timetable import (
+    reference_period_at,
     controller_period_at, effective_period_bounds, limit_period_total, traffic_period_at,
     validate_controller_periods, validate_fixed_reference,
 )
@@ -243,7 +245,10 @@ def verify_flow_frame(road, plan, permission, now, *, states=None, static=None):
     if states is None:
         states = _load_road_info_config().get(road, {})
         static = get_intersection_result_config().get(road, {}).get(program)
+    schedule = scheduled_period_at(road, states, now)
     state = states.get(program, {})
+    if schedule != permission.get("platform_schedule"):
+        raise ValueError("controller_schedule_changed")
     phases, lows, highs = phase_bounds(state)
     greens = [s["duration"] for s in plan["phase"]]
     if any(type(green) not in (int, float) or not math.isfinite(green) for green in greens):
@@ -252,7 +257,7 @@ def verify_flow_frame(road, plan, permission, now, *, states=None, static=None):
         raise ValueError("flow_dispatch_phases_changed")
     if permission["mode"] in ("observed_flow", "phase_service"):
         if permission["mode"] == "phase_service":
-            period = controller_period_at(state.get("controller_periods", {}), len(phases), now)
+            period = reference_period_at(state, len(phases), now, program, schedule)
             if period != permission["period"] or traffic_period_at(period, now) != permission["traffic_period"]:
                 raise ValueError("phase_service_period_changed")
         try:
@@ -284,7 +289,7 @@ def verify_flow_frame(road, plan, permission, now, *, states=None, static=None):
         raise ValueError("unknown_flow_permission")
     if now >= permission["valid_until"]:
         raise ValueError("controller_reference_expired")
-    period = controller_period_at(state.get("controller_periods", {}), len(phases), now)
+    period = reference_period_at(state, len(phases), now, program, schedule)
     if period != permission["period"]:
         raise ValueError("controller_reference_changed")
     lows, highs = effective_period_bounds(lows, highs, static, period.get("min_phase_times"))

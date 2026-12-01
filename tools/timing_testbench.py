@@ -19,7 +19,7 @@ from runtime.capture import create_capture_servers
 
 
 TIMING_SUITES = (
-    "test.test_platform_flow_coverage", "test.test_phase_demand", "test.test_platform_entry",
+    "test.test_platform_flow_coverage", "test.test_platform_timetable", "test.test_phase_demand", "test.test_platform_entry",
     "lib.data_ANS.tests.test_phase_service", "lib.data_ANS.tests.test_flow_time_allocator",
     "test.test_timing_testbench",
 )

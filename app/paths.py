@@ -49,6 +49,7 @@ GREEN_WAVE_CORRIDORS_PATH = _resolve(
 _DATA_ROOT_ENV = os.getenv("AITC_DATA_ROOT", "").strip()
 DATA_ROOT = Path(_DATA_ROOT_ENV) if _DATA_ROOT_ENV else PROJECT_ROOT
 LOGS_DIR = DATA_ROOT / "logs_data"
+CONTROLLER_TIMETABLE_PATH = DATA_ROOT / "datahub" / "runtime" / "controller_timetable.json"
 # 未配置共享目录时保持旧布局 lib/experience_pool，避免本地/旧部署行为变化
 EXPERIENCE_POOL_DIR = (
     DATA_ROOT / "experience_pool"

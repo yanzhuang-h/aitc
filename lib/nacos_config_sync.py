@@ -307,6 +307,42 @@ class NacosRoadStateSync(NacosConfigSync):
         return True
 
 
+class NacosControllerTimetableSync(NacosConfigSync):
+    """两张表读齐后发布同一份快照。获取任一失败时，继续使用上次完整快照。"""
+
+    def __init__(self, path=None):
+        from app.paths import CONTROLLER_TIMETABLE_PATH
+        super().__init__(path=path or CONTROLLER_TIMETABLE_PATH)
+        self.namespace = os.environ["NACOS_CONTROLLER_NAMESPACE"]
+        self.data_id = "crossPlanConfig.json"
+        self.schedule_id = "crossScheduleConfig.json"
+        self.config_name = "controller-timetable"
+        self.thread_name = "nacos-controller-timetable-sync"
+
+    def sync_once(self):
+        from lib._local_json_store import write_json_object
+        from lib.platform_timetable import compile_timetable
+
+        documents = [self._get_config(data_id=name) for name in (self.data_id, self.schedule_id)]
+        contents = [document.get("content") for document in documents]
+        if not all(isinstance(content, str) for content in contents):
+            raise ValueError("controller plan or schedule content missing")
+        revisions = [hashlib.sha256(content.encode()).hexdigest() for content in contents]
+        if revisions == self._remote_md5 and os.path.exists(self.path):
+            return False
+        # 两个独立 Data ID 没有共同版本号。复读第一张，避免跨越它的一次更新。
+        if self._get_config(data_id=self.data_id).get("content") != contents[0]:
+            raise ValueError("controller plans changed while reading the schedule; retry on next poll")
+        snapshot = compile_timetable(*(json.loads(content) for content in contents))
+        snapshot.update(namespace=self.namespace, group=self.group,
+                        revisions=dict(zip((self.data_id, self.schedule_id), revisions)))
+        write_json_object(self.path, snapshot)
+        self._remote_md5 = revisions
+        LOGGER.info("Controller timetable synchronized: roads=%s usable_periods=%s issues=%s",
+                    len(snapshot["roads"]), sum(map(len, snapshot["roads"].values())), snapshot["issues"])
+        return True
+
+
 class NacosTimeScheduleSync(NacosConfigSync):
     def __init__(self, schedule_dir=SCHEDULE_DIR, manifest_path=MANIFEST_PATH):
         super().__init__(path=str(schedule_dir))

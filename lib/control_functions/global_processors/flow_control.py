@@ -4,7 +4,8 @@ import json
 import logging
 from infra.logging import decision_batch_id
 
-from lib.controller_timetable import controller_period_at
+from lib.controller_timetable import reference_period_at
+from lib.platform_timetable import scheduled_period_at
 from lib.platform_flow_coverage import flow_dispatch_permission
 from .phase_demand import adjust_phase_service
 from lib.data_ANS.phase_definitions import PHASE_DIRECTION_MAP
@@ -121,13 +122,12 @@ def _process_legacy_flow_intersection(cross_id, current_plan, road_config, hour,
         return current_plan, report
 
 
-def _controller_timing(config, current_plan, evidence, phase_plan, timestamp, report, *, coverage_known):
+def _controller_timing(config, current_plan, evidence, phase_plan, timestamp, report, *, coverage_known, schedule):
     phases, lows, highs = phase_bounds(config)
-    periods = config.get("controller_periods")
     period = None
-    if periods and timestamp is not None:
+    if timestamp is not None:
         try:
-            period = controller_period_at(periods, len(phases), timestamp)
+            period = reference_period_at(config, len(phases), timestamp, report["state"], schedule)
         except (ValueError, TypeError, NotImplementedError) as error:
             report["controller_period_error"] = str(error)
     missing = {}
@@ -177,14 +177,16 @@ def _process_platform_intersection(cross_id, current_plan, road_config, hour,
     report = {"success": False, "cross_id": str(cross_id), "state": None,
               "fallback": None, "error": None}
     try:
-        default_state = select_flow_control_state(cross_id, {}, road_config, hour)
+        schedule = scheduled_period_at(cross_id, road_config, decision_timestamp)
+        default_state = schedule["program"] if schedule else select_flow_control_state(cross_id, {}, road_config, hour)
         report["computed_state"] = default_state
         state = str(forced_state_selector(str(cross_id), default_state))
         report["state"] = state
         if state not in road_config:
             raise ValueError(f"selected platform program {state} is missing")
         if observed_until is not None:
-            permission = flow_dispatch_permission(state, road_config[state], observed_until, decision_timestamp)
+            permission = flow_dispatch_permission(state, road_config[state], observed_until, decision_timestamp,
+                                                  schedule=schedule)
             report["flow_dispatch"] = permission
             if permission["mode"] == "withheld":
                 report["timing_source"] = "withheld"
@@ -209,7 +211,8 @@ def _process_platform_intersection(cross_id, current_plan, road_config, hour,
                 report.update(timing_source="selected_program_stage_projection",
                               cold_start_programs=observed["program_ids"])
         reference = _controller_timing(road_config[state], current_plan, flow_evidence, phase_plan,
-                                       decision_timestamp, report, coverage_known=observed_until is not None)
+                                       decision_timestamp, report, coverage_known=observed_until is not None,
+                                       schedule=schedule)
         if reference is not None:
             times, audit = reference
         elif not any(current_plan[:8]):
