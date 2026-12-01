@@ -2,13 +2,11 @@
 """Operate a Linux timing test host from its deployment-local state/bench.json."""
 
 import argparse
-import fcntl
 import hashlib
 import json
 import math
 import os
 from pathlib import Path
-import pwd
 import shutil
 import socket
 import subprocess
@@ -26,6 +24,8 @@ def git(*args):
 
 
 def new_job(label):
+    import pwd
+
     root = ROOT / "jobs"
     root.mkdir(exist_ok=True, mode=0o711)
     job = Path(tempfile.mkdtemp(prefix=f"{label}-{datetime.now():%Y%m%d-%H%M%S}-", dir=root))
@@ -118,6 +118,36 @@ def replay(checkout, job, name, file, start, rounds, interval, road):
     return rows
 
 
+def sensor_epoch(row):
+    field = {"flow": "ts", "queue": "start_time", "extend": "time", "stage": "time"}[row["kind"]]
+    value = float(row["payload"][field])
+    return value / 1000 if value >= 100_000_000_000 else value
+
+
+def recent_inputs(files, begin, end, sensor_end):
+    """Select one receive window ending at the source time of the last delivery."""
+    seconds = (end - begin).total_seconds()
+    payloads = []
+    for source in files:
+        # A fresh receiver may have skipped entire UTC days between its last two files.
+        if not begin.strftime("%Y-%m-%d") <= source.stem[-10:] <= end.strftime("%Y-%m-%d"):
+            continue
+        with source.open() as stream:
+            for line in stream:
+                if not line.endswith("\n"):
+                    break
+                row = json.loads(line)
+                if not begin <= datetime.fromisoformat(row["received_at"]) < end:
+                    continue
+                stamp = sensor_epoch(row)
+                if stamp > sensor_end + seconds:
+                    # A previous playback pass is ahead of the latest delivery by a full window.
+                    payloads.clear()
+                elif sensor_end - seconds <= stamp <= sensor_end:
+                    payloads.append(row["payload"])
+    return payloads
+
+
 def latest(checkout, job, conf):
     capture = Path(conf["capture"])
     files = sorted(capture.glob("capture-*.jsonl"))
@@ -136,27 +166,16 @@ def latest(checkout, job, conf):
     end = datetime.fromisoformat(last["received_at"]) + timedelta(microseconds=1)
     start = end - timedelta(minutes=10)
     file = job / "latest.jsonl"
-    epochs = []
-    with file.open("x") as dst:
-        for source in files[-2:]:
-            if not start.strftime("%Y-%m-%d") <= source.stem[-10:] <= end.strftime("%Y-%m-%d"):
-                continue
-            for line in source.open():
-                if not line.endswith("\n"):
-                    break
-                row = json.loads(line)
-                if not start <= datetime.fromisoformat(row["received_at"]) < end:
-                    continue
-                payload = row["payload"]
-                field = {"flow": "ts", "queue": "start_time", "extend": "time", "stage": "time"}[row["kind"]]
-                timestamp = float(payload[field])
-                epochs.append(timestamp / 1000 if timestamp >= 100_000_000_000 else timestamp)
-                dst.write(json.dumps(payload, separators=(",", ":")) + "\n")
-    if not epochs:
+    sensor_end = sensor_epoch(last)
+    payloads = recent_inputs(files[-2:], start, end, sensor_end)
+    if not payloads:
         raise SystemExit("最近的接收窗口没有可用记录")
+    with file.open("x") as dst:
+        for payload in payloads:
+            dst.write(json.dumps(payload, separators=(",", ":")) + "\n")
     file.chmod(0o444)
-    print(f"最近十分钟收到 {len(epochs)} 条，按报文原始时间回放", flush=True)
-    return replay(checkout, job, "latest", file, math.ceil(max(epochs)) - 150, 3, 50, conf["road"])
+    print(f"最近接收窗口取到同一段源时间的 {len(payloads)} 条记录", flush=True)
+    return replay(checkout, job, "latest", file, math.ceil(sensor_end) - 150, 3, 50, conf["road"])
 
 
 def switch(checkout, port):
@@ -238,6 +257,8 @@ def main():
             print(f"最近更新 {last['checked_at']}  回归 {last['regression']}  报告 {last['report_dir']}")
         return
     if args.command == "update":
+        import fcntl
+
         with (ROOT / "state/update.lock").open("a") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
             update(conf, args.branch)
