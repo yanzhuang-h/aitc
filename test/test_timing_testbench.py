@@ -1,3 +1,4 @@
+from contextlib import nullcontext
 import json
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -110,16 +111,29 @@ class TimingTestbenchTests(TestCase):
         self.assertEqual([row["label"] for row in data], ["first", "second", "late", "another-vehicle", "last"])
 
     def test_two_feed_checkpoints_can_consume_the_same_closed_frames(self):
-        from tools.timing_test_feed import read_batch
+        import logging
+        from tools.timing_test_feed import deliver, read_batch
 
         self.feed.append("tcp", json.dumps([self.flow, self.queue]))
         capture, _ = self.captured()
         with capture.open("ab") as stream:
-            stream.write(b'{"payload":')
-        first = {"file": "", "offset": 0}
-        name, offset, flow = read_batch(self.root, first, limit=1)
-        rest = read_batch(self.root, {"file": name, "offset": offset})
-        all_at_once = read_batch(self.root, first)
-        self.assertEqual(flow + rest[2], all_at_once[2])
-        self.assertEqual(rest[1], all_at_once[1])
-        self.assertIsNone(read_batch(self.root, {"file": name, "offset": rest[1]}))
+            stream.write(b'not-json\n{"payload":')
+        # A partial line in the previous file must not be skipped during rotation.
+        later = self.root / "capture-9999-01-01.jsonl"
+        later.write_text(json.dumps({"payload": self.flow}) + "\n")
+        initial = {"file": "", "offset": 0, "count": 0}
+        all_rows = read_batch(self.root, initial)
+        position = dict(initial)
+        state = self.root / "position.json"
+        received = []
+        logger = logging.getLogger("aitc.test.checkpoint")
+        for _ in range(3):
+            with self.assertLogs(logger, level="WARNING") if position["count"] == 2 else nullcontext():
+                deliver(read_batch(self.root, position, 1), received.append, state, position, logger)
+        self.assertEqual(received, [entry[2] for entry in all_rows if entry[2] is not None])
+        self.assertEqual(json.loads(state.read_text())["rejected"], 1)
+        self.assertEqual(read_batch(self.root, position), [])
+        with capture.open("a") as stream:
+            stream.write('{"done":true}}\n')
+        self.assertEqual(read_batch(self.root, position)[0][2], {"done": True})
+        self.assertEqual(read_batch(self.root, initial, 1)[0][2], received[0])

@@ -223,6 +223,41 @@ def switch(checkout, port, lane="dev"):
     raise RuntimeError(f"{lane} 版本健康检查未通过")
 
 
+def environment_command(argv, writable=None):
+    flags = [f"--property=ReadWritePaths={writable}"] if writable else []
+    result = subprocess.run(
+        ["/usr/bin/systemd-run", "--quiet", "--wait", "--pipe", "--collect", "--uid=aitc-lab-run",
+         "--property=NoNewPrivileges=yes", "--property=PrivateNetwork=yes", "--property=PrivateTmp=yes",
+         "--property=ProtectSystem=strict", "--property=ProtectHome=yes", *flags, "--", *map(str, argv)],
+        shell=False, capture_output=True, text=True,
+    )
+    if result.returncode:
+        raise RuntimeError(f"运行版依赖校验失败：{result.stderr[-700:]}")
+    return result.stdout
+
+
+def release_environment(checkout, env, active):
+    import pwd
+
+    interpreter = env / "bin/python"
+    if not interpreter.is_file():
+        if active:
+            raise ValueError("当前运行环境缺少解释器，保留现有进程")
+        env.mkdir(exist_ok=True)
+        owner = pwd.getpwnam("aitc-lab-run")
+        os.chown(env, owner.pw_uid, owner.pw_gid)
+        environment_command([ROOT / "runtime/python/bin/python3.11", "-m", "venv", env], writable=env)
+    install = [interpreter, "-m", "pip", "install", "--disable-pip-version-check", "--no-cache-dir",
+               "--quiet", "--no-index", "--only-binary=:all:", "--find-links", ROOT / "deps",
+               "-r", checkout / "requirements.txt"]
+    changes = json.loads(environment_command([*install, "--dry-run", "--report", "-"]))["install"]
+    if changes:
+        if active:
+            raise ValueError("当前运行版依赖与发布要求不符，保留现有进程")
+        environment_command(install, writable=env)
+    environment_command([interpreter, "-m", "pip", "check"])
+
+
 def sync_run(conf, tag, commit, archive_hash=None):
     if not re.fullmatch(r"v\d+\.\d+\.\d{4}\.\d+", tag) or not re.fullmatch(r"[0-9a-f]{40}", commit):
         raise ValueError("提供生产实际版本的 Git 标签及完整提交号")
@@ -242,12 +277,7 @@ def sync_run(conf, tag, commit, archive_hash=None):
     if actual != commit or dirty.strip():
         raise ValueError("运行版目录有本地变更或提交号不符")
     env = lane / "envs" / name
-    if not (env / "bin/python").is_file():
-        subprocess.run([str(ROOT / "runtime/python/bin/python3.11"), "-m", "venv", str(env)], check=True)
-    interpreter = str(env / "bin/python")
-    subprocess.run([interpreter, "-m", "pip", "install", "--disable-pip-version-check", "--quiet", "--no-index",
-                    "--find-links", str(ROOT / "deps"), "-r", str(checkout / "requirements.txt")], check=True)
-    subprocess.run([interpreter, "-m", "pip", "check"], check=True)
+    release_environment(checkout, env, (lane / "current").resolve() == checkout)
     symlink = checkout / ".venv"
     if not symlink.exists():
         symlink.symlink_to(env)
