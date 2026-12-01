@@ -167,15 +167,18 @@ def switch(checkout, port):
     raise RuntimeError("采集端口未就绪")
 
 
-def update(conf):
-    git("fetch", "--quiet", "origin", "main")
-    sha = git("rev-parse", "refs/remotes/origin/main^{commit}")
+def update(conf, branch):
+    source_ref = "refs/heads/" + branch
+    git("check-ref-format", source_ref)
+    target_ref = "refs/remotes/origin/" + branch
+    git("fetch", "--quiet", "origin", source_ref + ":" + target_ref)
+    sha = git("rev-parse", target_ref + "^{commit}")
     candidate = ROOT / "releases" / sha
     if not candidate.exists():
         git("worktree", "add", "--quiet", "--detach", str(candidate), sha)
     job = new_job("update")
     previous = (ROOT / "current").resolve()
-    result = {"revision": sha, "regression": regression(candidate, job), "samples": {}}
+    result = {"revision": sha, "branch": branch, "regression": regression(candidate, job), "samples": {}}
     for name, sample in conf["samples"].items():
         rows = run_sample(candidate, job, name, sample, conf["road"])
         old = road_rounds(Path(sample["reference"]), conf["road"])
@@ -207,8 +210,9 @@ def update(conf):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     verbs = parser.add_subparsers(dest="command", required=True)
-    for cmd in ("status", "regress", "update"):
+    for cmd in ("status", "regress"):
         verbs.add_parser(cmd)
+    verbs.add_parser("update").add_argument("branch", nargs="?", default="main")
     verb = verbs.add_parser("replay")
     verb.add_argument("sample", nargs="?", default="latest")
     args = parser.parse_args()
@@ -229,7 +233,7 @@ def main():
     if args.command == "update":
         with (ROOT / "state/update.lock").open("a") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
-            update(conf)
+            update(conf, args.branch)
         return
     if args.command == "regress":
         job = new_job("regress")
