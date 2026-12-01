@@ -8,7 +8,8 @@ import math
 import os
 from pathlib import Path
 import shutil
-import socket
+import re
+import urllib.request
 import subprocess
 import tempfile
 import time
@@ -17,6 +18,7 @@ from datetime import datetime, timezone
 
 ROOT = Path(os.environ.get("AITC_TEST_HOME", "/srv/aitc-test"))
 SERVICE = "aitc-timing-test.service"
+DEV_SERVICE = "aitc-test-dev.service"
 
 
 def git(*args):
@@ -36,6 +38,9 @@ def new_job(label):
 
 def run_job(checkout, job, label, module, *args):
     log = job / f"{label}.log"
+    release = checkout.resolve()
+    interpreter = (ROOT / "run/envs" / release.name / "bin/python" if release.parent == ROOT / "run/versions"
+                   else ROOT / "venv/bin/python")
     with log.open("w") as out:
         result = subprocess.run(
             [
@@ -45,8 +50,8 @@ def run_job(checkout, job, label, module, *args):
                 "--property=NoNewPrivileges=yes", f"--property=ReadWritePaths={job}",
                 f"--working-directory={checkout}", "--setenv=PYTHONDONTWRITEBYTECODE=1",
                 "--setenv=TZ=Asia/Shanghai", "--setenv=OPENBLAS_NUM_THREADS=1", "--setenv=OMP_NUM_THREADS=1",
-                f"--setenv=AITC_DATA_ROOT={job}/runtime", "--",
-                str(ROOT / "venv/bin/python"), "-B", "-m", module, *map(str, args),
+                f"--setenv=AITC_DATA_ROOT={job}/{label}-runtime", "--",
+                str(interpreter), "-B", "-m", module, *map(str, args),
             ],
             shell=False, stdout=out, stderr=subprocess.STDOUT,
         )
@@ -82,7 +87,7 @@ def road_rounds(path, road):
     return result
 
 
-def run_sample(checkout, job, name, sample, road):
+def run_sample(checkout, job, name, sample, road, peer=None):
     path = ROOT / "data" / sample["file"]
     file = job / f"{name}.jsonl"
     shutil.copyfile(path, file)
@@ -93,7 +98,17 @@ def run_sample(checkout, job, name, sample, road):
             digest.update(block)
     if digest.hexdigest() != sample["sha256"]:
         raise SystemExit(f"样本内容与登记的校验值不符：{path.name}")
-    return replay(checkout, job, name, file, sample["start"], sample["rounds"], sample["interval"], road)
+    return replay_selected(checkout, peer, job, name, file, sample["start"], sample["rounds"], sample["interval"], road)
+
+
+def replay_selected(checkout, peer, job, name, file, start, rounds, interval, road):
+    if peer is None:
+        return replay(checkout, job, name, file, start, rounds, interval, road)
+    stable = replay(peer, job, name + "-run", file, start, rounds, interval, road)
+    dev = replay(checkout, job, name + "-dev", file, start, rounds, interval, road)
+    different = [i for i, (a, b) in enumerate(zip(stable, dev), 1) if a != b]
+    print(f"相同输入对照，运行版与开发版结果不同的轮次 {different}", flush=True)
+    return dev
 
 
 def replay(checkout, job, name, file, start, rounds, interval, road):
@@ -148,7 +163,7 @@ def recent_inputs(files, begin, end, sensor_end):
     return payloads
 
 
-def latest(checkout, job, conf):
+def latest(checkout, job, conf, peer=None):
     capture = Path(conf["capture"])
     files = sorted(capture.glob("capture-*.jsonl"))
     if not files:
@@ -175,23 +190,86 @@ def latest(checkout, job, conf):
             dst.write(json.dumps(payload, separators=(",", ":")) + "\n")
     file.chmod(0o444)
     print(f"最近接收窗口取到同一段源时间的 {len(payloads)} 条记录", flush=True)
-    return replay(checkout, job, "latest", file, math.ceil(sensor_end) - 150, 3, 50, conf["road"])
+    return replay_selected(checkout, peer, job, "latest", file, math.ceil(sensor_end) - 150, 3, 50, conf["road"])
 
 
-def switch(checkout, port):
-    current = ROOT / "current"
-    tmp = ROOT / f".current-{os.getpid()}"
-    tmp.symlink_to(checkout)
-    os.replace(tmp, current)
-    subprocess.run(["systemctl", "restart", SERVICE], check=True)
-    for _ in range(30):
+def link_version(root, target):
+    tmp = root / f".current-{os.getpid()}"
+    tmp.symlink_to(target)
+    os.replace(tmp, root / "current")
+
+
+def working_links(lane, code, data):
+    work = Path(data) / "work"
+    for item in code.iterdir():
+        if item.name.startswith(".") or item.name in ("server.log", "AITC.log", "logs_data"):
+            continue
+        dest = work / item.name
+        if not dest.exists() and not dest.is_symlink():
+            dest.symlink_to(ROOT / lane / "current" / item.name)
+
+
+def switch(checkout, port, lane="dev"):
+    link_version(ROOT / lane, checkout)
+    subprocess.run(["systemctl", "restart", f"aitc-test-{lane}.service"], check=True)
+    for _ in range(60):
         try:
-            with socket.create_connection(("127.0.0.1", port), timeout=0.5):
-                return
-        except OSError:
-            time.sleep(0.3)
-    raise RuntimeError("采集端口未就绪")
+            with urllib.request.urlopen(f"http://127.0.0.1:{port}/health", timeout=1) as response:
+                if response.status == 200 and json.load(response).get("status") == "running":
+                    return
+        except (OSError, ValueError):
+            pass
+        time.sleep(0.5)
+    raise RuntimeError(f"{lane} 版本健康检查未通过")
 
+
+def sync_run(conf, tag, commit, archive_hash=None):
+    if not re.fullmatch(r"v\d+\.\d+\.\d{4}\.\d+", tag) or not re.fullmatch(r"[0-9a-f]{40}", commit):
+        raise ValueError("提供生产实际版本的 Git 标签及完整提交号")
+    if archive_hash is not None and not re.fullmatch(r"[0-9a-f]{64}", archive_hash):
+        raise ValueError("发布包 SHA-256 应为 64 位十六进制")
+    ref = "refs/tags/" + tag
+    git("fetch", "--quiet", "origin", ref + ":" + ref)
+    if git("rev-parse", ref + "^{commit}") != commit:
+        raise ValueError("标签与生产发布记录的提交号不一致")
+    lane = ROOT / "run"
+    name = "AITC-" + tag.upper()
+    checkout = lane / "versions" / name
+    if not checkout.exists():
+        git("worktree", "add", "--quiet", "--detach", str(checkout), commit)
+    actual = subprocess.check_output(["git", "-C", str(checkout), "rev-parse", "HEAD"], text=True).strip()
+    dirty = subprocess.check_output(["git", "-C", str(checkout), "status", "--porcelain", "--untracked-files=no"], text=True)
+    if actual != commit or dirty.strip():
+        raise ValueError("运行版目录有本地变更或提交号不符")
+    env = lane / "envs" / name
+    if not (env / "bin/python").is_file():
+        subprocess.run([str(ROOT / "runtime/python/bin/python3.11"), "-m", "venv", str(env)], check=True)
+    interpreter = str(env / "bin/python")
+    subprocess.run([interpreter, "-m", "pip", "install", "--disable-pip-version-check", "--quiet", "--no-index",
+                    "--find-links", str(ROOT / "deps"), "-r", str(checkout / "requirements.txt")], check=True)
+    subprocess.run([interpreter, "-m", "pip", "check"], check=True)
+    symlink = checkout / ".venv"
+    if not symlink.exists():
+        symlink.symlink_to(env)
+    working_links("run", checkout, conf["run_data"])
+    previous = (lane / "current").resolve()
+    service_up = subprocess.run(["systemctl", "is-active", "--quiet", "aitc-test-run.service"]).returncode == 0
+    if previous != checkout or not service_up:
+        try:
+            switch(checkout, conf["run_http_port"], "run")
+        except (OSError, RuntimeError, subprocess.CalledProcessError):
+            if previous.is_dir() and previous != checkout:
+                switch(previous, conf["run_http_port"], "run")
+            raise
+    manifest = {"version": tag.upper(), "git_tag": tag, "commit": commit, "code_format": "git-source",
+                "confirmed_at": datetime.now(timezone.utc).isoformat()}
+    if archive_hash:
+        manifest["release_zip_sha256"] = archive_hash
+    file = lane / "production.json"
+    tmp = file.with_suffix(".tmp")
+    tmp.write_text(json.dumps(manifest, indent=2) + "\n")
+    os.replace(tmp, file)
+    print(f"运行版 {tag}  源码 {commit}  开发版 { (ROOT / 'dev/current').resolve().name[:12] }")
 
 def update(conf, branch):
     source_ref = "refs/heads/" + branch
@@ -203,7 +281,7 @@ def update(conf, branch):
     if not candidate.exists():
         git("worktree", "add", "--quiet", "--detach", str(candidate), sha)
     job = new_job("update")
-    previous = (ROOT / "current").resolve()
+    previous = (ROOT / "dev/current").resolve()
     result = {"revision": sha, "branch": branch, "regression": regression(candidate, job), "samples": {}}
     for name, sample in conf["samples"].items():
         rows = run_sample(candidate, job, name, sample, conf["road"])
@@ -217,12 +295,13 @@ def update(conf, branch):
         changed = [i for i, (a, b) in enumerate(zip(old, rows), 1) if a != b]
         result["samples"][name] = {"rounds": rows, "changed_from_reference": changed}
         print(f"  相对固定参照有变化的轮次：{changed}", flush=True)
-    active = subprocess.run(["systemctl", "is-active", "--quiet", SERVICE]).returncode == 0
+    active = subprocess.run(["systemctl", "is-active", "--quiet", DEV_SERVICE]).returncode == 0
+    working_links("dev", candidate, conf["dev_data"])
     if previous != candidate or not active:
         try:
-            switch(candidate, conf["tcp_port"])
+            switch(candidate, conf["dev_http_port"])
         except (OSError, RuntimeError, subprocess.CalledProcessError):
-            switch(previous, conf["tcp_port"])
+            switch(previous, conf["dev_http_port"])
             raise
     result["checked_at"] = datetime.now(timezone.utc).isoformat()
     result["report_dir"] = str(job)
@@ -239,14 +318,30 @@ def main():
     for cmd in ("status", "regress"):
         verbs.add_parser(cmd)
     verbs.add_parser("update").add_argument("branch", nargs="?", default="main")
+    prod = verbs.add_parser("sync-run", help="switch the production-source mirror after a confirmed field release")
+    prod.add_argument("tag")
+    prod.add_argument("commit")
+    prod.add_argument("--archive-sha256")
     verb = verbs.add_parser("replay")
     verb.add_argument("sample", nargs="?", default="latest")
+    verb.add_argument("--lane", choices=("dev", "run", "both"), default="dev")
     args = parser.parse_args()
     conf = json.loads((ROOT / "state/bench.json").read_text())
-    checkout = (ROOT / "current").resolve()
+    checkout = (ROOT / "dev/current").resolve()
+    stable = (ROOT / "run/current").resolve()
+    if args.command == "sync-run":
+        import fcntl
+        with (ROOT / "state/run-release.lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            sync_run(conf, args.tag, args.commit, args.archive_sha256)
+        return
     if args.command == "status":
         state = subprocess.run(["systemctl", "is-active", SERVICE], capture_output=True, text=True).stdout.strip()
-        print(f"采集服务 {state}  当前版本 {checkout.name[:12]}  路口 {conf['road']}")
+        print(f"采集服务 {state}  路口 {conf['road']}")
+        for name, revision, unit in (("运行版", stable.name, "aitc-test-run.service"),
+                                     ("开发版", checkout.name[:12], DEV_SERVICE)):
+            status = subprocess.run(["systemctl", "is-active", unit], capture_output=True, text=True)
+            print(f"{name}  {revision}  {status.stdout.strip()}")
         live = Path(conf["capture"]) / "status.json"
         if live.is_file():
             status = json.loads(live.read_text())
@@ -271,10 +366,12 @@ def main():
     if args.sample != "latest" and args.sample not in conf["samples"]:
         parser.error("可回放的样本有 " + ", ".join(["latest", *conf["samples"]]))
     job = new_job("replay")
+    peer = stable if args.lane == "both" else None
+    checkout = stable if args.lane == "run" else checkout
     if args.sample == "latest":
-        latest(checkout, job, conf)
+        latest(checkout, job, conf, peer=peer)
     else:
-        run_sample(checkout, job, args.sample, conf["samples"][args.sample], conf["road"])
+        run_sample(checkout, job, args.sample, conf["samples"][args.sample], conf["road"], peer=peer)
 
 
 if __name__ == "__main__":

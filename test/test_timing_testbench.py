@@ -108,3 +108,18 @@ class TimingTestbenchTests(TestCase):
                 files.append(path)
         data = recent_inputs(files, begin, end, first_source_second + 9)
         self.assertEqual([row["label"] for row in data], ["first", "second", "late", "another-vehicle", "last"])
+
+    def test_two_feed_checkpoints_can_consume_the_same_closed_frames(self):
+        from tools.timing_test_feed import read_batch
+
+        self.feed.append("tcp", json.dumps([self.flow, self.queue]))
+        capture, _ = self.captured()
+        with capture.open("ab") as stream:
+            stream.write(b'{"payload":')
+        first = {"file": "", "offset": 0}
+        name, offset, flow = read_batch(self.root, first, limit=1)
+        rest = read_batch(self.root, {"file": name, "offset": offset})
+        all_at_once = read_batch(self.root, first)
+        self.assertEqual(flow + rest[2], all_at_once[2])
+        self.assertEqual(rest[1], all_at_once[1])
+        self.assertIsNone(read_batch(self.root, {"file": name, "offset": rest[1]}))
