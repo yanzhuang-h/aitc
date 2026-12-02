@@ -368,7 +368,8 @@ def prune(root: Path) -> list[str]:
 def write_env_file(root: Path, run_mode: str, bind_host: str,
                    nacos_url: str | None, nacos_username: str,
                    nacos_context_path: str = "",
-                   nacos_password: str = "") -> dict:
+                   nacos_password: str = "",
+                   nacos_controller_namespace: str | None = None) -> dict:
     """写入生产运行配置；打包后无需运维再手改监听地址与 Nacos 地址。"""
     step("4c/8 生成运行配置 .env")
     lines = [
@@ -388,6 +389,21 @@ def write_env_file(root: Path, run_mode: str, bind_host: str,
             "NACOS_CONTEXT_PATH=%s" % nacos_context_path,
             "NACOS_PASSWORD=%s" % nacos_password,
         ])
+        namespace_config = RELEASES / ".nacos-namespaces.json"
+        if nacos_controller_namespace is None and namespace_config.is_file():
+            try:
+                namespaces = json.loads(namespace_config.read_text(encoding="utf-8"))
+            except (OSError, ValueError) as error:
+                raise ReleaseError(f"无法读取发布命名空间配置 {namespace_config}") from error
+            if not isinstance(namespaces, dict):
+                raise ReleaseError("发布命名空间配置须为服务器地址到命名空间 ID 的映射")
+            nacos_controller_namespace = namespaces.get(nacos_url.rstrip("/"))
+        if nacos_controller_namespace is not None:
+            if (not isinstance(nacos_controller_namespace, str)
+                    or nacos_controller_namespace.splitlines() != [nacos_controller_namespace]
+                    or nacos_controller_namespace != nacos_controller_namespace.strip()):
+                raise ReleaseError("发布命名空间 ID 须为单行非空字符串")
+            lines.append(f"NACOS_CONTROLLER_NAMESPACE={nacos_controller_namespace}")
     lines.append("")
     (root / ".env").write_text("\n".join(lines), encoding="utf-8")
     log("  AITC_RUN_MODE=%s  AITC_TCP_HOST=%s  AITC_HTTP_HOST=%s"
@@ -404,6 +420,7 @@ def write_env_file(root: Path, run_mode: str, bind_host: str,
         "nacos_url": nacos_url,
         "nacos_username": nacos_username if nacos_url else None,
         "nacos_context_path": nacos_context_path if nacos_url else None,
+        "nacos_controller_namespace": nacos_controller_namespace if nacos_url else None,
         "nacos_password_set": bool(nacos_password),
     }
 
@@ -776,6 +793,8 @@ def main() -> int:
     parser.add_argument("--download-wheels", action="store_true",
                         help="打包前用 pip download 重新生成 wheel（需要联网）")
     parser.add_argument("--no-wheels", action="store_true", help="不打包离线依赖")
+    parser.add_argument("--nacos-controller-namespace",
+                        help="两张信号机时段表的命名空间 ID，默认按目标 Nacos 地址读取 releases/.nacos-namespaces.json")
     parser.add_argument("--run-mode", default="production",
                         help="写入包内 .env 的运行模式（默认 production）")
     parser.add_argument("--bind-host", default="0.0.0.0",
@@ -809,6 +828,7 @@ def main() -> int:
                 args.nacos_username,
                 args.nacos_context_path,
                 args.nacos_password,
+                args.nacos_controller_namespace,
             )
             wheels = None
             if not args.no_wheels:

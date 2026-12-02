@@ -313,7 +313,7 @@ class NacosControllerTimetableSync(NacosConfigSync):
     def __init__(self, path=None):
         from app.paths import CONTROLLER_TIMETABLE_PATH
         super().__init__(path=path or CONTROLLER_TIMETABLE_PATH)
-        self.namespace = os.environ["NACOS_CONTROLLER_NAMESPACE"]
+        self.namespace = os.getenv("NACOS_CONTROLLER_NAMESPACE", "").strip() or self.namespace
         self.data_id = "crossPlanConfig.json"
         self.schedule_id = "crossScheduleConfig.json"
         self.config_name = "controller-timetable"

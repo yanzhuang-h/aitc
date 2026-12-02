@@ -28,10 +28,11 @@ class ConfigSyncManager:
             "road_state": NacosRoadStateSync,
             "time_schedule": NacosTimeScheduleSync,
         }
-        if os.getenv("NACOS_CONTROLLER_NAMESPACE"):
-            factories["controller_timetable"] = NacosControllerTimetableSync
         selected = os.getenv("AITC_CONFIG_SYNC_TASKS", "").strip()
-        names = [name.strip() for name in selected.split(",")] if selected else factories
+        requested = [name.strip() for name in selected.split(",")] if selected else []
+        if os.getenv("NACOS_CONTROLLER_NAMESPACE", "").strip() or "controller_timetable" in requested:
+            factories["controller_timetable"] = NacosControllerTimetableSync
+        names = requested or factories
         if set(names) - factories.keys():
             raise ValueError("unknown or unconfigured AITC_CONFIG_SYNC_TASKS entry")
         self.tasks = {name: factories[name]() for name in names}
