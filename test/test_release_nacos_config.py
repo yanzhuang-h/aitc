@@ -36,3 +36,15 @@ class ReleaseNacosConfigTest(TestCase):
                         self.assertEqual(report["nacos_controller_namespace"], expected)
                         self.assertNotIn("NACOS_NAMESPACE", values)
                         self.assertEqual(values["AITC_DATA_ROOT"], "../shared")
+
+    def test_invalid_namespace_keeps_the_previous_environment(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            env_file = root / ".env"
+            env_file.write_text("previous", encoding="utf-8")
+            with patch.object(release, "RELEASES", root):
+                for value in ("first\nsecond", "value\r", "", 123):
+                    with self.subTest(value=value), self.assertRaises(release.ReleaseError):
+                        release.write_env_file(root, "production", "127.0.0.1", "http://target.test", "test",
+                                               nacos_controller_namespace=value)
+                    self.assertEqual(env_file.read_text(), "previous")

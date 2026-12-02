@@ -157,14 +157,17 @@ class PlatformTimetableTests(TestCase):
             del item["time"]
         self.assertEqual(cycle(), 0)
 
-    def test_default_sync_includes_the_timetable_in_the_existing_namespace_and_group(self):
+    def test_selected_timetable_can_use_the_existing_namespace_and_group(self):
+        with patch.dict("os.environ", {}, clear=True):
+            self.assertNotIn("controller_timetable", ConfigSyncManager().tasks)
         cases = [
             ({}, "public", "DEFAULT_GROUP"),
             ({"NACOS_NAMESPACE": "ops", "NACOS_GROUP": "traffic"}, "ops", "traffic"),
             ({"NACOS_NAMESPACE": "ops", "NACOS_CONTROLLER_NAMESPACE": ""}, "ops", "DEFAULT_GROUP"),
         ]
         for env, namespace, group in cases:
-            with self.subTest(env=env), patch.dict("os.environ", env, clear=True):
+            selected = {"AITC_CONFIG_SYNC_TASKS": "road_state,controller_timetable", **env}
+            with self.subTest(env=env), patch.dict("os.environ", selected, clear=True):
                 tasks = ConfigSyncManager().tasks
                 timetable = tasks["controller_timetable"]
                 self.assertEqual((timetable.namespace, timetable.group), (namespace, group))

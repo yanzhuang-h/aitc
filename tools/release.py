@@ -391,9 +391,18 @@ def write_env_file(root: Path, run_mode: str, bind_host: str,
         ])
         namespace_config = RELEASES / ".nacos-namespaces.json"
         if nacos_controller_namespace is None and namespace_config.is_file():
-            namespaces = json.loads(namespace_config.read_text(encoding="utf-8"))
+            try:
+                namespaces = json.loads(namespace_config.read_text(encoding="utf-8"))
+            except (OSError, ValueError) as error:
+                raise ReleaseError(f"无法读取发布命名空间配置 {namespace_config}") from error
+            if not isinstance(namespaces, dict):
+                raise ReleaseError("发布命名空间配置须为服务器地址到命名空间 ID 的映射")
             nacos_controller_namespace = namespaces.get(nacos_url.rstrip("/"))
-        if nacos_controller_namespace:
+        if nacos_controller_namespace is not None:
+            if (not isinstance(nacos_controller_namespace, str)
+                    or nacos_controller_namespace.splitlines() != [nacos_controller_namespace]
+                    or nacos_controller_namespace != nacos_controller_namespace.strip()):
+                raise ReleaseError("发布命名空间 ID 须为单行非空字符串")
             lines.append(f"NACOS_CONTROLLER_NAMESPACE={nacos_controller_namespace}")
     lines.append("")
     (root / ".env").write_text("\n".join(lines), encoding="utf-8")
