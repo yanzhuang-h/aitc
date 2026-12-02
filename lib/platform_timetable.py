@@ -1,4 +1,4 @@
-"""平台调度 1 的时段基准。阶段号只在该路口内解释，输出沿用已登记的 AITC 方案。"""
+"""平台调度 1 的时段基准。阶段号只在该路口内解释，在已接入路口按生效时段补全方案。"""
 
 from datetime import datetime
 import re
@@ -9,7 +9,8 @@ from lib import cross_info_functions
 from lib.control_functions.global_processors.phase_adapter import phase_bounds
 from lib.data_ANS.experience_reader import load_json_cached
 from lib.data_ANS.phase_definitions import PHASE_DIRECTION_MAP
-from lib.intersection_strategy import program_id_override
+from lib.controller_timetable import effective_period_bounds, validate_fixed_reference
+from lib.intersection_strategy import program_id_override, uses_platform_phase_timing
 
 
 _BEIJING = ZoneInfo("Asia/Shanghai")
@@ -111,27 +112,82 @@ def observation_patterns(patterns, phases, periods, start, end):
     return sorted([*patterns, stages], key=len, reverse=True)
 
 
-def scheduled_period_at(road, programs, timestamp):
-    """优先同号。异号只借用绿时，平台两方案的阶段号及顺序须逐项相同。"""
+def _complete_active_program(road, programs, chains, slot, directions, static_programs):
+    """只复用相同物理阶段的约束。缺少可调范围时，绿时锁定为平台原值。"""
+    program = slot["program"]
+    indexes = {str(i) for i in range(len(directions))}
+    rules = static_programs.get(program, {})
+    if not isinstance(rules, dict) or rules.keys() - indexes:
+        raise ValueError("stage count conflicts with the scheduled program limits")
+    matching = [key for key, state in programs.items()
+                if chains.get(key) == slot["stage_numbers"]
+                and [name for name in state["phase"][:8] if name] == directions]
+    state = {"phase": directions}
+    complete_rules = rules.keys() == indexes
+    origin = {} if complete_rules else {"fixed_only": True}
+    if matching:
+        if len(matching) != 1:
+            raise ValueError("ambiguous configured bounds for the same physical stages")
+        source = matching[0]
+        state = programs[source]
+        _, lows, highs = phase_bounds(state)
+        source_rules = static_programs.get(source, {})
+        if not isinstance(source_rules, dict) or source_rules.keys() - indexes:
+            raise ValueError("stage count conflicts with the source program limits")
+        lows, highs = effective_period_bounds(lows, highs, source_rules)
+        origin["bounds_program"] = source
+        # 旧版完整车流下可用这一已登记方案自适应；其可调权限只对原编号有效。
+        if not rules and str(program_id_override(road)) == source:
+            origin["adaptive_program"] = source
+    elif complete_rules:
+        lows, highs = zip(*(rules[str(i)] for i in range(len(directions))))
+    else:
+        lows = highs = slot["phase_times"]
+
+    lows, highs = effective_period_bounds(lows, highs, rules)
+    state = {**state, "min_pass_time": lows, "max_pass_time": highs}
+    _, lows, highs = phase_bounds(state)
+    if not complete_rules:
+        validate_fixed_reference(slot["phase_times"], lows, highs)
+        state = {**state, "min_pass_time": slot["phase_times"], "max_pass_time": slot["phase_times"]}
+    return {**programs, program: state}, {**slot, **origin}
+
+
+def resolve_timetable(road, programs, timestamp, static_programs=None):
+    """返回本次有效的路口配置和时段。补全只在该路口、该时段生效。"""
     if timestamp is None or not programs:
-        return None
+        return programs, None
+    road = str(road)
     try:
         snapshot = load_json_cached(paths.CONTROLLER_TIMETABLE_PATH)
-        periods = snapshot["roads"][str(road)]
-        slot = _active_slot(periods, datetime.fromtimestamp(timestamp, _BEIJING).strftime("%H:%M"))
+        minute = datetime.fromtimestamp(timestamp, _BEIJING).strftime("%H:%M")
+        slot = _active_slot(snapshot["roads"][road], minute)
         if slot is None:
-            return None
+            return programs, None
         program = slot["program"]
-        if program not in programs:
-            program = str(program_id_override(road))
-            chain = snapshot["stage_chains"][str(road)][program]
-            if program not in programs or chain != slot["stage_numbers"]:
-                return None
-            slot = {**slot, "controller_program": slot["program"], "program": program}
-        state = programs[program]
-        stages = load_json_cached(cross_info_functions.CROSS_INFO_PATH)[str(road)]["phase"]
-        directions = [stages[stage] for stage in slot["stage_numbers"]]
-        phases, _, _ = phase_bounds(state)
-        return slot if directions == phases else None
-    except (KeyError, TypeError, ValueError, OSError):
-        return None
+        stages, greens = slot["stage_numbers"], slot["phase_times"]
+        if (str(_number(program, "program")) != program or not 1 <= len(stages) <= 8
+                or len(greens) != len(stages) or any(type(g) is not int or g <= 0 for g in greens)):
+            return programs, None
+        stage_map = load_json_cached(cross_info_functions.CROSS_INFO_PATH)[road]["phase"]
+        directions = [stage_map[stage] for stage in stages]
+        if program in programs:
+            phases, _, _ = phase_bounds(programs[program])
+            return programs, slot if phases == directions else None
+        if not uses_platform_phase_timing(road):
+            return programs, None
+        return _complete_active_program(road, programs, snapshot.get("stage_chains", {}).get(road, {}),
+                                        slot, directions, static_programs or {})
+    except (KeyError, IndexError, TypeError, ValueError, OSError):
+        return programs, None
+
+
+def schedule_for_program(slot, program):
+    """已有自适应方案仅在物理阶段相同时借用时段基准，报文仍携带核准编号。"""
+    if slot and slot.get("adaptive_program") == program:
+        return {**slot, "controller_program": slot["program"], "program": program, "fixed_only": False}
+    return slot
+
+
+def scheduled_period_at(road, programs, timestamp):
+    return resolve_timetable(road, programs, timestamp)[1]

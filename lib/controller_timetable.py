@@ -135,12 +135,18 @@ def reference_period_at(config, phase_count, timestamp, program, slot):
     """平台给出纯绿秒数，本地显式固定方案及各时段的安全限制继续生效。"""
     periods = config.get("controller_periods")
     local = controller_period_at(periods, phase_count, timestamp) if periods else None
-    if not slot or slot["program"] != program or (local and local.get("mode") == "reference"):
+    if not slot or slot["program"] != program:
+        return local
+    if local and local.get("mode") == "reference":
+        if slot.get("fixed_only") and local["phase_times"] != slot["phase_times"]:
+            raise ValueError("local fixed period conflicts with the controller timetable")
         return local
     period = {**(local or {}), "start": slot["start"], "end": slot["end"],
               "phase_times": slot["phase_times"], "reference_source": "controller",
               "controller_program": slot.get("controller_program", slot["program"]), "stage_numbers": slot["stage_numbers"],
               "schedule_id": "1"}
+    if slot.get("fixed_only"):
+        period["mode"] = "reference"
     if local:
         minute = datetime.fromtimestamp(timestamp, _BEIJING).strftime("%H:%M")
         # 本地策略可以跨午夜，平台切换点是当日时间。取当前共同有效的一段。

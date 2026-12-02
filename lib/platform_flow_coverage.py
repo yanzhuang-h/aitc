@@ -80,7 +80,8 @@ def flow_dispatch_permission(program, config, observed_until, now, *, schedule=N
     }
     if schedule:
         permission["platform_schedule"] = schedule
-    if not missing:
+    fixed_only = schedule and schedule["program"] == str(program) and schedule.get("fixed_only")
+    if not missing and not fixed_only:
         if schedule:
             expiry = min(expiry, controller_period_end(schedule, now))
         return {**permission, "mode": "observed_flow", "valid_until": expiry}
