@@ -10,9 +10,10 @@ from app import paths
 from datahub.config_sync import ConfigSyncManager
 from lib import cross_info_functions
 from lib._local_json_store import write_json_object
+from lib.data_ANS.flow_time_allocator import allocate_from_runtime_data
 from lib.control_functions.global_processors.flow_control import process_flow_intersection
 from lib.nacos_config_sync import NacosControllerTimetableSync
-from lib.platform_timetable import compile_timetable, scheduled_period_at
+from lib.platform_timetable import compile_timetable, observation_patterns, scheduled_period_at
 from phase_check import verify_flow_frame
 from test.fixtures.v2_baseline_controller import FIXED_TIME
 
@@ -96,6 +97,31 @@ class PlatformTimetableTests(TestCase):
         del self.states["4"]
         self.assertIsNone(self.decide()[0])
 
+    def test_borrow_only_the_default_programs_exact_stage_chain(self):
+        self.states.pop("4")
+        self.plans[ROAD]["1"] = [dict(s, stageTime=40) for s in STAGES]
+        self.publish()
+        for observed in ({}, {"L": FIXED_TIME + 50}):
+            plan, report = self.decide(observed=observed)
+            permit = report["flow_dispatch"]
+            self.assertEqual(plan, [61, 42, 0, 0, 0, 0, 0, 0, 0, 1])
+            self.assertEqual((permit["program"], permit["period"]["controller_program"]), ("1", "4"))
+            frame = {"id": ROAD, "programID": 1, "phase": [{"duration": v} for v in plan[:2]]}
+            verify_flow_frame(ROAD, frame, permit, FIXED_TIME, states=self.states)
+        full = {m: FIXED_TIME + 60 for m in ("L", "R", "U")}
+        self.assertEqual(self.decide(observed=full)[1]["flow_dispatch"]["mode"], "observed_flow")
+        # 方向名称相同也不能替代另一阶段号。同批旧帧在配置变更后也须失效。
+        write_json_object(self.cross, {ROAD: {"phase": {"101": "LR", "102": "U", "103": "LR"}}})
+        self.plans[ROAD]["1"][1]["stageNo"] = "103"
+        self.publish()
+        self.assertIsNone(self.decide()[0])
+        with self.assertRaisesRegex(ValueError, "controller_schedule_changed"):
+            verify_flow_frame(ROAD, frame, permit, FIXED_TIME, states=self.states)
+        self.plans[ROAD]["1"] = list(STAGES)
+        self.publish()
+        self.states["1"] = dict(STATE, min_pass_time=[62, 35])
+        self.assertIsNone(self.decide()[0])
+
     def test_full_flow_retains_dynamic_mode_and_weekend_uses_schedule_one(self):
         observed = {movement: FIXED_TIME + 9000 for movement in ("L", "R", "U")}
         _, report = self.decide(observed=observed)
@@ -103,6 +129,33 @@ class PlatformTimetableTests(TestCase):
         self.assertEqual(report["flow_dispatch"]["valid_until"], FIXED_TIME + 1800)
         plan, _ = self.decide(now=FIXED_TIME + 3 * 86400)
         self.assertEqual(plan[-1], 4)
+
+    def test_observation_pattern_belongs_to_one_road_and_a_single_unbroken_slot(self):
+        periods = self.publish()["roads"][ROAD]
+        phases = {"101": "LR", "102": "U"}
+        old = [["7", "8"]]
+        self.assertEqual(observation_patterns(old, phases, periods, FIXED_TIME, FIXED_TIME + 60),
+                         [*old, ["101", "102"]])
+        for start, end in ((FIXED_TIME, FIXED_TIME + 1800), (FIXED_TIME - 86400, FIXED_TIME)):
+            self.assertEqual(observation_patterns(old, phases, periods, start, end), old)
+        self.assertEqual(observation_patterns(old, {"102": "U"}, periods, FIXED_TIME, FIXED_TIME), old)
+        rotated = [["102", "101"]]
+        self.assertEqual(observation_patterns(rotated, phases, periods, FIXED_TIME, FIXED_TIME), rotated)
+        self.assertEqual(observation_patterns(old, phases, [{}], FIXED_TIME, FIXED_TIME), old)
+
+    def test_live_cycle_uses_the_scheduled_chain_only_with_source_timestamps(self):
+        cross = {ROAD: {"phase": {"101": "LR", "102": "U", "103": "D"}, "Cycle": [[101, 103]]}}
+        stream = {FIXED_TIME + i: {"CrossId": ROAD, "curStageNo": str(101 + (i // 12) % 2),
+                                   "time": (FIXED_TIME + i) * 1000}
+                  for i in range(100)}
+        def cycle():
+            result = allocate_from_runtime_data(ROAD, {}, stream, experience_table={}, cross_info=cross, road_info={})
+            return result["runtime_input"]["cycle"]["selected_cycle_count"]
+
+        self.assertGreaterEqual(cycle(), 2)
+        for item in stream.values():
+            del item["time"]
+        self.assertEqual(cycle(), 0)
 
     def test_pair_is_atomic_and_only_selected_sync_task_starts_in_test_mode(self):
         with patch.dict("os.environ", {"NACOS_CONTROLLER_NAMESPACE": "test-id",

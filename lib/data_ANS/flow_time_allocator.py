@@ -41,6 +41,7 @@ except ModuleNotFoundError:  # Supports direct execution from this directory.
 
 
 from lib.intersection_strategy import supports_online_experience_growth
+from lib.platform_timetable import observation_patterns, timetable_periods
 
 LANE_COUNT = 10
 DIRECTIONS = ("U", "D", "L", "R", "UTL", "DTL", "LTL", "RTL")
@@ -813,6 +814,11 @@ def allocate_from_runtime_data(
     )
     layers = compress_stage_layers(stage_map)
     patterns = normalize_cycle_patterns(cross_config)
+    if online_road and layers and extend_stats["timebase"]["timestamp_basis"] == "payload.time":
+        patterns = observation_patterns(
+            patterns, cross_config.get("phase", {}), timetable_periods(road_id),
+            layers[0]["start"], layers[-1]["end"],
+        )
     cycles = find_complete_cycles(layers, patterns, layers[0]["start"], layers[-1]["end"]) if layers else []
     selected_cycles, cycle_audit = _select_complete_cycle_segment(layers, patterns, cycles)
 

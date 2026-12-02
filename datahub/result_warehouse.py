@@ -44,10 +44,17 @@ class ResultWarehouse:
             return self._flow_permissions.get(road) if batch_id == self._batch_id else None
 
     def withdraw_unobserved(self, observations, now):
-        """新窗确定缺测后撤下该路口旧帧，新批次需重新确认选案和参考时段。"""
+        """缺测撤下依赖车流的帧。有效的时段表可用到新批次接替，发送前仍逐帧复核。"""
         with self._lock:
-            revoked = {road for road, permit in self._flow_permissions.items()
-                       if missing_flow(permit["phases"], observations.get(road, {}), now)[0]}
+            revoked = set()
+            for road, permit in self._flow_permissions.items():
+                if road not in observations:
+                    revoked.add(road)
+                elif permit["mode"] == "reference":
+                    if now >= permit["valid_until"]:
+                        revoked.add(road)
+                elif missing_flow(permit["phases"], observations[road], now)[0]:
+                    revoked.add(road)
             if revoked:
                 self._results = [frame for frame in self._results if str(
                     frame.get("additional", {}).get("tlLogic", {}).get("id")) not in revoked]

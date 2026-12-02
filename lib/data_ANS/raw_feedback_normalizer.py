@@ -20,6 +20,7 @@ if not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from lib.intersection_strategy import supports_online_experience_growth
+from lib.platform_timetable import observation_patterns, timetable_periods
 from lib.data_ANS.cycle_quality import (
     DIRECTIONS,
     MAX_ADJACENT_STAGE_CHANGE_SECONDS,
@@ -628,10 +629,11 @@ def normalize_raw_feedback(
         cross_config = cross_info[cross_id]
         patterns = _cycle_patterns(cross_config)
         include_boundary_cycle = supports_online_experience_growth(cross_id)
+        periods = timetable_periods(cross_id) if include_boundary_cycle else ()
         cross_summary = Counter()
         cross_report = {"cycle_configured": bool(patterns), "windows": []}
         layers = compress_stage_layers(clean_extend.get(cross_id, {}))
-        if not patterns:
+        if not patterns and not periods:
             cross_summary["missing_cycle_config"] += len(report["full_window_starts"])
         elif not layers:
             cross_summary["missing_clean_stage_data"] += len(
@@ -640,9 +642,13 @@ def normalize_raw_feedback(
         else:
             for window_start in report["full_window_starts"]:
                 window_end = window_start + WINDOW_SECONDS - 1
+                window_patterns = observation_patterns(
+                    patterns, cross_config.get("phase", {}), periods,
+                    *centered_observation_bounds(window_start, window_end),
+                )
                 cycles, cycle_audit = _select_stable_cycles(
                     layers,
-                    patterns,
+                    window_patterns,
                     window_start,
                     window_end,
                     include_boundary_cycle=include_boundary_cycle,
@@ -657,6 +663,8 @@ def normalize_raw_feedback(
                     cross_report["windows"].append(window_report)
                     continue
 
+                if cycle_audit["selected_pattern"] not in patterns:
+                    cycle_audit["pattern_source"] = "controller_timetable"
                 window_flow = flow_by_window[cross_id].get(window_start, [])
                 flow_vectors = _split_flow(
                     window_flow,
@@ -812,6 +820,9 @@ def build_near_capacity_candidate_samples(observations):
                 "excluded_unverified_lane_indexes", []
             ),
         }
+        cycle = observation.get("cycle_evidence") or {}
+        if cycle.get("pattern_source") == "controller_timetable":
+            metadata["observed_controller_stage_chain"] = cycle["selected_pattern"]
         if evidence.get("excluded_blocked_lane_indexes"):
             metadata["excluded_blocked_lane_indexes"] = evidence["excluded_blocked_lane_indexes"]
         candidates["roads"].setdefault(road_id, {"directions": {}})[
