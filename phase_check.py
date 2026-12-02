@@ -13,7 +13,7 @@ from pathlib import Path
 from app.paths import INTERSECTION_RESULT_CONFIG_PATH as INTERSECTION_CONFIG_PATH
 from lib.control_functions.global_processors.phase_adapter import phase_bounds
 from lib.control_functions.global_processors.phase_demand import phase_service_baseline
-from lib.platform_timetable import scheduled_period_at
+from lib.platform_timetable import resolve_timetable, schedule_for_program
 from lib.controller_timetable import (
     reference_period_at,
     controller_period_at, effective_period_bounds, limit_period_total, traffic_period_at,
@@ -242,11 +242,14 @@ def verify_flow_frame(road, plan, permission, now, *, states=None, static=None):
     program = permission["program"]
     if str(plan.get("id")) != road or str(plan.get("programID")) != program:
         raise ValueError("flow_dispatch_program_changed")
+    static_programs = {program: static} if static is not None else {}
     if states is None:
         states = _load_road_info_config().get(road, {})
-        static = get_intersection_result_config().get(road, {}).get(program)
-    schedule = scheduled_period_at(road, states, now)
+        static_programs = get_intersection_result_config().get(road, {})
+        static = static_programs.get(program)
+    states, schedule = resolve_timetable(road, states, now, static_programs)
     state = states.get(program, {})
+    schedule = schedule_for_program(schedule, program)
     if schedule != permission.get("platform_schedule"):
         raise ValueError("controller_schedule_changed")
     phases, lows, highs = phase_bounds(state)
@@ -340,20 +343,20 @@ class PeriodDispatchGuard:
         if self._rejected.get(road) == identity:
             return None
         try:
-            road_info = _load_road_info_config()
-            if uses_platform_phase_timing(road) and program not in road_info.get(road, {}):
-                raise ValueError("no verified road program configuration")
-            static = get_intersection_result_config().get(road, {}).get(program)
             now = time.time() if checked_at is None else checked_at
             if checked_flow:
                 permission = self._flow_permission(road, batch_id)
-                selected, _ = select_flow_frame(road, plan, permission, now, states=road_info.get(road, {}), static=static)
+                selected, _ = select_flow_frame(road, plan, permission, now)
                 # 校验配置期间也可能发布或撤销批次，最后一次读取决定此帧是否准入发送。
                 if self._flow_permission(road, batch_id) is not permission:
                     raise ValueError("flow_batch_withdrawn")
                 if selected is not plan:
                     return {**payload, "additional": {**payload["additional"], "tlLogic": selected}}
                 return payload
+            road_info = _load_road_info_config()
+            if uses_platform_phase_timing(road) and program not in road_info.get(road, {}):
+                raise ValueError("no verified road program configuration")
+            static = get_intersection_result_config().get(road, {}).get(program)
             timed = _period_phase_rules(road_info.get(road), program, static, now)
             if timed:
                 rules, _, count = timed
@@ -413,8 +416,11 @@ def phase_check(current_result, *, config_snapshot=None, checked_at=None):
         if inter_id in config_snapshot:
             plan_rules = config_snapshot[inter_id].get(plan_id)
         platform = uses_platform_phase_timing(inter_id)
+        states = road_info.get(str(inter_id), {})
+        if platform and plan_id not in states:
+            states, _ = resolve_timetable(inter_id, states, checked_at, config_snapshot.get(inter_id))
         try:
-            road_rules = _road_info_plan_rules(inter_id, plan_id, road_info=road_info) if platform or not plan_rules else None
+            road_rules = _road_info_plan_rules(inter_id, plan_id, road_info={str(inter_id): states}) if platform or not plan_rules else None
         except (KeyError, TypeError, ValueError):
             if not platform:
                 raise
@@ -442,7 +448,7 @@ def phase_check(current_result, *, config_snapshot=None, checked_at=None):
             plan_rules = {**road_rules, **plan_rules}
 
         try:
-            timed = _period_phase_rules(road_info.get(str(inter_id)), plan_id, plan_rules, checked_at)
+            timed = _period_phase_rules(states, plan_id, plan_rules, checked_at)
             if timed is not None:
                 plan_rules, res["controller_period"], phase_count = timed
                 if not all(phase_list[:phase_count]) or any(phase_list[phase_count:8]):

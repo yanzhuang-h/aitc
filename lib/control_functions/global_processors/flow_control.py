@@ -5,8 +5,8 @@ import logging
 from infra.logging import decision_batch_id
 
 from lib.controller_timetable import reference_period_at
-from lib.platform_timetable import scheduled_period_at
-from lib.platform_flow_coverage import flow_dispatch_permission
+from lib.platform_timetable import resolve_timetable, schedule_for_program
+from lib.platform_flow_coverage import flow_dispatch_permission, missing_flow
 from .phase_demand import adjust_phase_service
 from lib.data_ANS.phase_definitions import PHASE_DIRECTION_MAP
 from lib.road_groups import road_group
@@ -173,17 +173,22 @@ def _controller_timing(config, current_plan, evidence, phase_plan, timestamp, re
 
 def _process_platform_intersection(cross_id, current_plan, road_config, hour,
                                   forced_state_selector, schedule_loader, cold_start_phase_plan,
-                                  flow_evidence, decision_timestamp, observed_until):
+                                  flow_evidence, decision_timestamp, observed_until, schedule):
     report = {"success": False, "cross_id": str(cross_id), "state": None,
               "fallback": None, "error": None}
     try:
-        schedule = scheduled_period_at(cross_id, road_config, decision_timestamp)
         default_state = schedule["program"] if schedule else select_flow_control_state(cross_id, {}, road_config, hour)
+        adaptive = (schedule or {}).get("adaptive_program")
+        if adaptive and observed_until:
+            phases = phase_bounds(road_config[adaptive])[0]
+            if not missing_flow(phases, observed_until, decision_timestamp)[0]:
+                default_state = adaptive
         report["computed_state"] = default_state
         state = str(forced_state_selector(str(cross_id), default_state))
         report["state"] = state
         if state not in road_config:
             raise ValueError(f"selected platform program {state} is missing")
+        schedule = schedule_for_program(schedule, state)
         if observed_until is not None:
             permission = flow_dispatch_permission(state, road_config[state], observed_until, decision_timestamp,
                                                   schedule=schedule)
@@ -193,8 +198,10 @@ def _process_platform_intersection(cross_id, current_plan, road_config, hour,
                 return None, report
             if permission["mode"] == "reference":
                 times = permission["period"]["phase_times"]
+                fixed_only = schedule and schedule.get("fixed_only") and schedule["program"] == state
                 report.update(success=True, timing_source="controller_period", fallback="controller_period",
-                              reference_reason="missing_flow_approaches", controller_period=permission["period"])
+                              reference_reason="fixed_platform_program" if fixed_only else "missing_flow_approaches",
+                              controller_period=permission["period"])
                 return times + [0] * (9 - len(times)) + [int(state)], report
         if len(current_plan) != 10:
             raise ValueError("direction vector must contain ten slots")
@@ -277,13 +284,16 @@ def _process_platform_intersection(cross_id, current_plan, road_config, hour,
 def process_flow_intersection(cross_id, current_plan, road_config, hour,
                               forced_state_selector, schedule_loader, *, cold_start_phase_plan=None,
                               flow_evidence=None, decision_timestamp=None, observed_until=None,
-                              allow_phase_adjustment=True, static_programs=None):
+                              allow_phase_adjustment=True, static_programs=None, resolved_timetable=None):
     original = list(current_plan)
     platform = uses_platform_phase_timing(cross_id)
     if platform:
+        road_config, schedule = resolved_timetable or resolve_timetable(
+            cross_id, road_config, decision_timestamp, static_programs,
+        )
         plan, report = _process_platform_intersection(
             cross_id, current_plan, road_config, hour, forced_state_selector, schedule_loader,
-            cold_start_phase_plan, flow_evidence, decision_timestamp, observed_until,
+            cold_start_phase_plan, flow_evidence, decision_timestamp, observed_until, schedule,
         )
         service = (flow_evidence or {}).get("phase_service")
         permission = report.get("flow_dispatch")
@@ -292,6 +302,14 @@ def process_flow_intersection(cross_id, current_plan, road_config, hour,
             count = len(permission["phases"])
             state = permission["program"]
             try:
+                adaptive = (schedule or {}).get("adaptive_program")
+                if (adaptive and observed_until and state == schedule["program"]
+                        and str(forced_state_selector(str(cross_id), adaptive)) == adaptive):
+                    # 部分缺测时，仅在旧方案确实能安全微调时才换号；没有调整仍发平台原表。
+                    alternate = flow_dispatch_permission(adaptive, road_config[adaptive], observed_until,
+                                                         decision_timestamp, schedule=schedule_for_program(schedule, adaptive))
+                    if alternate["mode"] == "reference" and alternate["period"]["phase_times"] == plan[:count]:
+                        state, permission = adaptive, alternate
                 adjustment = adjust_phase_service(plan[:count], road_config[state], (static_programs or {}).get(state),
                                                   permission, service, observed_until, decision_timestamp)
             except (ValueError, TypeError, KeyError, NotImplementedError) as error:
@@ -300,7 +318,8 @@ def process_flow_intersection(cross_id, current_plan, road_config, hour,
                 adjustment = None
             if adjustment:
                 plan[:count], report["flow_dispatch"] = adjustment
-                report.update(timing_source="phase_service", base_timing_source=report.get("timing_source"))
+                plan[9] = int(state)
+                report.update(state=state, timing_source="phase_service", base_timing_source=report.get("timing_source"))
     else:
         plan, report = _process_legacy_flow_intersection(
             cross_id, current_plan, road_config, hour, forced_state_selector, schedule_loader,
