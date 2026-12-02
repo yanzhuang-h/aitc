@@ -236,6 +236,17 @@ class PlatformFlowCoverageTests(TestCase):
             ref = flow_dispatch_permission("1", REFERENCE, {}, FIXED_TIME)
             store.replace([frame()], batch_id="reference", flow_permissions={ROAD: ref})
             store.withdraw_unobserved({ROAD: {}}, FIXED_TIME)
+            self.assertTrue(store.snapshot())
+            # 即使新窗还没算完，当前配置已撤下的时段表也不能重发。
+            self.assertFalse(guard.allows(frame(), "reference", checked_at=FIXED_TIME))
+            live[ROAD]["1"] = REFERENCE
+            store.replace([frame()], batch_id="valid-reference", flow_permissions={ROAD: ref})
+            store.withdraw_unobserved({ROAD: {}}, FIXED_TIME)
+            self.assertTrue(guard.allows(frame(), "valid-reference", checked_at=FIXED_TIME))
+            store.withdraw_unobserved({ROAD: {}}, ref["valid_until"])
+            self.assertEqual(store.snapshot(), [])
+            store.replace([frame()], batch_id="removed", flow_permissions={ROAD: ref})
+            store.withdraw_unobserved({}, FIXED_TIME)
             self.assertEqual(store.snapshot(), [])
 
     def test_real_pipeline_keeps_healthy_neighbor_and_drops_invalid_final_reference(self):

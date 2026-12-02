@@ -139,7 +139,7 @@ def reference_period_at(config, phase_count, timestamp, program, slot):
         return local
     period = {**(local or {}), "start": slot["start"], "end": slot["end"],
               "phase_times": slot["phase_times"], "reference_source": "controller",
-              "controller_program": slot["program"], "stage_numbers": slot["stage_numbers"],
+              "controller_program": slot.get("controller_program", slot["program"]), "stage_numbers": slot["stage_numbers"],
               "schedule_id": "1"}
     if local:
         minute = datetime.fromtimestamp(timestamp, _BEIJING).strftime("%H:%M")

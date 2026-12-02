@@ -2,6 +2,11 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
+
+from app import paths
+from lib._local_json_store import write_json_object
+from lib.platform_timetable import compile_timetable
 
 from lib.data_ANS.raw_feedback_normalizer import (
     _complete_flow_window_green_runs,
@@ -96,6 +101,42 @@ class RawFeedbackNormalizerTests(unittest.TestCase):
                     self.assertEqual(sample["metadata"]["capacity_lane_indexes"], [2])
                     self.assertEqual(sample["metadata"]["excluded_blocked_lane_indexes"], [1])
                     self.assertEqual(sample["flow"][1:3], [0, 2])
+
+    def test_scheduled_chain_expands_learning_only_with_observed_discharges(self):
+        road = "1700035"
+        config = {road: {"jtll_ddbh": {"10": "U"}, "LaneNo": {"U": {"1": "1B"}},
+                         "phase": {"1": "U", "2": "D", "3": "L"}, "Cycle": [[1, 3]]}}
+        stages = [{"seqNo": i, "stageNo": i, "stageTime": 30} for i in (1, 2)]
+        base = 1_699_999_800
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            flow, lights, snapshot = root / "flow", root / "lights", root / "table"
+            write_json_object(snapshot, compile_timetable({road: {"4": stages}},
+                                                          {road: {"1": {"00:00": "4"}}}))
+            lights.write_text("\n".join(json.dumps({
+                "CrossId": road, "time": (base + offset) * 1000,
+                "curStageNo": "1" if (offset + 15) % 180 < 90 else "2",
+            }) for offset in range(-225, 820)))
+            passages = [json.dumps({"jtll_ddbh": "10", "ycsb_cdbh": 1,
+                                    "ycsb_xsfx": "1B", "ts": (base + offset) * 1000})
+                        for offset in (254, 434)]
+            with patch.object(paths, "CONTROLLER_TIMETABLE_PATH", snapshot):
+                for rows, expected in (([], 0), (passages, 1)):
+                    flow.write_text("\n".join(rows))
+                    observations, _ = normalize_raw_feedback(
+                        flow, lights, None, config, "2023-11-14", base, base + 599,
+                    )
+                    self.assertEqual(observations[0]["cycle_evidence"]["pattern_source"], "controller_timetable")
+                    candidates, stats = build_near_capacity_candidate_samples(observations)
+                    self.assertEqual(stats.get("accepted_samples", 0), expected)
+                    if expected:
+                        # 时段表填 30 秒，入池按实际灯态的 90 秒计。
+                        points = candidates["roads"][road]["directions"]["U"]
+                        self.assertEqual(list(points), ["90"])
+                        self.assertEqual(points["90"][0]["metadata"]["observed_controller_stage_chain"], ["1", "2"])
+                lights.write_text("")
+                observations, _ = normalize_raw_feedback(flow, lights, None, config, "2023-11-14", base, base + 599)
+                self.assertFalse(observations)
 
     def test_crossing_cycle_must_be_observed_consecutive_and_stable(self):
         from lib.data_ANS.cycle_quality import compress_stage_layers
