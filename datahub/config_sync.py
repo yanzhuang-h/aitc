@@ -27,9 +27,8 @@ class ConfigSyncManager:
             "intersection_result": NacosIntersectionResultConfigSync,
             "road_state": NacosRoadStateSync,
             "time_schedule": NacosTimeScheduleSync,
+            "controller_timetable": NacosControllerTimetableSync,
         }
-        if os.getenv("NACOS_CONTROLLER_NAMESPACE"):
-            factories["controller_timetable"] = NacosControllerTimetableSync
         selected = os.getenv("AITC_CONFIG_SYNC_TASKS", "").strip()
         names = [name.strip() for name in selected.split(",")] if selected else factories
         if set(names) - factories.keys():

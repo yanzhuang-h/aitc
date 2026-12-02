@@ -157,11 +157,28 @@ class PlatformTimetableTests(TestCase):
             del item["time"]
         self.assertEqual(cycle(), 0)
 
+    def test_default_sync_includes_the_timetable_in_the_existing_namespace_and_group(self):
+        cases = [
+            ({}, "public", "DEFAULT_GROUP"),
+            ({"NACOS_NAMESPACE": "ops", "NACOS_GROUP": "traffic"}, "ops", "traffic"),
+            ({"NACOS_NAMESPACE": "ops", "NACOS_CONTROLLER_NAMESPACE": ""}, "ops", "DEFAULT_GROUP"),
+        ]
+        for env, namespace, group in cases:
+            with self.subTest(env=env), patch.dict("os.environ", env, clear=True):
+                tasks = ConfigSyncManager().tasks
+                timetable = tasks["controller_timetable"]
+                self.assertEqual((timetable.namespace, timetable.group), (namespace, group))
+                self.assertEqual((tasks["road_state"].namespace, tasks["road_state"].group), (namespace, group))
+                self.assertEqual(timetable.path, self.snapshot)
+                self.assertFalse(timetable.start())
+
     def test_pair_is_atomic_and_only_selected_sync_task_starts_in_test_mode(self):
-        with patch.dict("os.environ", {"NACOS_CONTROLLER_NAMESPACE": "test-id",
+        with patch.dict("os.environ", {"NACOS_NAMESPACE": "production-id",
+                                      "NACOS_CONTROLLER_NAMESPACE": "test-id",
                                       "AITC_CONFIG_SYNC_TASKS": "controller_timetable"}):
             manager = ConfigSyncManager()
             self.assertEqual(list(manager.tasks), ["controller_timetable"])
+            self.assertEqual(manager.tasks["controller_timetable"].namespace, "test-id")
             sync = NacosControllerTimetableSync(self.snapshot)
         plan_doc = {"content": json.dumps(self.plans)}
         schedule_doc = {"content": json.dumps(self.schedules)}
