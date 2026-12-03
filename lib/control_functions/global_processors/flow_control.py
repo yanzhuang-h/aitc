@@ -6,7 +6,7 @@ from infra.logging import decision_batch_id
 
 from lib.controller_timetable import reference_period_at
 from lib.platform_timetable import resolve_timetable, schedule_for_program
-from lib.platform_flow_coverage import flow_dispatch_permission, missing_flow
+from lib.platform_flow_coverage import flow_dispatch_permission, missing_flow, recent_flow_experience
 from .phase_demand import adjust_phase_service
 from lib.data_ANS.phase_definitions import PHASE_DIRECTION_MAP
 from lib.road_groups import road_group
@@ -284,7 +284,8 @@ def _process_platform_intersection(cross_id, current_plan, road_config, hour,
 def process_flow_intersection(cross_id, current_plan, road_config, hour,
                               forced_state_selector, schedule_loader, *, cold_start_phase_plan=None,
                               flow_evidence=None, decision_timestamp=None, observed_until=None,
-                              allow_phase_adjustment=True, static_programs=None, resolved_timetable=None):
+                              allow_phase_adjustment=True, static_programs=None, resolved_timetable=None,
+                              history_context=None):
     original = list(current_plan)
     platform = uses_platform_phase_timing(cross_id)
     if platform:
@@ -297,8 +298,27 @@ def process_flow_intersection(cross_id, current_plan, road_config, hour,
         )
         service = (flow_evidence or {}).get("phase_service")
         permission = report.get("flow_dispatch")
-        if (allow_phase_adjustment and plan and permission
-                and service and not flow_evidence.get("input_issue") and flow_evidence.get("direction_vector") == original):
+        recent_gap = {}
+        if history_context is not None:
+            if plan and permission and flow_evidence and history_context.get("flow_window_seconds"):
+                state = permission["program"]
+                try:
+                    period = permission.get("period") or reference_period_at(
+                        road_config[state], len(permission["phases"]), decision_timestamp, state,
+                        permission.get("platform_schedule"),
+                    )
+                    recent_gap = recent_flow_experience(cross_id, history_context, permission, period,
+                                                       flow_evidence, observed_until, decision_timestamp)
+                except (ValueError, TypeError, KeyError, NotImplementedError):
+                    history_context.pop("recent_flow_experience", None)
+                if recent_gap:
+                    permission["recent_flow_gap"] = recent_gap
+            else:
+                history_context.pop("recent_flow_experience", None)
+        issue = (flow_evidence or {}).get("input_issue")
+        if (allow_phase_adjustment and plan and permission and service
+                and (not issue or (issue == "runtime_flow_data_empty" and recent_gap))
+                and flow_evidence.get("direction_vector") == original):
             count = len(permission["phases"])
             state = permission["program"]
             try:
@@ -311,7 +331,8 @@ def process_flow_intersection(cross_id, current_plan, road_config, hour,
                     if alternate["mode"] == "reference" and alternate["period"]["phase_times"] == plan[:count]:
                         state, permission = adaptive, alternate
                 adjustment = adjust_phase_service(plan[:count], road_config[state], (static_programs or {}).get(state),
-                                                  permission, service, observed_until, decision_timestamp)
+                                                  permission, service, observed_until if not issue else {}, decision_timestamp,
+                                                  recent_gap=recent_gap if state == report["state"] else None)
             except (ValueError, TypeError, KeyError, NotImplementedError) as error:
                 # 保留本路口原有的发送校验，单个过期或不一致的时段不能打断整批决策。
                 report["phase_service_error"] = str(error)

@@ -257,7 +257,7 @@ class PeriodicDecisionPipeline(LoggingMixin):
         self._info("extend_data_cache size: %s", self.cache.size(DataKind.EXTEND))
         observed_lanes = {road: {} for road in self.lambdas.intersection_list if uses_platform_phase_timing(road)}
         intersection_flow, flow_map, intersection_flow_duration2 = self._build_flow_data(recent_flow_data, observed_lanes)
-        observations = {}
+        observations, movement_times = {}, {}
         if observed_lanes:
             try:
                 cross_info = load_json_cached(CROSS_INFO_PATH)
@@ -267,7 +267,9 @@ class PeriodicDecisionPipeline(LoggingMixin):
             lane_count = len(self.lambdas.flow_map_single_intersection_lambda["pass"]["L"])
             window = self.cache.windows[DataKind.FLOW]
             for road, passages in observed_lanes.items():
-                observations[road] = flow_observed_until(passages, window, cross_info.get(road, {}), lane_count)
+                movement_times[road] = {}
+                observations[road] = flow_observed_until(passages, window, cross_info.get(road, {}), lane_count,
+                                                        movement_timestamps=movement_times[road])
             self.result_warehouse.withdraw_unobserved(observations, time.time())
         result_queue_length, queue_map = self._build_queue_data(recent_queue_data)
         stage_map = self._build_optional_data(recent_stage_data, self.data_processor.stage)
@@ -331,10 +333,26 @@ class PeriodicDecisionPipeline(LoggingMixin):
                         traces[submitted_id].fallback_reason.append("legacy:worker_failed")
                     self._error("Error processing intersection data: %s", error, exc_info=True)
 
+        heartbeat_monitor = getattr(self.datahub, "controller_heartbeats", None)
+        heartbeats = heartbeat_monitor.snapshot() if heartbeat_monitor and heartbeat_monitor.timeouts else {}
         for road, until in observations.items():
-            new_coordinate_set[road].pop("flow_dispatch", None)
-            new_coordinate_set[road]["flow_observed_until"] = until
-            new_coordinate_set[road]["flow_layout_sha256"] = sensor_layout_digest(cross_info.get(road, {}))
+            current = new_coordinate_set[road]
+            current.pop("recent_flow_experience", None)
+            heartbeat = heartbeats.get(road, {})
+            current["movement_last_passage"] = movement_times[road]
+            current.pop("heartbeat_valid_until", None)
+            if heartbeat.get("status") not in ("overdue", "waiting"):
+                if heartbeat.get("status") == "receiving":
+                    current["heartbeat_valid_until"] = heartbeat["last_heartbeat_received_at"] + heartbeat["timeout_seconds"]
+                current["flow_window_seconds"] = window
+                previous = self.last_coordinate_set.get(road, {}).get("recent_flow_experience")
+                if previous:
+                    current["recent_flow_experience"] = previous
+            else:
+                current.pop("flow_window_seconds", None)
+            current.pop("flow_dispatch", None)
+            current["flow_observed_until"] = until
+            current["flow_layout_sha256"] = sensor_layout_digest(cross_info.get(road, {}))
         self.last_coordinate_set = new_coordinate_set
         return result_map, online_map, overflow_map, extend_map
 

@@ -157,6 +157,14 @@ def reference_period_at(config, phase_count, timestamp, program, slot):
     return period
 
 
+def controller_period_start(period, timestamp):
+    """当前时段的起点，跨午夜的本地时段可以从前一天开始。"""
+    local = datetime.fromtimestamp(timestamp, _BEIJING)
+    hour, minute = map(int, period["start"].split(":"))
+    start = local.replace(hour=hour, minute=minute, second=0, microsecond=0)
+    return (start if start <= local else start - timedelta(days=1)).timestamp()
+
+
 def controller_period_end(period, timestamp):
     """本次命中时段的结束时刻，断线跨天后不能复用昨天同名时段的批次。"""
     local = datetime.fromtimestamp(timestamp, _BEIJING)
