@@ -161,7 +161,7 @@ def reference_period_at(config, phase_count, timestamp, program, slot, *, static
     period = {**(local or {}), "start": slot["start"], "end": slot["end"],
               "phase_times": greens, "reference_source": "controller",
               "controller_program": slot.get("controller_program", slot["program"]), "stage_numbers": slot["stage_numbers"],
-              "schedule_id": "1"}
+              "schedule_id": slot.get("schedule_id", "1")}
     if slot.get("fixed_only"):
         period["mode"] = "reference"
     if local:

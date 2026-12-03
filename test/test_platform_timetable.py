@@ -63,6 +63,37 @@ class PlatformTimetableTests(TestCase):
         for now in (FIXED_TIME - 2 * 3600, FIXED_TIME + 1800):
             self.assertIsNone(scheduled_period_at(ROAD, self.states, now))
 
+    def test_registered_schedule_two_drives_decision_and_rejects_a_stale_schedule_one(self):
+        from lib.platform_timetable import timetable_periods
+
+        road = "1700269"
+        self.plans[road] = {"1": STAGES, "4": STAGES}
+        self.schedules[road] = {"1": {"00:00": "1_21"}, "2": {"00:00": "4_21"},
+                                "5": {"00:00": "1_21"}}
+        write_json_object(self.cross, {road: {"phase": {"101": "LR", "102": "U"}}})
+        slot = self.publish()["roads"][road][0]
+        self.assertEqual((slot["schedule_id"], slot["program"]), ("2", "4"))
+        result, report = process_flow_intersection(
+            road, [0] * 10, self.states, 8, lambda _, state: state, Mock(),
+            observed_until={}, decision_timestamp=FIXED_TIME,
+        )
+        permit = report["flow_dispatch"]
+        self.assertEqual((result[-1], permit["period"]["schedule_id"]), (4, "2"))
+        frame = {"id": road, "programID": 4, "phase": [{"duration": v} for v in result[:2]]}
+        verify_flow_frame(road, frame, permit, FIXED_TIME, states=self.states)
+
+        snapshot = self.publish()
+        del snapshot["roads"][road][0]["schedule_id"]  # 旧快照只包含调度 1。
+        write_json_object(self.snapshot, snapshot)
+        self.assertFalse(timetable_periods(road))
+        self.assertIsNone(scheduled_period_at(road, self.states, FIXED_TIME))
+        with self.assertRaisesRegex(ValueError, "controller_schedule_changed"):
+            verify_flow_frame(road, frame, permit, FIXED_TIME, states=self.states)
+        del self.schedules[road]["2"]
+        snapshot = self.publish()
+        self.assertNotIn(road, snapshot["roads"])
+        self.assertIn("schedule 2", snapshot["issues"][road]["schedule"])
+
     def test_missing_flow_uses_same_program_and_final_gate_observes_live_changes(self):
         plan, report = self.decide()
         self.assertEqual(plan, [61, 42, 0, 0, 0, 0, 0, 0, 0, 4])

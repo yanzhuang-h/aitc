@@ -38,7 +38,10 @@ def _load_plan_overrides():
     return _PLAN_OVERRIDES_CACHE["data"]
 
 
-PLATFORM_ROAD_PROGRAMS = registered_platform_programs(_load_plan_overrides())
+_REGISTRATIONS = _load_plan_overrides()
+PLATFORM_ROAD_PROGRAMS = registered_platform_programs(_REGISTRATIONS)
+CONTROLLER_SCHEDULE_IDS = {road: str(entry["schedule_id"]) for road, entry in _REGISTRATIONS.items()
+                           if isinstance(entry, dict) and "schedule_id" in entry}
 PLATFORM_PHASE_ROAD_IDS |= frozenset(PLATFORM_ROAD_PROGRAMS)
 
 
