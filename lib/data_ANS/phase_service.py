@@ -20,7 +20,7 @@ FEEDBACK_MAX_AGE = 30
 def _phase_lanes(config, name, camera_counts, releases):
     """Map required lanes and identify which passages belong to this release."""
     movements = PHASE_DIRECTION_MAP.get(name, ())
-    lanes, idle_witnesses, pressure_witnesses = set(), set(), set()
+    lanes, idle_witnesses, pressure_witnesses = set(), set(), {}
     complete = True
     for approach in {m[0] for m in movements}:
         configured = config.get("LaneNo", {}).get(approach, {})
@@ -46,7 +46,7 @@ def _phase_lanes(config, name, camera_counts, releases):
             if lane_type in ("1A", "1B"):
                 # The approach FLOW map does not resolve different receiving
                 # movements on mixed lanes. Use dedicated lanes for extension.
-                pressure_witnesses.add(key)
+                pressure_witnesses[key] = approach + ("TL" if lane_type == "1A" else "")
             elif lane_type == "2A" and only_release:
                 idle_witnesses.add(key)
     return lanes, idle_witnesses, pressure_witnesses, complete
@@ -133,18 +133,24 @@ def _stage_observations(runs, live, layout, passages, reports, blocked, now):
              "residual_queue": False, "receiving_clear": False}
     idle, floor = longest, 0
     deadlines = []
+    queue_discharge = {}
     for lane in lanes:
         flow, queue = passages.get(lane, ()), reports.get(lane, ())
         blocked |= any(sample.blocked_reported for sample in queue)
         latest = queue[-1] if queue else None
         if latest and latest.maximum > 0 and (latest.second + FEEDBACK_MAX_AGE > now or latest.second >= runs[-1]["end"]):
             idle = 0
-        residual, empty, discharging = True, True, True
+        residual, empty, discharging, queue_decreased = True, True, True, True
         for item in runs:
             start, end = item["start"], item["end"]
             tail_start = max(start, end - QUEUE_END_SECONDS + 1)
             q_tail = [sample for sample in queue if tail_start <= sample.second <= end]
             residual = residual and bool(q_tail) and q_tail[-1].minimum > 0
+            # 两次实际放行中，同一专用车道的队列都明显消退，绿末仍有余队。
+            queue_decreased = queue_decreased and bool(q_tail) and q_tail[-1].clear_confirmed and any(
+                start <= sample.second < tail_start and sample.minimum > q_tail[-1].maximum
+                for sample in queue
+            )
             empty = empty and bool(q_tail) and all(sample.maximum == 0 for sample in q_tail)
             right = bisect_right(flow, end)
             if not right or flow[right - 1] < start:
@@ -159,6 +165,13 @@ def _stage_observations(runs, live, layout, passages, reports, blocked, now):
             if end - last >= QUEUE_END_SECONDS or tail_count < 2 or not q_tail or not q_tail[-1].clear_confirmed:
                 discharging = False
         stage["residual_queue"] |= residual
+        if (lane in pressure_witnesses and residual and queue_decreased and live and latest
+                and latest.minimum > 0 and latest.clear_confirmed
+                and live["start"] <= latest.second <= live["end"]):
+            deadline = latest.second + FEEDBACK_MAX_AGE
+            if deadline > now:
+                movement = pressure_witnesses[lane]
+                queue_discharge[movement] = max(queue_discharge.get(movement, 0), deadline)
         # A later passage in the same release brackets the latest quiet tail.
         # Mixed turning lanes additionally need actual empty end-of-stage QUEUE.
         current = bisect_right(flow, live["end"]) if live else 0
@@ -177,6 +190,8 @@ def _stage_observations(runs, live, layout, passages, reports, blocked, now):
     if complete and lanes and idle > 0 and not blocked and not stage["residual_queue"]:
         stage.update(idle_seconds=idle, service_floor_seconds=floor)
     stage["receiving_clear"] = bool(deadlines) and not blocked
+    if queue_discharge and not blocked:
+        stage["queue_discharge_until"] = queue_discharge
     return stage, max(deadlines, default=now)
 
 
@@ -231,4 +246,4 @@ def observe_phase_service(layers, cycles, patterns, clock, config, flow_map, *, 
             # A batch permitting an extension needs all three live signals:
             # stage feedback, current residual queue and explicit receiving state.
             valid_until = min(valid_until, last_source + FEEDBACK_MAX_AGE, deadline)
-    return {"phase_names": names, "stages": stages, "valid_until": valid_until}
+    return {"phase_names": names, "stage_numbers": list(pattern), "stages": stages, "valid_until": valid_until}

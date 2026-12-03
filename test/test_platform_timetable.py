@@ -155,6 +155,59 @@ class PlatformTimetableTests(TestCase):
             {"start": "07:00", "end": "09:00", "mode": "reference", "phase_times": [60, 43]}]})
         self.assertIsNone(self.decide()[0])
 
+    def test_recent_interruption_uses_matched_experience_and_expires_back_to_the_same_reference(self):
+        from lib.platform_flow_coverage import sensor_layout_digest
+        from phase_check import select_flow_frame
+
+        layout = json.loads(self.cross.read_text())[ROAD]
+        ctx = {"flow_layout_sha256": sensor_layout_digest(layout), "flow_window_seconds": 600,
+               "movement_last_passage": {"L": FIXED_TIME - 599}}
+        self.states["4"] = dict(STATE, controller_periods={"workday": [
+            {"start": "07:00", "end": "09:00", "max_total_green": 115}]})
+        vector = [44, 0, 66, 66] + [0] * 6
+        until = FIXED_TIME + 1
+        service = {"phase_names": ["LR", "U"], "stage_numbers": ["101", "102"],
+                   "stages": [{"residual_queue": True, "stage_seconds": 62,
+                               "queue_discharge_until": {"L": until + 12}}, {}],
+                   "valid_until": until + 60}
+
+        def decide(now, observed, *, version="table-a", current_service=None, context=None):
+            healthy = bool(observed)
+            evidence = {"direction_vector": vector if healthy else [0] * 10, "movement_flows": {"L": 10},
+                        "experience_revision": version, "input_issue": None if healthy else "runtime_flow_data_empty",
+                        "matched_green_times": {"L": 63} if healthy else {}, "phase_service": current_service}
+            return process_flow_intersection(
+                ROAD, evidence["direction_vector"], self.states, 8, lambda _, s: s, Mock(),
+                decision_timestamp=now, observed_until=observed, flow_evidence=evidence,
+                history_context=ctx if context is None else context,
+            )
+        full = {m: until for m in ("L", "R", "U")}
+        self.assertEqual(decide(FIXED_TIME, full)[1]["flow_dispatch"]["mode"], "observed_flow")
+        history = dict(ctx)
+        plan, report = decide(until + 2, {}, current_service=service)
+        permit = report["flow_dispatch"]
+        self.assertEqual((plan[:2], plan[9], permit["historical_movements"]), ([63, 42], 4, ["L"]))
+        self.assertEqual(permit["valid_until"], until + 12)
+        permit["flow_layout_sha256"] = ctx["flow_layout_sha256"]
+        frame = {"id": ROAD, "programID": 4, "phase": [{"duration": v} for v in plan[:2]]}
+        with patch("phase_check.CROSS_INFO_PATH", self.cross):
+            verify_flow_frame(ROAD, frame, permit, until + 3, states=self.states)
+            restored, _ = select_flow_frame(ROAD, frame, permit, until + 12, states=self.states)
+            self.assertEqual([s["duration"] for s in restored["phase"]], [61, 42])
+        for options in ({"context": {}}, {"context": {**history, "flow_layout_sha256": "changed"}},
+                        {"version": "table-b", "context": dict(history)},
+                        {"current_service": dict(service, stage_numbers=["103", "102"]), "context": dict(history)},
+                        {"current_service": None, "context": dict(history)}):
+            kwargs = {"current_service": service, **options}
+            self.assertEqual(decide(until + 3, {}, **kwargs)[0][:2], [61, 42])
+        later = until + 104
+        _, late = decide(later, {}, current_service={**service, "valid_until": later + 30},
+                         context=dict(history))
+        self.assertNotIn("recent_flow_gap", late["flow_dispatch"])
+        self.assertEqual(late["flow_dispatch"]["mode"], "reference")
+        self.assertEqual(decide(until + 4, {m: until + 60 for m in full})[1]["flow_dispatch"]["mode"], "observed_flow")
+        self.assertIsNone(decide(FIXED_TIME + 1800, {}, context=dict(history))[0])
+
     def test_newly_registered_road_only_uses_current_verified_stages(self):
         road = "9876543"
         self.plans[road] = self.plans[ROAD]
@@ -190,6 +243,74 @@ class PlatformTimetableTests(TestCase):
             write_json_object(self.cross, {road: {"phase": {"101": "LR"}}})
             with self.assertRaises(ValueError):
                 verify_flow_frame(road, frame, permission, FIXED_TIME, states=states)
+
+    def test_running_pipeline_uses_only_recent_measured_experience_after_passages_stop(self):
+        from datahub.classifier import DataKind
+        from lib.data_ANS import flow_allocator_shadow as shadow
+        from test.fixtures.v2_acceptance import acceptance_application
+        from test.fixtures.v2_baseline_controller import isolated_runtime
+
+        config = {"phase": {"101": "LR", "102": "U"}, "Cycle": [[101, 102]],
+                  "jtll_ddbh": {"110128": "L", "110129": "R"},
+                  "LaneNo": {"L": {"1": "1B"}, "R": {"1": "1B"}}}
+        write_json_object(self.cross, {ROAD: config})
+        states_path = self.cross.with_name("road.json")
+        self.states["4"] = dict(STATE, controller_periods={"workday": [
+            {"start": "07:00", "end": "09:00", "max_total_green": 115}]})
+        states = json.loads(paths.ROAD_INFO_PATH.read_text(encoding="utf-8-sig"))
+        states[ROAD] = self.states
+        write_json_object(states_path, states)
+        experience = {ROAD: {"L": {"63": [0, 500, 0, 0, 0, 0, 0]}}}
+
+        with (
+            isolated_runtime(mode="new"),
+            patch.dict("os.environ", {"AITC_FLOW_ALLOCATOR_PILOT_ROADS": ROAD,
+                                      "AITC_FLOW_ALLOCATOR_SHADOW_CROSS_INFO": str(self.cross)}),
+            patch.object(paths, "ROAD_INFO_PATH", states_path),
+            patch("runtime.decision_pipeline.CROSS_INFO_PATH", self.cross),
+            patch("phase_check.CROSS_INFO_PATH", self.cross),
+            patch.object(shadow, "load_experience_table", return_value=experience),
+            acceptance_application() as (app, _),
+        ):
+            pipeline = app.decision_pipeline
+            cache = pipeline.cache
+            cycle = [101] * 62 + [102] * 42
+            last_stage_time = FIXED_TIME - 600
+
+            def batch(now, *, flow=False, queue=False):
+                nonlocal last_stage_time
+                first = now - (4 + 2 * len(cycle) + 8) + 1
+                for ts in range(last_stage_time + 1, now + 1):
+                    stage = cycle[(ts - first - 4) % len(cycle)]
+                    cache.add(DataKind.EXTEND, {"CrossId": ROAD, "curStageNo": str(stage),
+                                                "time": ts * 1000}, timestamp=ts)
+                last_stage_time = now
+                if flow:
+                    for offset in (10, 60, 116, 165, 215):
+                        ts = first + offset
+                        cache.add(DataKind.FLOW, {"jtll_ddbh": "110128", "ycsb_cdbh": 1,
+                                                 "ts": ts * 1000}, timestamp=ts)
+                if queue:
+                    for offset, size in ((6, 8), (65, 3), (110, 8), (169, 3), (215, 4)):
+                        ts = first + offset
+                        cache.add(DataKind.QUEUE, {"jtll_ddbh": "110128", "start_time": ts * 1000,
+                                  "car_nums": [{"ycsb_cdbh": 1, "queue": size, "all": 9,
+                                                "downstream_blocked": False}]}, timestamp=ts)
+                with patch("time.time", return_value=now):
+                    payloads = pipeline.run_once()
+                plan = next(p["additional"]["tlLogic"] for p in payloads if p["additional"]["tlLogic"]["id"] == ROAD)
+                return [p["duration"] for p in plan["phase"]], pipeline.last_coordinate_set[ROAD]
+
+            _, healthy = batch(FIXED_TIME, flow=True)
+            self.assertEqual(healthy["platform_flow_evidence"]["matched_green_times"], {"L": 63})
+            self.assertEqual(healthy["recent_flow_experience"]["movements"]["L"]["green"], 63)
+            gap_at = FIXED_TIME + 6 * len(cycle)  # 过车窗口届满，灯态仍逐秒上报。
+            greens, interrupted = batch(gap_at, queue=True)
+            self.assertEqual(interrupted["flow_dispatch"]["historical_movements"], ["L"])
+            self.assertEqual(greens, [63, 42])
+            greens, expired = batch(gap_at + len(cycle), queue=True)
+            self.assertEqual(expired["flow_dispatch"]["mode"], "reference")
+            self.assertEqual(greens, [61, 42])
 
     def test_real_pipeline_publishes_and_rechecks_a_fixed_timetable_program(self):
         from test.fixtures.v2_acceptance import acceptance_application

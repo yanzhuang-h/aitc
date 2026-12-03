@@ -437,8 +437,15 @@ def select_pilot_schedule(
                     if record["cold_start"]["status"] == "insufficient_stable_stage_feedback" else None
                 ),
             }
+            evidence = coordinate_set["platform_flow_evidence"]
+            evidence["experience_revision"] = record.get("experience_road_sha256")
+            if record.get("selected_schedule_source") == "new" and record.get("quality_passed"):
+                evidence["matched_green_times"] = {
+                    direction: row["table_green_time"] for direction, row in record["decisions"].items()
+                    if row.get("status") == "matched_capacity_threshold" and row.get("requested_flow", 0) > 0
+                }
             if "phase_service" in record:
-                coordinate_set["platform_flow_evidence"]["phase_service"] = record["phase_service"]
+                evidence["phase_service"] = record["phase_service"]
         if record.get("selected_schedule_source") != "new":
             return selected
         cold = record["cold_start"]

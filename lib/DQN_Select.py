@@ -194,7 +194,7 @@ def DQN_select(
     if cross_id in Cross_Video:
         if uses_platform_phase_timing(cross_id):
             context = {}
-            if flow_map_single_intersection and extend_map_single_intersection:
+            if extend_map_single_intersection and (flow_map_single_intersection or queue_map_single_intersection):
                 context["phase_service_inputs"] = {"as_of": current_time, "queue_map": queue_map_single_intersection,
                                                    "overflow_map": overflowMap}
             return DQN_select_online(

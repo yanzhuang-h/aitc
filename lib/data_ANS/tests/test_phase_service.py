@@ -81,6 +81,23 @@ class PhaseServiceTest(TestCase):
         self.now = source + 30
         self.assertIsNone(self.evidence())
 
+    def test_queue_only_discharge_requires_two_observed_releases_and_current_downstream_clear(self):
+        self.flow.clear()
+        for start, end in zip((FIRST, SECOND), ENDS):
+            self.queued("U", start + 1, 8, downstream_blocked=False)
+            self.queued("U", end, 3, downstream_blocked=False)
+        self.queued("U", LIVE + 2, 4, downstream_blocked=False)
+        service = self.evidence()
+        self.assertEqual(service["stage_numbers"], ["1", "2"])
+        stage = service["stages"][0]
+        self.assertFalse(stage["receiving_clear"])
+        self.assertEqual(stage["queue_discharge_until"], {"U": START + LIVE + 2 + 30})
+        self.queued("D", LIVE + 2, 1, downstream_blocked=True)
+        self.assertNotIn("queue_discharge_until", self.evidence()["stages"][0])
+        self.queue.pop()
+        self.queue.pop(0)  # 第一轮没有队列消退证据。
+        self.assertNotIn("queue_discharge_until", self.evidence()["stages"][0])
+
     def test_queue_and_downstream_expire_before_spare_green(self):
         self.terminal_traffic(downstream_blocked=False)
         evidence = self.evidence()

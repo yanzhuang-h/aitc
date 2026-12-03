@@ -46,20 +46,28 @@ def _ordered_stages(phases, service, now):
 
 
 def phase_service_baseline(permission):
+    baseline = dict(permission)
+    baseline.pop("historical_movements", None)
     return {
-        **permission,
+        **baseline,
         "mode": permission["baseline_mode"],
         "valid_until": permission["baseline_valid_until"],
         "checked_greens": permission["baseline_greens"],
     }
 
 
-def adjust_phase_service(greens, config, static, permission, service, observed_until, now):
+def adjust_phase_service(greens, config, static, permission, service, observed_until, now, *, recent_gap=None):
     """返回已授权的新绿时与发送依据。无可靠调整空间时原方案继续。"""
     phases = permission["phases"]
     stages = _ordered_stages(phases, service, now)
     if stages is None:
         return None
+    if recent_gap:
+        numbers = service.get("stage_numbers", [])
+        offset = matching_phase_offsets(phases, service["phase_names"])[0]
+        aligned = numbers[-offset:] + numbers[:-offset] if offset else numbers
+        if not aligned or aligned != (permission.get("platform_schedule") or {}).get("stage_numbers"):
+            recent_gap = None
     period = permission.get("period") or reference_period_at(
         config, len(phases), now, permission.get("program"), permission.get("platform_schedule"),
     )
@@ -82,12 +90,13 @@ def adjust_phase_service(greens, config, static, permission, service, observed_u
     adjusted = list(greens)
     requests = []
     expiries = []
+    historical = {}
     for i, (phase, stage) in enumerate(zip(phases, stages)):
         missing, _, _ = missing_flow([phase], observed_until, now)
         reporting = [
             observed_until[m] for m in PHASE_DIRECTION_MAP[phase] if observed_until.get(m, 0) > now
         ]
-        if not reporting:
+        if not reporting and not recent_gap:
             continue
         idle = stage.get("idle_seconds", 0)
         served = stage.get("service_floor_seconds")
@@ -95,7 +104,7 @@ def adjust_phase_service(greens, config, static, permission, service, observed_u
         queued = stage.get("residual_queue") is True
         if (
             band == "off_peak"
-            and not missing
+            and reporting and not missing
             and not queued
             and type(idle) is int
             and idle > 0
@@ -106,11 +115,31 @@ def adjust_phase_service(greens, config, static, permission, service, observed_u
             if cut > 0:
                 adjusted[i] -= cut
                 expiries.extend(reporting)
-        if queued and stage.get("receiving_clear") is True and type(duration) is int and duration > 0:
-            target = min(highs[i], greens[i] + MAX_GREEN_STEP_SECONDS, duration + MAX_GREEN_STEP_SECONDS)
-            if target > greens[i]:
-                requests.append((i, target))
-                expiries.extend(reporting)
+        if not queued or type(duration) is not int or duration <= 0:
+            continue
+        target = min(highs[i], greens[i] + MAX_GREEN_STEP_SECONDS, duration + MAX_GREEN_STEP_SECONDS)
+        if target <= greens[i]:
+            continue
+        if reporting and stage.get("receiving_clear") is True:
+            requests.append((i, target))
+            expiries.extend(reporting)
+        elif recent_gap and permission["mode"] == "reference":
+            # 最近一次经验只确定加时上限。断流后仍须有当期排队、放行和下游反馈。
+            choices = []
+            for movement, deadline in stage.get("queue_discharge_until", {}).items():
+                point = recent_gap.get(movement)
+                if (not point or movement not in PHASE_DIRECTION_MAP[phase]
+                        or sum(movement in PHASE_DIRECTION_MAP[p] for p in phases) != 1):
+                    continue
+                until = min(point["valid_until"], deadline)
+                seconds = min(target, point["green"])
+                if until > now and seconds > greens[i]:
+                    choices.append((seconds, until, movement))
+            if choices:
+                seconds, until, movement = max(choices)
+                requests.append((i, seconds))
+                expiries.append(until)
+                historical[i] = movement
 
     # 同时有多个受压方向时轮流分配。先用空放节省的秒数，再动用核准的总量余量。
     for _ in range(MAX_GREEN_STEP_SECONDS):
@@ -125,9 +154,11 @@ def adjust_phase_service(greens, config, static, permission, service, observed_u
     expires = min(permission["valid_until"], service["valid_until"], *expiries)
     if period:
         expires = min(expires, controller_period_end(period, now))
+    used_history = [movement for i, movement in historical.items() if adjusted[i] > greens[i]]
     return adjusted, {
         **permission,
         "mode": "phase_service",
+        **({"historical_movements": used_history} if used_history else {}),
         "valid_until": expires,
         "period": period,
         "traffic_period": band,

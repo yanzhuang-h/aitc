@@ -1385,7 +1385,7 @@ def coordinate(result_action_map, coordinate_map_set, online_data_map, OverFlow,
             observed_until=observed_until,
             allow_phase_adjustment=corridors_known and Cross_id not in green_wave_cross_ids,
             static_programs=static_by_road.get(Cross_id),
-            resolved_timetable=resolved,
+            resolved_timetable=resolved, history_context=coordinate_info,
         )
         permission = flow_report.get("flow_dispatch")
         if permission is not None:

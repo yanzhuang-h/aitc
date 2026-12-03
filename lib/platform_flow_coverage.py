@@ -6,6 +6,7 @@ import json
 from lib.controller_timetable import (
     reference_period_at,
     controller_period_end,
+    controller_period_start,
     effective_period_bounds,
     validate_fixed_reference,
 )
@@ -21,7 +22,7 @@ def sensor_layout_digest(config):
     return sha256(json.dumps(layout, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
-def flow_observed_until(last_passages, window_seconds, cross_config, lane_count):
+def flow_observed_until(last_passages, window_seconds, cross_config, lane_count, *, movement_timestamps=None):
     """只用实际进入配时窗口的过车。无车道映射或没有观测时不能证明零流量。"""
     if not isinstance(cross_config, dict):
         return {}
@@ -34,22 +35,30 @@ def flow_observed_until(last_passages, window_seconds, cross_config, lane_count)
         or any(not isinstance(entry, dict) for entry in lanes.values())
     ):
         return {}
-    last_by_camera = {}
+    last_by_camera, last_by_lane = {}, {}
     for (camera, approach, lane), timestamp in last_passages.items():
         lane_type = lanes.get(approach, {}).get(str(lane))
         if cameras.get(camera) == approach and classify_lane_type(lane_type)["control"] != "unverified":
             last_by_camera[camera] = max(last_by_camera.get(camera, 0), timestamp)
+            if movement_timestamps is not None:
+                key = (approach, lane)
+                last_by_lane[key] = max(last_by_lane.get(key, 0), timestamp)
 
     by_approach = {}
     for camera, approach in cameras.items():
         last = last_by_camera.get(camera)
         by_approach.setdefault(approach, []).append(last + window_seconds if last is not None else 0)
-    return {
-        movement: min(deadlines)
-        for approach, deadlines in by_approach.items()
-        for movement in (approach, approach + "TL")
-        if configured_movement_lane_policy(cross_config, movement, lane_count)["eligible"]
-    }
+    coverage = {}
+    for approach, deadlines in by_approach.items():
+        for movement in (approach, approach + "TL"):
+            eligible = configured_movement_lane_policy(cross_config, movement, lane_count)["eligible"]
+            if eligible:
+                coverage[movement] = min(deadlines)
+                if movement_timestamps is not None:
+                    last = max((last_by_lane.get((approach, lane), 0) for lane in eligible), default=0)
+                    if last:
+                        movement_timestamps[movement] = last
+    return coverage
 
 
 def missing_flow(phases, observed_until, now):
@@ -67,6 +76,47 @@ def missing_flow(phases, observed_until, now):
                 missing.add(approach)
             deadlines.append(expiry)
     return sorted(missing), sorted(unmapped), min(deadlines, default=None)
+
+
+def recent_flow_experience(road, context, permission, period, evidence, observed_until, now):
+    """每个方向只保留当期实测需求命中的经验点，过车窗口结束后最多再参考一轮。"""
+    previous = context.pop("recent_flow_experience", {})
+    window = context.get("flow_window_seconds")
+    layout = context.get("flow_layout_sha256")
+    revision = evidence.get("experience_revision")
+    if (not window or not layout or not revision or not period or not period.get("phase_times")
+            or period.get("mode") == "reference" or permission.get("mode") not in ("observed_flow", "reference")):
+        return {}
+    key = [str(road), permission["program"], permission["phases"], permission.get("platform_schedule"),
+           period, layout, revision, window]
+    entries = {}
+    if isinstance(previous, dict) and previous.get("key") == key and previous["as_of"] <= now:
+        entries = {m: point for m, point in previous["movements"].items() if now < point["valid_until"]}
+    start, end = controller_period_start(period, now), controller_period_end(period, now)
+    matched = evidence.get("matched_green_times", {})
+    cycle = sum(period["phase_times"])
+    for movement, deadline in observed_until.items():
+        if deadline <= now:
+            continue
+        old = entries.get(movement)
+        source = context.get("movement_last_passage", {}).get(movement)
+        if old and (source is None or source == old["source_at"]):
+            continue  # 其他车道新来车不能延长这个经验点。
+        entries.pop(movement, None)
+        target = matched.get(movement)
+        if (type(target) is int and target > 0 and not evidence.get("input_issue")
+                and source is not None and start <= now - window <= source <= now):
+            entries[movement] = {"green": target, "source_at": source, "coverage_until": deadline,
+                                 "valid_until": min(end, min(deadline, source + window) + cycle)}
+    if entries:
+        context["recent_flow_experience"] = {"key": key, "as_of": now, "movements": entries}
+    gaps = {m: point for m, point in entries.items()
+            if max(point["coverage_until"], observed_until.get(m, 0)) <= now}
+    heartbeat_deadline = context.get("heartbeat_valid_until")
+    if heartbeat_deadline is not None:
+        gaps = {m: {**p, "valid_until": min(p["valid_until"], heartbeat_deadline)}
+                for m, p in gaps.items() if now < heartbeat_deadline}
+    return gaps
 
 
 def flow_dispatch_permission(program, config, observed_until, now, *, schedule=None):
