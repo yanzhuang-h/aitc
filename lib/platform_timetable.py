@@ -9,7 +9,7 @@ from lib import cross_info_functions
 from lib.control_functions.global_processors.phase_adapter import phase_bounds
 from lib.data_ANS.experience_reader import load_json_cached
 from lib.data_ANS.phase_definitions import PHASE_DIRECTION_MAP
-from lib.controller_timetable import effective_period_bounds, validate_fixed_reference
+from lib.controller_timetable import bounded_reference_greens, controller_period_at, effective_period_bounds
 from lib.intersection_strategy import program_id_override, uses_platform_phase_timing
 
 
@@ -112,8 +112,8 @@ def observation_patterns(patterns, phases, periods, start, end):
     return sorted([*patterns, stages], key=len, reverse=True)
 
 
-def _complete_active_program(road, programs, chains, slot, directions, static_programs):
-    """只复用相同物理阶段的约束。缺少可调范围时，绿时锁定为平台原值。"""
+def _complete_active_program(road, programs, chains, slot, directions, static_programs, timestamp):
+    """只借用同一路口、同一阶段链的边界。未核准可调范围的阶段锁定为平台原值。"""
     program = slot["program"]
     indexes = {str(i) for i in range(len(directions))}
     rules = static_programs.get(program, {})
@@ -139,17 +139,18 @@ def _complete_active_program(road, programs, chains, slot, directions, static_pr
         # 旧版完整车流下可用这一已登记方案自适应；其可调权限只对原编号有效。
         if not rules and str(program_id_override(road)) == source:
             origin["adaptive_program"] = source
-    elif complete_rules:
-        lows, highs = zip(*(rules[str(i)] for i in range(len(directions))))
     else:
-        lows = highs = slot["phase_times"]
+        lows, highs = zip(*(rules.get(str(i), (green, green))
+                            for i, green in enumerate(slot["phase_times"])))
 
     lows, highs = effective_period_bounds(lows, highs, rules)
     state = {**state, "min_pass_time": lows, "max_pass_time": highs}
     _, lows, highs = phase_bounds(state)
-    if not complete_rules:
-        validate_fixed_reference(slot["phase_times"], lows, highs)
-        state = {**state, "min_pass_time": slot["phase_times"], "max_pass_time": slot["phase_times"]}
+    if not complete_rules and lows != highs:
+        periods = state.get("controller_periods")
+        local = controller_period_at(periods, len(directions), timestamp) if periods else None
+        greens = bounded_reference_greens(slot["phase_times"], lows, highs, period=local)
+        state = {**state, "min_pass_time": greens, "max_pass_time": greens}
     return {**programs, program: state}, {**slot, **origin}
 
 
@@ -177,7 +178,7 @@ def resolve_timetable(road, programs, timestamp, static_programs=None):
         if not uses_platform_phase_timing(road):
             return programs, None
         return _complete_active_program(road, programs, snapshot.get("stage_chains", {}).get(road, {}),
-                                        slot, directions, static_programs or {})
+                                        slot, directions, static_programs or {}, timestamp)
     except (KeyError, IndexError, TypeError, ValueError, OSError):
         return programs, None
 

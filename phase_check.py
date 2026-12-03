@@ -260,7 +260,7 @@ def verify_flow_frame(road, plan, permission, now, *, states=None, static=None):
         raise ValueError("flow_dispatch_phases_changed")
     if permission["mode"] in ("observed_flow", "phase_service"):
         if permission["mode"] == "phase_service":
-            period = reference_period_at(state, len(phases), now, program, schedule)
+            period = reference_period_at(state, len(phases), now, program, schedule, static=static)
             if period != permission["period"] or traffic_period_at(period, now) != permission["traffic_period"]:
                 raise ValueError("phase_service_period_changed")
         try:
@@ -292,7 +292,7 @@ def verify_flow_frame(road, plan, permission, now, *, states=None, static=None):
         raise ValueError("unknown_flow_permission")
     if now >= permission["valid_until"]:
         raise ValueError("controller_reference_expired")
-    period = reference_period_at(state, len(phases), now, program, schedule)
+    period = reference_period_at(state, len(phases), now, program, schedule, static=static)
     if period != permission["period"]:
         raise ValueError("controller_reference_changed")
     lows, highs = effective_period_bounds(lows, highs, static, period.get("min_phase_times"))
