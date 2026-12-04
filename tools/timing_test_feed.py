@@ -47,7 +47,7 @@ def deliver(entries, ingest, state, position, logger, ingest_http=None):
                 receiver = ingest_http if source == "http" else ingest
                 if receiver is None:
                     raise ValueError("HTTP receiver unavailable")
-                receiver(payload)  # advance only after the original receiver returns
+                receiver(payload)  # 接收完成后再记录进度，异常重启允许重读尚未记账的一条。
             except (ValueError, TypeError, KeyError) as exc:
                 error = type(exc).__name__
         if error:
@@ -87,7 +87,7 @@ def main():
         parser.error("--lane and --dispatch-config must be supplied together")
     routes = None
     if args.dispatch_config:
-        # The test wrapper can be newer than the pinned production comparison checkout.
+        # 测试工具与运行版固定的生产源码可以使用不同版本。
         sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
         from tools.timing_test_dispatch import DispatchRoutes
         routes = DispatchRoutes(json.loads(args.dispatch_config.read_text()))

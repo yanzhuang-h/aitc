@@ -1,4 +1,4 @@
-"""Test-host input, offline timing samples and optional dispatch to the test receiver."""
+"""测试平台共用输入、离线配时样本和按路口选发。"""
 from __future__ import annotations
 
 import argparse
@@ -53,24 +53,59 @@ def pick(data, fields):
 
 
 class LiveInput:
-    """Spool the original input for both instances. The redacted replay sample stays separate."""
+    """两版共用的原始输入缓冲。独立的回放样本只保留配时字段。"""
     def __init__(self, root, sample):
         self.root = root
         self.sample = sample
         self.lock = threading.Lock()
         self.root.mkdir(mode=0o750, parents=True, exist_ok=True)
+        self.current = max((p.name for p in root.glob("capture-*.jsonl")), default="")
+        self.last_cleanup = None
+
+    def prune_consumed(self):
+        # 两条读取进度都越过文件后才回收。任一实例离线时保留它未读的输入。
+        try:
+            names = [json.loads((self.root / "positions" / lane / "cursor.json").read_text())["file"]
+                     for lane in ("run", "dev")]
+        except (OSError, ValueError, TypeError, KeyError):
+            return
+        if not all(isinstance(name, str) and Path(name).name == name and
+                   name.startswith("capture-") and name.endswith(".jsonl") and
+                   (self.root / name).is_file() for name in names):
+            return
+        boundary = min(names + [self.current])
+        for path in self.root.glob("capture-*.jsonl"):
+            if path.name < boundary:
+                path.unlink(missing_ok=True)
 
     def append(self, source, raw):
         payload = json.loads(raw)
         if not isinstance(payload, (dict, list)):
             raise ValueError("Expected an object or an array")
+        if isinstance(payload, list) and not all(isinstance(row, dict) for row in payload):
+            valid = [row for row in payload if isinstance(row, dict)]
+            logging.warning("live_input_invalid_rows count=%d", len(payload) - len(valid))
+            if not valid:
+                raise ValueError("No valid input rows")
+            payload = valid
         with self.lock:
             now = datetime.now(timezone.utc)
-            path = self.root / f"capture-{now:%Y-%m-%d}.jsonl"
+            self.current = max(self.current, f"capture-{now:%Y-%m-%d}.jsonl")
             record = {"source": source, "received_at": now.isoformat(), "payload": payload}
             line = json.dumps(record, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
-            with path.open("a", encoding="utf-8") as stream:
-                stream.write(line + "\n")
+            clock = time.monotonic()
+            if self.last_cleanup is None or clock - self.last_cleanup >= 3600:
+                try:
+                    self.prune_consumed()
+                except OSError as exc:
+                    logging.warning("live_input_cleanup_failed error=%s", type(exc).__name__)
+                self.last_cleanup = clock
+            with (self.root / self.current).open("a+b") as stream:
+                if stream.tell():
+                    stream.seek(-1, 2)
+                    if stream.read(1) != b"\n":
+                        stream.write(b"\n")
+                stream.write(line.encode("utf-8") + b"\n")
         try:
             self.sample.append(source, raw)
         except (OSError, ValueError, TypeError) as exc:
@@ -192,9 +227,9 @@ def main():
     serve = commands.add_parser("capture", help="listen on loopback for a mirrored feed")
     serve.add_argument("--road", required=True)
     serve.add_argument("--upstream-id")
-    serve.add_argument("--output", required=True, type=Path, help="redacted replay sample directory")
-    serve.add_argument("--live-input", type=Path, help="private input shared by both live instances")
-    serve.add_argument("--dispatch-config", type=Path, help="test-only lane assignments and HTTP target")
+    serve.add_argument("--output", required=True, type=Path, help="只含配时字段的回放样本目录")
+    serve.add_argument("--live-input", type=Path, help="两版共用的原始输入缓冲目录")
+    serve.add_argument("--dispatch-config", type=Path, help="两版下发路口及测试接收地址")
     serve.add_argument("--tcp-port", type=int, default=65432)
     serve.add_argument("--http-port", type=int, default=18089)
     snap = commands.add_parser("freeze", help="prepare a sensor-clock input for runtime.replay")

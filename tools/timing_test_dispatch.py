@@ -1,4 +1,4 @@
-"""Forward final AITC wire frames from test lanes to the configured HTTP receiver."""
+"""按测试实例的路口名单，将通过原有校验的最终报文发给配置的 HTTP 地址。"""
 from __future__ import annotations
 
 import http.client
@@ -17,13 +17,17 @@ class DispatchRoutes:
         self.url = urlsplit(config["dispatch"]["url"])
         if self.url.scheme not in ("http", "https") or not self.url.hostname or self.url.fragment:
             raise ValueError("invalid timing plan URL")
+        if self.url.port == 0:
+            raise ValueError("invalid timing plan port")
         self.ports = {lane: int(config[f"{lane}_tcp_port"]) for lane in LANES}
+        if any(not 1 <= port <= 65535 for port in self.ports.values()):
+            raise ValueError("invalid lane TCP port")
         if len(set(self.ports.values())) != len(LANES):
             raise ValueError("each lane needs its own TCP port")
         self.owners = {}
         for lane in LANES:
             roads = config["dispatch"][lane]
-            if not isinstance(roads, list):
+            if not isinstance(roads, list) or not roads:
                 raise ValueError(f"expected a list of road IDs for {lane}")
             for road in roads:
                 if not isinstance(road, str) or not road.isascii() or not road.isdigit():
@@ -75,7 +79,7 @@ class DispatchRoutes:
 
 
 def forward_lane(routes, lane, stop):
-    """Subscribe like a platform TCP client. Each native broadcast is already time-checked."""
+    """跟随生产广播周期订阅，每一帧都经过对应实例的时段校验。"""
     while not stop.is_set():
         try:
             with socket.create_connection(("127.0.0.1", routes.ports[lane]), timeout=3) as sock:
@@ -94,7 +98,7 @@ def forward_lane(routes, lane, stop):
                         try:
                             outcome, status, code, request, reason = routes.post(line.rstrip(b"\r\n"))
                         except (OSError, http.client.HTTPException) as exc:
-                            # A timeout may follow acceptance. Never resend an ambiguous POST.
+                            # 超时可能发生在对方已接收之后。等待下一轮有效广播，避免补发旧配时。
                             LOG.warning("plan_delivery lane=%s road=%s result=unknown error=%s",
                                         lane, road, type(exc).__name__)
                         else:

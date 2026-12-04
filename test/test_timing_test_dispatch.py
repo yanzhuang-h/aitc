@@ -57,6 +57,39 @@ class TestLiveTimingRoutes(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "duplicate"):
             DispatchRoutes(conf)
 
+    def test_mixed_input_survives_partial_lines_and_spool_prunes_only_after_both_readers(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "live"
+            root.mkdir()
+            past = root / "capture-2000-01-01.jsonl"
+            past.write_text("{}\n")
+            future = root / "capture-9999-01-01.jsonl"
+            future.write_bytes(b'{"payload":')
+            writer = LiveInput(root, IntersectionFeed(Path(tmp) / "sample", "101", ["a"]))
+            pos = {"file": "", "offset": 0, "count": 0}
+            with self.assertLogs(level="WARNING"):
+                writer.append("tcp", json.dumps([{}, None, {"second": 2}]))
+            rows = read_batch(root, {**pos, "file": future.name})
+            self.assertIsNone(rows[0][2])
+            self.assertEqual(rows[1][2], [{}, {"second": 2}])
+            self.assertEqual(len(list(root.glob("capture-*.jsonl"))), 2)
+            for lane in ("run", "dev"):
+                checkpoint = root / "positions" / lane / "cursor.json"
+                checkpoint.parent.mkdir(parents=True)
+                checkpoint.write_text(json.dumps({**pos, "file": future.name}))
+                writer.prune_consumed()
+                self.assertEqual(past.exists(), lane == "run")
+            self.assertTrue(future.is_file())
+
+    def test_invalid_ports_and_empty_assignments_fail_at_startup(self):
+        for url in ("http://localhost:word/plans", "http://localhost:0/plans", "http://localhost:65536/plans"):
+            with self.subTest(url=url), self.assertRaises(ValueError):
+                DispatchRoutes(routes(url))
+        config = routes()
+        config["dispatch"]["dev"] = []
+        with self.assertRaises(ValueError):
+            DispatchRoutes(config)
+
     def test_tcp_to_http_preserves_the_selected_frame_and_detects_business_rejection(self):
         received = []
         posted = threading.Event()
