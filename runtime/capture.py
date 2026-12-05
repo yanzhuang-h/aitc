@@ -1,6 +1,7 @@
 """现场镜像采集入口：仅保存原报文和接收时间，不装配控制器或发送配时。"""
 
 import argparse
+from contextlib import nullcontext
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
@@ -34,7 +35,7 @@ class CaptureWriter:
         return len(items)
 
 
-def create_capture_servers(writer, host='127.0.0.1', tcp_port=65433, http_port=8089):
+def create_capture_servers(writer, host='127.0.0.1', tcp_port=65433, http_port=8089, *, tcp_session=nullcontext):
     class TCPHandler(socketserver.BaseRequestHandler):
         def reject(self):
             with self.server.counter_lock:
@@ -42,6 +43,10 @@ def create_capture_servers(writer, host='127.0.0.1', tcp_port=65433, http_port=8
 
         def handle(self):
             self.request.settimeout(1)
+            with tcp_session(self.request):
+                self.read_frames()
+
+        def read_frames(self):
             buffer = b''
             while not self.server.stopping.is_set():
                 try:

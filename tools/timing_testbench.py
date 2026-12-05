@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+from contextlib import nullcontext
 from collections import Counter
 from datetime import datetime, timezone
 import json
@@ -229,7 +230,7 @@ def main():
     serve.add_argument("--upstream-id")
     serve.add_argument("--output", required=True, type=Path, help="只含配时字段的回放样本目录")
     serve.add_argument("--live-input", type=Path, help="两版共用的原始输入缓冲目录")
-    serve.add_argument("--dispatch-config", type=Path, help="两版下发路口及测试接收地址")
+    serve.add_argument("--dispatch-config", type=Path, help="两版的下发路口和本机 TCP 端口")
     serve.add_argument("--tcp-port", type=int, default=65432)
     serve.add_argument("--http-port", type=int, default=18089)
     snap = commands.add_parser("freeze", help="prepare a sensor-clock input for runtime.replay")
@@ -262,16 +263,18 @@ def main():
     if args.dispatch_config and not args.live_input:
         parser.error("live input is required for test dispatch")
     writer = LiveInput(args.live_input, feed) if args.live_input else feed
-    routes = None
+    platform = None
     if args.dispatch_config:
-        from tools.timing_test_dispatch import DispatchRoutes, LANES, forward_lane
+        from tools.timing_test_dispatch import DispatchRoutes, LANES, PlatformConnections, forward_lane
 
         routes = DispatchRoutes(json.loads(args.dispatch_config.read_text()))
+        platform = PlatformConnections()
         logging.basicConfig(level=logging.INFO)
-    tcp, http = create_capture_servers(writer, "127.0.0.1", args.tcp_port, args.http_port)
-    if routes is not None:
+    tcp, http = create_capture_servers(writer, "127.0.0.1", args.tcp_port, args.http_port,
+                                       tcp_session=platform.connected if platform else nullcontext)
+    if platform is not None:
         for lane in LANES:
-            threading.Thread(target=forward_lane, args=(routes, lane, tcp.stopping), daemon=True).start()
+            threading.Thread(target=forward_lane, args=(routes, lane, tcp.stopping, platform), daemon=True).start()
     worker = threading.Thread(target=http.serve_forever, daemon=True)
     worker.start()
     logging.info("Timing test intake live=%s replay_sample_road=%s", bool(args.live_input), args.road)
