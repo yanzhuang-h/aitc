@@ -119,7 +119,7 @@ def recent_flow_experience(road, context, permission, period, evidence, observed
     return gaps
 
 
-def flow_dispatch_permission(program, config, observed_until, now, *, schedule=None):
+def flow_dispatch_permission(program, config, observed_until, now, *, schedule=None, static=None):
     phases, lows, highs = phase_bounds(config)
     missing, unmapped, expiry = missing_flow(phases, observed_until, now)
     permission = {
@@ -136,7 +136,7 @@ def flow_dispatch_permission(program, config, observed_until, now, *, schedule=N
             expiry = min(expiry, controller_period_end(schedule, now))
         return {**permission, "mode": "observed_flow", "valid_until": expiry}
     try:
-        period = reference_period_at(config, len(phases), now, str(program), schedule)
+        period = reference_period_at(config, len(phases), now, str(program), schedule, static=static)
         if not period:
             return {**permission, "mode": "withheld", "reason": "no_matching_controller_reference"}
         if "phase_times" not in period:
@@ -146,7 +146,7 @@ def flow_dispatch_permission(program, config, observed_until, now, *, schedule=N
                 "reason": "controller_period_has_no_phase_times",
                 "period": period,
             }
-        lows, highs = effective_period_bounds(lows, highs, None, period.get("min_phase_times"))
+        lows, highs = effective_period_bounds(lows, highs, static, period.get("min_phase_times"))
         validate_fixed_reference(period["phase_times"], lows, highs)
         if "max_total_green" in period and sum(period["phase_times"]) > period["max_total_green"]:
             raise ValueError("reference exceeds the configured total green limit")

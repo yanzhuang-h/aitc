@@ -133,7 +133,8 @@ def main(argv=None) -> int:
         print(f"[核对] {warning}")
     updated = dict(overrides)
     for road, program in sorted(program_ids.items()):
-        updated[road] = {"program_id": program}
+        entry = updated.get(road)
+        updated[road] = {**(entry if isinstance(entry, dict) else {}), "program_id": program}
         print(f"[登记] {road} 默认方案 {program}")
     if updated == overrides:
         print("登记无变化")

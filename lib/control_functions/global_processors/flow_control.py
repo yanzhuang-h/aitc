@@ -122,12 +122,13 @@ def _process_legacy_flow_intersection(cross_id, current_plan, road_config, hour,
         return current_plan, report
 
 
-def _controller_timing(config, current_plan, evidence, phase_plan, timestamp, report, *, coverage_known, schedule):
+def _controller_timing(config, current_plan, evidence, phase_plan, timestamp, report, *,
+                       coverage_known, schedule, static):
     phases, lows, highs = phase_bounds(config)
     period = None
     if timestamp is not None:
         try:
-            period = reference_period_at(config, len(phases), timestamp, report["state"], schedule)
+            period = reference_period_at(config, len(phases), timestamp, report["state"], schedule, static=static)
         except (ValueError, TypeError, NotImplementedError) as error:
             report["controller_period_error"] = str(error)
     missing = {}
@@ -173,7 +174,7 @@ def _controller_timing(config, current_plan, evidence, phase_plan, timestamp, re
 
 def _process_platform_intersection(cross_id, current_plan, road_config, hour,
                                   forced_state_selector, schedule_loader, cold_start_phase_plan,
-                                  flow_evidence, decision_timestamp, observed_until, schedule):
+                                  flow_evidence, decision_timestamp, observed_until, schedule, static_programs):
     report = {"success": False, "cross_id": str(cross_id), "state": None,
               "fallback": None, "error": None}
     try:
@@ -189,9 +190,10 @@ def _process_platform_intersection(cross_id, current_plan, road_config, hour,
         if state not in road_config:
             raise ValueError(f"selected platform program {state} is missing")
         schedule = schedule_for_program(schedule, state)
+        static = static_programs.get(state)
         if observed_until is not None:
             permission = flow_dispatch_permission(state, road_config[state], observed_until, decision_timestamp,
-                                                  schedule=schedule)
+                                                  schedule=schedule, static=static)
             report["flow_dispatch"] = permission
             if permission["mode"] == "withheld":
                 report["timing_source"] = "withheld"
@@ -219,7 +221,7 @@ def _process_platform_intersection(cross_id, current_plan, road_config, hour,
                               cold_start_programs=observed["program_ids"])
         reference = _controller_timing(road_config[state], current_plan, flow_evidence, phase_plan,
                                        decision_timestamp, report, coverage_known=observed_until is not None,
-                                       schedule=schedule)
+                                       schedule=schedule, static=static)
         if reference is not None:
             times, audit = reference
         elif not any(current_plan[:8]):
@@ -289,12 +291,13 @@ def process_flow_intersection(cross_id, current_plan, road_config, hour,
     original = list(current_plan)
     platform = uses_platform_phase_timing(cross_id)
     if platform:
+        static_programs = static_programs or {}
         road_config, schedule = resolved_timetable or resolve_timetable(
             cross_id, road_config, decision_timestamp, static_programs,
         )
         plan, report = _process_platform_intersection(
             cross_id, current_plan, road_config, hour, forced_state_selector, schedule_loader,
-            cold_start_phase_plan, flow_evidence, decision_timestamp, observed_until, schedule,
+            cold_start_phase_plan, flow_evidence, decision_timestamp, observed_until, schedule, static_programs,
         )
         service = (flow_evidence or {}).get("phase_service")
         permission = report.get("flow_dispatch")
@@ -305,7 +308,7 @@ def process_flow_intersection(cross_id, current_plan, road_config, hour,
                 try:
                     period = permission.get("period") or reference_period_at(
                         road_config[state], len(permission["phases"]), decision_timestamp, state,
-                        permission.get("platform_schedule"),
+                        permission.get("platform_schedule"), static=static_programs.get(state),
                     )
                     recent_gap = recent_flow_experience(cross_id, history_context, permission, period,
                                                        flow_evidence, observed_until, decision_timestamp)
@@ -326,11 +329,13 @@ def process_flow_intersection(cross_id, current_plan, road_config, hour,
                 if (adaptive and observed_until and state == schedule["program"]
                         and str(forced_state_selector(str(cross_id), adaptive)) == adaptive):
                     # 部分缺测时，仅在旧方案确实能安全微调时才换号；没有调整仍发平台原表。
-                    alternate = flow_dispatch_permission(adaptive, road_config[adaptive], observed_until,
-                                                         decision_timestamp, schedule=schedule_for_program(schedule, adaptive))
+                    alternate = flow_dispatch_permission(
+                        adaptive, road_config[adaptive], observed_until, decision_timestamp,
+                        schedule=schedule_for_program(schedule, adaptive), static=static_programs.get(adaptive),
+                    )
                     if alternate["mode"] == "reference" and alternate["period"]["phase_times"] == plan[:count]:
                         state, permission = adaptive, alternate
-                adjustment = adjust_phase_service(plan[:count], road_config[state], (static_programs or {}).get(state),
+                adjustment = adjust_phase_service(plan[:count], road_config[state], static_programs.get(state),
                                                   permission, service, observed_until if not issue else {}, decision_timestamp,
                                                   recent_gap=recent_gap if state == report["state"] else None)
             except (ValueError, TypeError, KeyError, NotImplementedError) as error:
