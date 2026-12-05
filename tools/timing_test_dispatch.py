@@ -14,9 +14,14 @@ LANES = ("run", "dev")
 
 class DispatchRoutes:
     def __init__(self, config):
-        self.ports = {lane: int(config[f"{lane}_tcp_port"]) for lane in LANES}
-        if any(not 1 <= port <= 65535 for port in self.ports.values()):
-            raise ValueError("invalid lane TCP port")
+        self.ports = {}
+        for lane in LANES:
+            port = config[f"{lane}_tcp_port"]
+            if isinstance(port, str):
+                port = int(port)
+            if type(port) is not int or not 1 <= port <= 65535:
+                raise ValueError("invalid lane TCP port")
+            self.ports[lane] = port
         if len(set(self.ports.values())) != len(LANES):
             raise ValueError("each lane needs its own TCP port")
         self.owners = {}
@@ -39,8 +44,23 @@ class DispatchRoutes:
         return isinstance(plan, dict) and self.owners.get(str(plan.get("id"))) == lane
 
 
+def _write_frame(client, line):
+    remaining = memoryview(line)
+    while remaining:
+        try:
+            written = client.send(remaining)
+        except BlockingIOError:
+            if len(remaining) == len(line):
+                return False
+            raise ConnectionError("backpressure after a partial frame") from None
+        if written == 0:
+            raise ConnectionError("closed TCP connection")
+        remaining = remaining[written:]
+    return True
+
+
 class PlatformConnections:
-    """平台在同一条 TCP 连接上发送车流、接收两版的配时。"""
+    """在测试机的回环入口上，按生产方式向已连接的平台回送配时。"""
 
     def __init__(self):
         self._clients = set()
@@ -48,29 +68,34 @@ class PlatformConnections:
 
     @contextmanager
     def connected(self, client):
-        with self._lock:
-            self._clients.add(client)
-        try:
-            yield
-        finally:
+        # 同一 TCP 连接，读端保留轮询超时，写端使用非阻塞写入。
+        with client.dup() as writer:
+            writer.setblocking(False)
             with self._lock:
-                self._clients.discard(client)
+                self._clients.add(writer)
+            try:
+                yield
+            finally:
+                with self._lock:
+                    self._clients.discard(writer)
 
     def broadcast(self, line):
-        # 两版可能同时出方案。整行写完再放锁，保持每条连接上的 JSON 帧完整。
+        # 两版串行写完整帧。非阻塞 send 避免一个未读的连接拖住其他连接。
         sent = 0
         with self._lock:
             for client in tuple(self._clients):
                 try:
-                    client.sendall(line)
+                    if _write_frame(client, line):
+                        sent += 1
+                    else:
+                        # 本帧尚未写入，保留连接以接收下一轮实时方案。
+                        LOG.warning("plan_tcp_write_skipped reason=backpressure")
                 except OSError as exc:
-                    # 写入失败可能已经发了半帧，平台需重新连接才能接收下一条。
+                    # 剩下半帧或连接失效后必须重连，避免下一份 JSON 拼到残帧上。
+                    LOG.warning("plan_tcp_write_failed error=%s", exc)
                     self._clients.discard(client)
                     with suppress(OSError):
                         client.shutdown(socket.SHUT_RDWR)
-                    LOG.warning("plan_tcp_write_failed error=%s", type(exc).__name__)
-                else:
-                    sent += 1
         return sent
 
 
@@ -95,7 +120,7 @@ def forward_lane(routes, lane, stop, platform):
                         road = frame["additional"]["tlLogic"]["id"]
                         sent = platform.broadcast(line)
                         LOG.info("plan_delivery lane=%s road=%s transport=tcp result=%s clients=%d",
-                                 lane, road, "socket_sendall" if sent else "unsent", sent)
+                                 lane, road, "socket_write" if sent else "unsent", sent)
         except OSError as exc:
             LOG.warning("plan subscription lane=%s error=%s", lane, type(exc).__name__)
         stop.wait(2)

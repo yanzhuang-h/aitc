@@ -5,7 +5,7 @@ import tempfile
 import threading
 import unittest
 from contextlib import ExitStack
-from unittest.mock import Mock
+from unittest.mock import MagicMock, Mock, call
 from pathlib import Path
 
 from runtime.capture import create_capture_servers
@@ -84,9 +84,10 @@ class TestLiveTimingRoutes(unittest.TestCase):
             self.assertTrue(future.is_file())
 
     def test_invalid_ports_and_empty_assignments_fail_at_startup(self):
-        for port in (0, 65536, "invalid", 18002):
+        for port in (0, 65536, "invalid", 18002, True, 18001.5):
             with self.subTest(port=port), self.assertRaises(ValueError):
                 DispatchRoutes(routes(run_port=port))
+        self.assertEqual(DispatchRoutes(routes(run_port="18001")).ports["run"], 18001)
         config = routes()
         config["dispatch"]["dev"] = []
         with self.assertRaises(ValueError):
@@ -147,19 +148,34 @@ class TestLiveTimingRoutes(unittest.TestCase):
                 worker.join(3)
                 self.assertFalse(worker.is_alive())
 
-    def test_broken_platform_connection_is_retired_without_replaying_its_frame(self):
+    def test_backpressure_preserves_connection_and_partial_write_retires_only_that_peer(self):
         platform = PlatformConnections()
-        failed = Mock(spec=socket.socket)
-        failed.sendall.side_effect = TimeoutError
-        peer = Mock(spec=socket.socket)
-        reconnected = Mock(spec=socket.socket)
+
+        def socket_with_writer():
+            client = MagicMock(spec=socket.socket)
+            writer = client.dup.return_value.__enter__.return_value
+            writer.send.side_effect = len
+            return client, writer
+
+        slow, slow_writer = socket_with_writer()
+        healthy, healthy_writer = socket_with_writer()
+        reconnected, reconnected_writer = socket_with_writer()
+        slow_writer.send.side_effect = [BlockingIOError(), len(b"next\n"), 2, BlockingIOError()]
+        healthy_writer.send.side_effect = [2, len(b"rst\n"), len(b"next\n"), len(b"partial\n"), len(b"new\n")]
         self.assertEqual(platform.broadcast(b"old\n"), 0)
-        with platform.connected(failed), platform.connected(peer):
+        with platform.connected(slow), platform.connected(healthy):
             with self.assertLogs("aitc.test.dispatch", level="WARNING"):
                 self.assertEqual(platform.broadcast(b"first\n"), 1)
+            self.assertEqual(platform.broadcast(b"next\n"), 2)
+            with self.assertLogs("aitc.test.dispatch", level="WARNING"):
+                self.assertEqual(platform.broadcast(b"partial\n"), 1)
             with platform.connected(reconnected):
-                self.assertEqual(platform.broadcast(b"next\n"), 2)
-        failed.sendall.assert_called_once_with(b"first\n")
-        failed.shutdown.assert_called_once_with(socket.SHUT_RDWR)
-        reconnected.sendall.assert_called_once_with(b"next\n")
+                self.assertEqual(platform.broadcast(b"new\n"), 2)
+        slow_writer.setblocking.assert_called_once_with(False)
+        slow_writer.shutdown.assert_called_once_with(socket.SHUT_RDWR)
+        self.assertEqual(slow_writer.send.call_args_list,
+                         [call(b"first\n"), call(b"next\n"), call(b"partial\n"), call(b"rtial\n")])
+        self.assertEqual(healthy_writer.send.call_args_list,
+                         [call(b"first\n"), call(b"rst\n"), call(b"next\n"), call(b"partial\n"), call(b"new\n")])
+        reconnected_writer.send.assert_called_once_with(b"new\n")
         self.assertEqual(platform.broadcast(b"later\n"), 0)
