@@ -142,11 +142,12 @@ class LiveInput:
                     if stream.read(1) != b"\n":
                         stream.write(b"\n")
                 stream.write(line.encode("utf-8") + b"\n")
-        try:
-            selected = json.dumps(input_payload(record), ensure_ascii=False) if "test_flow_overrides" in record else raw
-            self.sample.append(source, selected)
-        except (OSError, ValueError, TypeError) as exc:
-            logging.warning("Replay sample omitted: %s", type(exc).__name__)
+            # 与共享输入保持同序，并发的 HTTP/TCP 采集不能交换样本顺序。
+            try:
+                selected = json.dumps(input_payload(record), ensure_ascii=False) if "test_flow_overrides" in record else raw
+                self.sample.append(source, selected)
+            except (OSError, ValueError, TypeError) as exc:
+                logging.warning("Replay sample omitted: %s", type(exc).__name__)
         return len(payload) if isinstance(payload, list) else 1
 
 
