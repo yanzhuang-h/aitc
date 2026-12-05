@@ -8,6 +8,22 @@ import sys
 import threading
 
 
+def input_payload(record):
+    """保留原始入站报文，两版使用采集时记录的同一份联调字段。"""
+    payload = record["payload"]
+    overrides = record.get("test_flow_overrides")
+    if not overrides:
+        return payload
+    rows = list(payload) if isinstance(payload, list) else [payload]
+    for key, changes in overrides.items():
+        index = int(key)
+        if (not 0 <= index < len(rows) or not isinstance(changes, dict)
+                or not changes.keys() <= {"jtll_ddbh", "CrossId", "ts"}):
+            raise ValueError("invalid test FLOW override")
+        rows[index] = {**rows[index], **changes}
+    return rows if isinstance(payload, list) else rows[0]
+
+
 def read_batch(root, position, limit=64):
     """Keep the next position for each closed line, including malformed input."""
     for path in sorted(root.glob("capture-*.jsonl")):
@@ -26,7 +42,7 @@ def read_batch(root, position, limit=64):
                 try:
                     record = json.loads(raw)
                     source = record.get("source", "tcp")
-                    payload = record["payload"]
+                    payload = input_payload(record)
                     if source not in ("tcp", "http") or not isinstance(payload, (dict, list)):
                         raise ValueError("invalid payload")
                 except (ValueError, KeyError, TypeError, AttributeError, UnicodeError):

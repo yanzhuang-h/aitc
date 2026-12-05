@@ -17,6 +17,7 @@ import unittest
 
 from lib.cross_info_functions import CROSS_INFO_PATH
 from runtime.capture import create_capture_servers
+from tools.timing_test_feed import input_payload
 
 
 TIMING_SUITES = (
@@ -55,9 +56,19 @@ def pick(data, fields):
 
 class LiveInput:
     """两版共用的原始输入缓冲。独立的回放样本只保留配时字段。"""
-    def __init__(self, root, sample):
+    def __init__(self, root, sample, *, flow_detector_aliases=None, use_flow_push_time=False):
         self.root = root
         self.sample = sample
+        self.flow_detector_aliases = {} if flow_detector_aliases is None else flow_detector_aliases
+        if not isinstance(self.flow_detector_aliases, dict) or not all(
+            isinstance(key, str) and key.isascii() and key.isdigit() and
+            isinstance(target, str) and target in sample.detectors
+            for key, target in self.flow_detector_aliases.items()
+        ):
+            raise ValueError("test FLOW aliases must map detector IDs to the selected road")
+        if type(use_flow_push_time) is not bool or (use_flow_push_time and not self.flow_detector_aliases):
+            raise ValueError("using FLOW push time requires test detector aliases")
+        self.use_flow_push_time = use_flow_push_time
         self.lock = threading.Lock()
         self.root.mkdir(mode=0o750, parents=True, exist_ok=True)
         self.current = max((p.name for p in root.glob("capture-*.jsonl")), default="")
@@ -79,6 +90,26 @@ class LiveInput:
             if path.name < boundary:
                 path.unlink(missing_ok=True)
 
+    def flow_overrides(self, payload):
+        changes = {}
+        rows = payload if isinstance(payload, list) else [payload]
+        for index, row in enumerate(rows):
+            target = self.flow_detector_aliases.get(str(row.get("jtll_ddbh")))
+            if target is None or "ycsb_xsfx" not in row:
+                continue
+            if str(row.get("CrossId", self.sample.road_id)) not in (self.sample.road_id, self.sample.upstream_id):
+                continue
+            fields = {"jtll_ddbh": target}
+            if self.use_flow_push_time:
+                # 合作方回放的推送时钟为毫秒。原始过车时钟始终保留在 payload 中。
+                pushed = str(row.get("localTime", ""))
+                if len(pushed) == 13 and pushed.isascii() and pushed.isdigit():
+                    fields["ts"] = int(pushed)
+            if "CrossId" in row:
+                fields["CrossId"] = self.sample.road_id
+            changes[str(index)] = fields
+        return changes
+
     def append(self, source, raw):
         payload = json.loads(raw)
         if not isinstance(payload, (dict, list)):
@@ -93,6 +124,10 @@ class LiveInput:
             now = datetime.now(timezone.utc)
             self.current = max(self.current, f"capture-{now:%Y-%m-%d}.jsonl")
             record = {"source": source, "received_at": now.isoformat(), "payload": payload}
+            if source == "tcp" and self.flow_detector_aliases:
+                changes = self.flow_overrides(payload)
+                if changes:
+                    record["test_flow_overrides"] = changes
             line = json.dumps(record, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
             clock = time.monotonic()
             if self.last_cleanup is None or clock - self.last_cleanup >= 3600:
@@ -108,7 +143,8 @@ class LiveInput:
                         stream.write(b"\n")
                 stream.write(line.encode("utf-8") + b"\n")
         try:
-            self.sample.append(source, raw)
+            selected = json.dumps(input_payload(record), ensure_ascii=False) if "test_flow_overrides" in record else raw
+            self.sample.append(source, selected)
         except (OSError, ValueError, TypeError) as exc:
             logging.warning("Replay sample omitted: %s", type(exc).__name__)
         return len(payload) if isinstance(payload, list) else 1
@@ -262,14 +298,19 @@ def main():
         parser.error("live input and exported replay samples need separate directories")
     if args.dispatch_config and not args.live_input:
         parser.error("live input is required for test dispatch")
-    writer = LiveInput(args.live_input, feed) if args.live_input else feed
+    config = {}
     platform = None
     if args.dispatch_config:
         from tools.timing_test_dispatch import DispatchRoutes, LANES, PlatformConnections, forward_lane
 
-        routes = DispatchRoutes(json.loads(args.dispatch_config.read_text()))
+        config = json.loads(args.dispatch_config.read_text())
+        routes = DispatchRoutes(config)
         platform = PlatformConnections()
         logging.basicConfig(level=logging.INFO)
+    writer = feed
+    if args.live_input:
+        writer = LiveInput(args.live_input, feed, flow_detector_aliases=config.get("flow_detector_aliases"),
+                           use_flow_push_time=config.get("use_flow_push_time", False))
     tcp, http = create_capture_servers(writer, "127.0.0.1", args.tcp_port, args.http_port,
                                        tcp_session=platform.connected if platform else nullcontext)
     if platform is not None:
