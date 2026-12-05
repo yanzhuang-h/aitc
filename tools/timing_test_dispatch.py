@@ -27,7 +27,7 @@ class DispatchRoutes:
         self.owners = {}
         for lane in LANES:
             roads = config["dispatch"][lane]
-            if not isinstance(roads, list) or not roads:
+            if not isinstance(roads, list):
                 raise ValueError(f"expected a list of road IDs for {lane}")
             for road in roads:
                 if not isinstance(road, str) or not road.isascii() or not road.isdigit():
@@ -35,6 +35,8 @@ class DispatchRoutes:
                 if road in self.owners:
                     raise ValueError(f"duplicate dispatch assignment for road {road}")
                 self.owners[road] = lane
+        if not self.owners:
+            raise ValueError("assign at least one road for test dispatch")
 
     def permits(self, lane, frame):
         if not isinstance(frame, dict):

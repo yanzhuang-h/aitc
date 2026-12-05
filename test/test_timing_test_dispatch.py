@@ -46,6 +46,42 @@ class TestLiveTimingRoutes(unittest.TestCase):
                 self.assertEqual((tcp, http), ([[flow, stage]], [radar]))
                 self.assertEqual(read_batch(root, position), [])
 
+    def test_test_flow_preserves_raw_and_both_instances_read_identical_selected_inputs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            sample = IntersectionFeed(root / "sample", "101", ["21"], upstream_id="900")
+            spool = root / "live"
+            writer = LiveInput(spool, sample, flow_detector_aliases={"11": "21"}, use_flow_push_time=True)
+            old, pushed = 1700000000123, 1700100000123
+            flow = {"jtll_ddbh": "11", "ycsb_xsfx": "1B", "ycsb_cdbh": 2, "ts": old, "localTime": pushed}
+            conflicting = {**flow, "CrossId": "902"}
+            queue = {"jtll_ddbh": "11", "car_nums": [], "start_time": old}
+            batch = [flow, {**flow, "CrossId": "900"}, conflicting, queue, {**flow, "localTime": None}]
+            writer.append("tcp", json.dumps(batch))
+            writer.append("http", json.dumps(flow))
+            raw = [json.loads(line) for line in next(spool.glob("capture-*.jsonl")).read_text().splitlines()]
+            self.assertEqual([entry["payload"] for entry in raw], [batch, flow])
+            self.assertNotIn("test_flow_overrides", raw[1])
+            expected = {**flow, "jtll_ddbh": "21", "ts": pushed}
+            for lane in ("run", "dev"):
+                tcp, http = [], []
+                position = {"file": "", "offset": 0, "count": 0}
+                deliver(read_batch(spool, position), tcp.append, root / lane, position,
+                        logging.getLogger(__name__), http.append)
+                self.assertEqual(tcp, [[expected, {**expected, "CrossId": "101"}, conflicting, queue,
+                                        {**flow, "jtll_ddbh": "21", "localTime": None}]])
+                self.assertEqual(http, [flow])
+            rows = [json.loads(line) for line in next(sample.root.glob("capture-*.jsonl")).read_text().splitlines()]
+            self.assertEqual([(row["payload"]["jtll_ddbh"], row["payload"]["ts"]) for row in rows],
+                             [("21", pushed), ("21", pushed), ("21", old)])
+            strict = LiveInput(root / "strict", sample, flow_detector_aliases={"11": "21"})
+            strict.append("tcp", json.dumps(flow))
+            self.assertEqual(read_batch(strict.root, {"file": "", "offset": 0})[0][2], {**flow, "jtll_ddbh": "21"})
+            with self.assertRaises(ValueError):
+                LiveInput(root / "bad", sample, flow_detector_aliases={"11": "outside"})
+            with self.assertRaises(ValueError):
+                LiveInput(root / "bad", sample, use_flow_push_time=True)
+
     def test_only_the_assigned_version_can_send_a_final_frame(self):
         assignment = DispatchRoutes(routes())
         for lane, roads in (("run", ["101", "102", "103"]), ("dev", ["201", "202", "203"])):
@@ -83,15 +119,28 @@ class TestLiveTimingRoutes(unittest.TestCase):
                 self.assertEqual(past.exists(), lane == "run")
             self.assertTrue(future.is_file())
 
-    def test_invalid_ports_and_empty_assignments_fail_at_startup(self):
+    def test_invalid_ports_and_assignments_fail_at_startup(self):
         for port in (0, 65536, "invalid", 18002, True, 18001.5):
             with self.subTest(port=port), self.assertRaises(ValueError):
                 DispatchRoutes(routes(run_port=port))
         self.assertEqual(DispatchRoutes(routes(run_port="18001")).ports["run"], 18001)
         config = routes()
-        config["dispatch"]["dev"] = []
+        config["dispatch"]["dev"] = "201"
         with self.assertRaises(ValueError):
             DispatchRoutes(config)
+        config["dispatch"] = {"run": [], "dev": []}
+        with self.assertRaises(ValueError):
+            DispatchRoutes(config)
+
+    def test_one_lane_can_observe_while_only_the_other_sends(self):
+        for active, observing in (("run", "dev"), ("dev", "run")):
+            with self.subTest(active=active):
+                config = routes()
+                config["dispatch"] = {active: ["101"], observing: []}
+                assignment = DispatchRoutes(config)
+                self.assertTrue(assignment.permits(active, plan("101")))
+                self.assertFalse(assignment.permits(observing, plan("101")))
+                self.assertFalse(assignment.permits(active, plan("102")))
 
     def test_both_lanes_return_original_frames_on_the_platform_input_connection(self):
         received_input = threading.Event()
