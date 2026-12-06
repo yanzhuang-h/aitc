@@ -1214,7 +1214,7 @@ ALL_ROAD_PROCESSORS = frozenset({
 
 def coordinate(result_action_map, coordinate_map_set, online_data_map, OverFlow,
                extend_map=None, *, enabled_processors=None,
-               include_green_wave=True):
+               include_green_wave=True, corridor_batch=None):
     """Run global intersection processing and the shared final adjustments.
 
     Args:
@@ -1387,6 +1387,9 @@ def coordinate(result_action_map, coordinate_map_set, online_data_map, OverFlow,
             static_programs=static_by_road.get(Cross_id),
             resolved_timetable=resolved, history_context=coordinate_info,
         )
+        if corridor_batch is not None and Cross_id in corridor_batch.roads:
+            corridor_batch.observe(Cross_id, flow_plan, flow_report, road_info[Cross_id],
+                                   static_by_road.get(Cross_id, {}), decision_timestamp)
         permission = flow_report.get("flow_dispatch")
         if permission is not None:
             coordinate_info["flow_dispatch"] = permission

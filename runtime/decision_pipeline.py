@@ -126,6 +126,8 @@ class PeriodicDecisionPipeline(LoggingMixin):
             for intersection_id, result in current_result.items()
         }
         fallback_action = copy.deepcopy(action) if self.safety_engine is not None else None
+        stream = self.datahub.coordination_inputs if self.datahub is not None else None
+        batch = stream.begin(decision_batch_id.get(), int(time.time() * 1000), extend_map) if stream else None
         if len(current_result) == len(self.lambdas.intersection_list):
             with trace_stage(traces.values(), "control_snapshot_write"):
                 self._save_control_input_snapshot(
@@ -137,6 +139,7 @@ class PeriodicDecisionPipeline(LoggingMixin):
                     self.last_coordinate_set,
                     online_map,
                     overflow_map,
+                    **({"corridor_batch": batch} if batch is not None else {}),
                 )
         flow_permissions = {}
         for road in current_result:
@@ -217,6 +220,8 @@ class PeriodicDecisionPipeline(LoggingMixin):
         for trace in traces.values():
             if trace.status != "withheld":
                 trace.status = "published"
+        if batch is not None:
+            stream.publish(batch)
         return results_to_send
 
     def _save_control_input_snapshot(self, action, coordinate_set, online_map, overflow_map, extend_map):

@@ -262,6 +262,7 @@ class PlatformFlowCoverageTests(TestCase):
             acceptance_application() as (app, logger),
         ):
             pipeline = app.decision_pipeline
+            stream = app.datahub.watch_tongzhou_corridor([ROAD, "1700452", "1700125"], max_feedback_age_seconds=30)
             for camera in ["110128", "110149", "110150", "110151"]:
                 app.datahub.cache.add(
                     DataKind.FLOW,
@@ -281,6 +282,11 @@ class PlatformFlowCoverageTests(TestCase):
                 plans = {r["additional"]["tlLogic"]["id"]: r for r in pipeline.run_once()}
                 floating.assert_called_once()
             decisions = {row["intersection_id"]: row for row in records(logger)}
+            snapshot = stream.read(decisions[ROAD]["batch_id"])
+            candidate = snapshot["roads"][ROAD]["candidate"]
+            self.assertEqual([s["green_s"] for s in candidate["stages"]], [60, 42])
+            self.assertEqual(snapshot["roads"]["1700452"]["candidate"]["mode"], "observed_flow")
+            self.assertIsNone(snapshot["roads"]["1700125"]["candidate"])
             reference = decisions[ROAD]
             self.assertEqual(reference["status"], "published", reference["fallback_reason"])
             self.assertEqual(reference["flow_dispatch"]["mode"], "reference")

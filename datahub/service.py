@@ -15,6 +15,7 @@ from infra.logging import LoggingMixin
 from lib.control_functions.types import IntersectionControlRequest
 
 from .classifier import ClassifiedData, DataKind, DataSource, classify_data
+from .coordination_input import CorridorInputs
 from .contracts import CONTRACTS, validate_contract
 from .controller_heartbeat import ControllerHeartbeatMonitor
 from .memory.short_term import ShortTermMemory
@@ -55,6 +56,7 @@ class TrafficDataHub(LoggingMixin):
         self.lambdas = lambdas_module
         self.overflow_warning_map = overflow_warning_map
         self.radar_event_map = radar_event_map
+        self.coordination_inputs: CorridorInputs | None = None
         self.memory_window = memory_window
         self.event_limit = event_limit
         self.controller_heartbeats = ControllerHeartbeatMonitor(heartbeat_timeouts or {}, logger)
@@ -78,6 +80,19 @@ class TrafficDataHub(LoggingMixin):
                 resolved = self._canonical_id(intersection_id)
                 if resolved is not None and resolved not in ids:
                     ids.append(resolved)
+
+    def watch_tongzhou_corridor(self, roads, *, max_feedback_age_seconds):
+        """显式选择本次通州试点的有序路口。默认不采集协调输入。"""
+        from lib.intersection_strategy import uses_platform_phase_timing
+
+        if not isinstance(roads, (tuple, list)):
+            raise ValueError("请提供走廊的有序路口列表")
+        roads = tuple(roads)
+        if any(not isinstance(road, str) or not uses_platform_phase_timing(road) for road in roads):
+            raise ValueError("试点路口须使用通州平台配时链")
+        stream = CorridorInputs(roads, max_feedback_age_seconds, self.memory_window)
+        self.coordination_inputs = stream
+        return stream
 
     def ingest(self, event: RawTrafficEvent) -> None:
         """校验信封及分类一致性，失败时不写入任何运行状态。"""
