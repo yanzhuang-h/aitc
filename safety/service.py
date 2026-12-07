@@ -12,6 +12,7 @@ from typing import Any, Callable
 from pydantic import ValidationError
 
 from control.adapters import signal_plan_from_legacy, signal_plan_to_legacy
+from lib.platform_timetable import skips_leading_stage
 from lib.intersection_strategy import resolve_output_program_id
 from .schemas import PlanSafetyResult
 
@@ -51,8 +52,13 @@ class ControlSafetyEngine:
             issues.append("invalid_program_id")
         else:
             program = int(program)
+        skip_first = skips_leading_stage(intersection_id, program, time.time())
         ended = False
         for index, duration in enumerate(plan.phase_times):
+            if index == 0 and skip_first:
+                if duration != 0:
+                    issues.append("skipped_stage_must_be_zero")
+                continue
             if duration == 0:
                 ended = True
             elif ended:
@@ -84,6 +90,8 @@ class ControlSafetyEngine:
                 return PlanSafetyResult(intersection_id=intersection_id, status="invalid", plan=plan, issues=["invalid_static_config"])
         missing = []
         for index, duration in enumerate(plan.phase_times):
+            if index == 0 and skip_first:
+                continue
             bounds = rules.get(str(index))
             if bounds is None:
                 if duration > 0:

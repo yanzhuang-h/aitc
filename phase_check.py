@@ -13,7 +13,7 @@ from pathlib import Path
 from app.paths import INTERSECTION_RESULT_CONFIG_PATH as INTERSECTION_CONFIG_PATH
 from lib.control_functions.global_processors.phase_adapter import phase_bounds
 from lib.control_functions.global_processors.phase_demand import phase_service_baseline
-from lib.platform_timetable import resolve_timetable, schedule_for_program
+from lib.platform_timetable import skips_leading_stage, resolve_timetable, schedule_for_program
 from lib.controller_timetable import (
     reference_period_at,
     controller_period_at, effective_period_bounds, limit_period_total, traffic_period_at,
@@ -417,7 +417,8 @@ def phase_check(current_result, *, config_snapshot=None, checked_at=None):
             plan_rules = config_snapshot[inter_id].get(plan_id)
         platform = uses_platform_phase_timing(inter_id)
         states = road_info.get(str(inter_id), {})
-        if platform and plan_id not in states:
+        skipped = skips_leading_stage(str(inter_id), plan_id, checked_at)
+        if platform and (plan_id not in states or skipped):
             states, _ = resolve_timetable(inter_id, states, checked_at, config_snapshot.get(inter_id))
         try:
             road_rules = _road_info_plan_rules(inter_id, plan_id, road_info={str(inter_id): states}) if platform or not plan_rules else None
@@ -430,7 +431,7 @@ def phase_check(current_result, *, config_snapshot=None, checked_at=None):
             if not phase_count:
                 res.update(check_status=2, msg="Missing or invalid platform program",
                            issues=["invalid_platform_program_config"])
-            elif not all(phase_list[:phase_count]) or any(phase_list[phase_count:8]):
+            elif (skipped and phase_list[0] != 0) or not all(phase_list[int(skipped):phase_count]) or any(phase_list[phase_count:8]):
                 res.update(check_status=2, msg="Phase count differs from platform program",
                            issues=["platform_phase_count_mismatch"])
             if res["check_status"] == 2:
@@ -451,7 +452,7 @@ def phase_check(current_result, *, config_snapshot=None, checked_at=None):
             timed = _period_phase_rules(states, plan_id, plan_rules, checked_at)
             if timed is not None:
                 plan_rules, res["controller_period"], phase_count = timed
-                if not all(phase_list[:phase_count]) or any(phase_list[phase_count:8]):
+                if not all(phase_list[int(skipped):phase_count]) or any(phase_list[phase_count:8]):
                     raise ValueError("period requires a matching phase layout")
                 bounds_source = "controller_period"
         except (TypeError, ValueError, KeyError, NotImplementedError) as error:
@@ -483,6 +484,8 @@ def phase_check(current_result, *, config_snapshot=None, checked_at=None):
             val = phase_list[i]
             
             # 逻辑：遇到 0 则停止后续相位校验
+            if i == 0 and skipped:
+                continue
             if val == 0:
                 break
             
@@ -501,6 +504,8 @@ def phase_check(current_result, *, config_snapshot=None, checked_at=None):
         if timed is not None and "max_total_green" in res["controller_period"]:
             greens = phase_list[:phase_count]
             lows = [plan_rules[str(i)][0] for i in range(phase_count)]
+            if skipped:
+                lows[0] = 0
             bounded = limit_period_total(greens, lows, res["controller_period"]["max_total_green"])
             if bounded != greens:
                 res["modifications"].append(f"Period total green: {sum(greens)} -> {sum(bounded)}")

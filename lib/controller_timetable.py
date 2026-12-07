@@ -19,6 +19,8 @@ _CLOCK = re.compile(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]")
 def effective_period_bounds(minimums, maximums, static_rules, period_floors=None):
     lows, highs = list(minimums), list(maximums)
     for i, (low, high) in enumerate(zip(minimums, maximums)):
+        if low == high == 0:
+            continue
         static_low, static_high = (static_rules or {}).get(str(i), (low, high))
         floor = 0 if period_floors is None else period_floors[i]
         lows[i], highs[i] = max(low, static_low, floor), min(high, static_high)

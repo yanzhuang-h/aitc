@@ -4,6 +4,9 @@ from __future__ import annotations
 
 import copy
 import random
+import time
+
+from lib.platform_timetable import skips_leading_stage
 from typing import Any
 
 from app.core.models import DecisionResult
@@ -24,7 +27,8 @@ def format_result(
                 "id": intersection_id,
                 "type": "NoType",
                 "programID": result_to_send[9],
-                "phase": build_phase(result_to_send),
+                "phase": build_phase(result_to_send, skip_first=skips_leading_stage(
+                    intersection_id, result_to_send[9], time.time())),
             }
         },
         "traffic_vector": build_traffic_vector(
@@ -37,11 +41,11 @@ def format_result(
     return DecisionResult.from_payload(payload).to_payload()
 
 
-def build_phase(result_to_send: list[Any]) -> list[dict[str, Any]]:
+def build_phase(result_to_send: list[Any], *, skip_first=False) -> list[dict[str, Any]]:
     """提取有效相位时长，遇到结束标记 0 后停止。"""
     phase = []
-    for action in result_to_send:
-        if action == 0:
+    for index, action in enumerate(result_to_send):
+        if action == 0 and not (index == 0 and skip_first):
             break
         phase.append({"duration": action})
     return phase

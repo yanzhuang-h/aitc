@@ -23,7 +23,23 @@ def _number(value, field):
     return int(value)
 
 
-def _plan_stages(rows):
+def _confirmed_skip(road, program, stages, greens):
+    return (road == "2709471" and str(program) == "7" and stages == ["9", "1", "7", "3"]
+            and isinstance(greens, list) and len(greens) == 4 and all(type(g) is int for g in greens)
+            and greens[0] == 0 and all(g > 0 for g in greens[1:]))
+
+
+def skips_leading_stage(road, program, timestamp):
+    """仅现场确认的方案，在当前有效时段允许首段零秒占位。"""
+    if road != "2709471" or str(program) != "7":
+        return False
+    minute = datetime.fromtimestamp(timestamp, _BEIJING).strftime("%H:%M")
+    slot = _active_slot(timetable_periods(road), minute)
+    return bool(slot and slot["program"] == str(program)
+                and _confirmed_skip(road, program, slot.get("stage_numbers"), slot.get("phase_times")))
+
+
+def _plan_stages(rows, road=None, program=None):
     if not isinstance(rows, list) or not 1 <= len(rows) <= 8:
         raise ValueError("missing or invalid plan stages")
     ordered = []
@@ -34,13 +50,15 @@ def _plan_stages(rows):
         stage = row.get("stageNo")
         _number(stage, "stageNo")
         seconds = _number(row.get("stageTime"), "stageTime")
-        if seconds == 0:
-            raise ValueError("zero stageTime")
         ordered.append((seq, str(stage), seconds))
     ordered.sort()
     if [seq for seq, _, _ in ordered] != list(range(1, len(ordered) + 1)):
         raise ValueError("seqNo must start at 1 and be consecutive")
-    return [stage for _, stage, _ in ordered], [seconds for _, _, seconds in ordered]
+    stages = [stage for _, stage, _ in ordered]
+    greens = [seconds for _, _, seconds in ordered]
+    if 0 in greens and not _confirmed_skip(road, program, stages, greens):
+        raise ValueError("zero stageTime")
+    return stages, greens
 
 
 def compile_timetable(plans, schedules):
@@ -61,7 +79,7 @@ def compile_timetable(plans, schedules):
         parsed, errors = {}, {}
         for number, rows in programs.items():
             try:
-                parsed[number] = _plan_stages(rows)
+                parsed[number] = _plan_stages(rows, road, number)
             except ValueError as error:
                 errors[number] = str(error)
         chains[road] = {number: stages for number, (stages, _) in parsed.items()}
@@ -177,13 +195,20 @@ def resolve_timetable(road, programs, timestamp, static_programs=None):
         program = slot["program"]
         stages, greens = slot["stage_numbers"], slot["phase_times"]
         if (str(_number(program, "program")) != program or not 1 <= len(stages) <= 8
-                or len(greens) != len(stages) or any(type(g) is not int or g <= 0 for g in greens)):
+                or len(greens) != len(stages) or any(type(g) is not int or g < 0 for g in greens)):
+            return programs, None
+        skipped = _confirmed_skip(road, program, stages, greens)
+        if 0 in greens and (not skipped or program not in programs):
             return programs, None
         stage_map = load_json_cached(cross_info_functions.CROSS_INFO_PATH)[road]["phase"]
         directions = [stage_map[stage] for stage in stages]
         if program in programs:
             phases, _, _ = phase_bounds(programs[program])
-            return programs, slot if phases == directions else None
+            if phases != directions:
+                return programs, None
+            if skipped:
+                programs = {**programs, program: {**programs[program], "_skip_first_stage": True}}
+            return programs, slot
         if not uses_platform_phase_timing(road):
             return programs, None
         return _complete_active_program(road, programs, snapshot.get("stage_chains", {}).get(road, {}),
