@@ -1,4 +1,4 @@
-"""2709471 的零秒是阶段位置，须保留到 TCP 报文。"""
+"""经确认的零秒是阶段位置，须保留到 TCP 报文。"""
 
 import json
 from types import SimpleNamespace
@@ -15,15 +15,27 @@ from safety.service import ControlSafetyEngine
 
 class SkippedStageTests(TestCase):
     def test_sender_keeps_zero_and_other_stages(self):
-        road = "2709471"
-        stages = ["9", "1", "7", "3"]
-        names = ["UD", "UD", "D", "LR"]
+        cases = [
+            ("2709471", "7", ["9", "1", "7", "3"], ["UD", "UD", "D", "LR"]),
+            ("1700295", "6", ["5", "1", "6"], ["U", "UD", "R"]),
+            ("2702794", "11", ["10", "3", "4", "1", "2"], ["LR", "LR", "LRL", "UD", "UDL"]),
+            ("2702794", "12", ["10", "3", "4", "1", "5", "2"], ["LR", "LR", "LRL", "UD", "U", "UDL"]),
+            ("2702794", "13", ["10", "3", "8", "4", "1", "2"], ["LR", "LR", "L", "LRL", "UD", "UDL"]),
+        ]
+        for case in cases:
+            with self.subTest(road=case[0], program=case[1]):
+                self.check_sender(*case)
+
+    def check_sender(self, road, program, stages, names):
+        size = len(stages)
+        greens = [0, 150] + list(range(60, 60 + size - 2))
+        expected = [0, 100, *greens[2:]]
         rows = [dict(seqNo=i, stageNo=s, stageTime=t) for i, (s, t) in
-                enumerate(zip(stages, [0, 150, 60, 80]), 1)]
-        snapshot = table.compile_timetable({road: {"7": rows}}, {road: {"1": {"00:00": "7_61"}}})
-        states = {road: {"7": dict(phase=names, min_pass_time=[20]*4, max_pass_time=[100]*4)}}
+                enumerate(zip(stages, greens), 1)]
+        snapshot = table.compile_timetable({road: {program: rows}}, {road: {"1": {"00:00": f"{program}_61"}}})
+        states = {road: {program: dict(phase=names, min_pass_time=[20]*size, max_pass_time=[100]*size)}}
         maps = {road: {"phase": dict(zip(stages, names))}}
-        static = {road: {"7": {str(i): [20, 200] for i in range(4)}}}
+        static = {road: {program: {str(i): [20, 200] for i in range(size)}}}
         now = 1800000000
         def load(path):
             return snapshot if path == table.paths.CONTROLLER_TIMETABLE_PATH else maps
@@ -34,7 +46,7 @@ class SkippedStageTests(TestCase):
             times, report = process_flow_intersection(road, [0]*10, states[road], 8,
                 lambda _, state: state, Mock(), observed_until={}, decision_timestamp=now,
                 static_programs=static[road])
-            self.assertEqual(times[:4], [0, 100, 60, 80])
+            self.assertEqual(times[:size], expected)
             engine = ControlSafetyEngine(config_supplier=lambda: static, phase_check=phase_check)
             final, _ = engine.finalize({road: times})
             payload = format_result(road, final[road], [], [],
@@ -47,16 +59,16 @@ class SkippedStageTests(TestCase):
             self.assertIn(b'"duration"', wire)
             start, end = wire.index(b"{"), wire.rindex(b"}")
             plan = json.loads(wire[start:end+1])["additional"]["tlLogic"]
-            self.assertEqual(plan["programID"], 7)
-            self.assertEqual([p["duration"] for p in plan["phase"]], [0, 100, 60, 80])
+            self.assertEqual(plan["programID"], int(program))
+            self.assertEqual([p["duration"] for p in plan["phase"]], expected)
             demand = [30, 20, 40, 50] + [0]*6
             adaptive, audit = process_flow_intersection(
                 road, demand, states[road], 8, lambda _, state: state, Mock(),
-                observed_until=dict.fromkeys("LRUD", now + 60), decision_timestamp=now,
+                observed_until=dict.fromkeys(("L", "R", "U", "D", "LTL", "RTL", "UTL", "DTL"), now + 60), decision_timestamp=now,
                 static_programs=static[road])
             self.assertEqual(audit["flow_dispatch"]["mode"], "observed_flow")
             self.assertEqual(adaptive[0], 0)
-            self.assertTrue(all(0 < value <= 100 for value in adaptive[1:4]))
+            self.assertTrue(all(0 < value <= 100 for value in adaptive[1:size]))
         for other, number in ((road, "1"), ("other", "7")):
             with self.assertRaises(ValueError):
                 table._plan_stages(rows, other, number)

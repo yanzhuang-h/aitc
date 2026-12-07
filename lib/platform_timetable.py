@@ -23,15 +23,26 @@ def _number(value, field):
     return int(value)
 
 
+# 运维确认的零秒占位，按路口、方案和有序阶段链匹配。
+_ZERO_STAGE_CHAINS = {
+    ("1700295", "6"): ["5", "1", "6"],
+    ("2702794", "11"): ["10", "3", "4", "1", "2"],
+    ("2702794", "12"): ["10", "3", "4", "1", "5", "2"],
+    ("2702794", "13"): ["10", "3", "8", "4", "1", "2"],
+    ("2709471", "7"): ["9", "1", "7", "3"],
+}
+
+
 def _confirmed_skip(road, program, stages, greens):
-    return (road == "2709471" and str(program) == "7" and stages == ["9", "1", "7", "3"]
-            and isinstance(greens, list) and len(greens) == 4 and all(type(g) is int for g in greens)
+    chain = _ZERO_STAGE_CHAINS.get((road, str(program)))
+    return (chain is not None and stages == chain
+            and isinstance(greens, list) and len(greens) == len(chain) and all(type(g) is int for g in greens)
             and greens[0] == 0 and all(g > 0 for g in greens[1:]))
 
 
 def skips_leading_stage(road, program, timestamp):
     """仅现场确认的方案，在当前有效时段允许首段零秒占位。"""
-    if road != "2709471" or str(program) != "7":
+    if (road, str(program)) not in _ZERO_STAGE_CHAINS:
         return False
     minute = datetime.fromtimestamp(timestamp, _BEIJING).strftime("%H:%M")
     slot = _active_slot(timetable_periods(road), minute)
