@@ -69,7 +69,7 @@ def adjust_phase_service(greens, config, static, permission, service, observed_u
         if not aligned or aligned != (permission.get("platform_schedule") or {}).get("stage_numbers"):
             recent_gap = None
     period = permission.get("period") or reference_period_at(
-        config, len(phases), now, permission.get("program"), permission.get("platform_schedule"),
+        config, len(phases), now, permission.get("program"), permission.get("platform_schedule"), static=static,
     )
     if period and period.get("mode") == "reference":
         return None

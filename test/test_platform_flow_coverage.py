@@ -62,14 +62,14 @@ class PlatformFlowCoverageTests(TestCase):
     def test_reported_approach_without_a_lane_for_the_selected_phase(self):
         cross = json.loads(Path("lib/cross_info.json").read_text())
         states = json.loads(Path("lib/road_info.json").read_text())
-        for road, approach in [("1700447", "D"), ("2706150", "L")]:
+        for road, program, approach in [("1700447", "2", "D"), ("2706150", "1", "L")]:
             with self.subTest(road=road):
                 config = cross[road]
                 seen = {
                     (camera, direction, 1): FIXED_TIME for camera, direction in config["jtll_ddbh"].items()
                 }
                 proof = flow_observed_until(seen, 600, config, 10)
-                permit = flow_dispatch_permission("1", states[road]["1"], proof, FIXED_TIME)
+                permit = flow_dispatch_permission(program, states[road][program], proof, FIXED_TIME)
                 self.assertEqual(permit["missing_approaches"], [approach])
                 self.assertIn(approach, permit["unobservable_movements"])
                 self.assertEqual(permit["mode"], "withheld")

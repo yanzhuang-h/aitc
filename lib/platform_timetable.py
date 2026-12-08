@@ -1,4 +1,4 @@
-"""平台调度 1 的时段基准。阶段号只在该路口内解释，在已接入路口按生效时段补全方案。"""
+"""平台路口所选调度的时段基准。阶段号只在该路口内解释，在已接入路口按生效时段补全方案。"""
 
 from datetime import datetime
 import re
@@ -9,8 +9,8 @@ from lib import cross_info_functions
 from lib.control_functions.global_processors.phase_adapter import phase_bounds
 from lib.data_ANS.experience_reader import load_json_cached
 from lib.data_ANS.phase_definitions import PHASE_DIRECTION_MAP
-from lib.controller_timetable import effective_period_bounds, validate_fixed_reference
-from lib.intersection_strategy import program_id_override, uses_platform_phase_timing
+from lib.controller_timetable import bounded_reference_greens, controller_period_at, effective_period_bounds
+from lib.intersection_strategy import CONTROLLER_SCHEDULE_IDS, program_id_override, uses_platform_phase_timing
 
 
 _BEIJING = ZoneInfo("Asia/Shanghai")
@@ -23,7 +23,34 @@ def _number(value, field):
     return int(value)
 
 
-def _plan_stages(rows):
+# 运维确认的零秒占位，按路口、方案和有序阶段链匹配。
+_ZERO_STAGE_CHAINS = {
+    ("1700295", "6"): ["5", "1", "6"],
+    ("2702794", "11"): ["10", "3", "4", "1", "2"],
+    ("2702794", "12"): ["10", "3", "4", "1", "5", "2"],
+    ("2702794", "13"): ["10", "3", "8", "4", "1", "2"],
+    ("2709471", "7"): ["9", "1", "7", "3"],
+}
+
+
+def _confirmed_skip(road, program, stages, greens):
+    chain = _ZERO_STAGE_CHAINS.get((road, str(program)))
+    return (chain is not None and stages == chain
+            and isinstance(greens, list) and len(greens) == len(chain) and all(type(g) is int for g in greens)
+            and greens[0] == 0 and all(g > 0 for g in greens[1:]))
+
+
+def skips_leading_stage(road, program, timestamp):
+    """仅现场确认的方案，在当前有效时段允许首段零秒占位。"""
+    if (road, str(program)) not in _ZERO_STAGE_CHAINS:
+        return False
+    minute = datetime.fromtimestamp(timestamp, _BEIJING).strftime("%H:%M")
+    slot = _active_slot(timetable_periods(road), minute)
+    return bool(slot and slot["program"] == str(program)
+                and _confirmed_skip(road, program, slot.get("stage_numbers"), slot.get("phase_times")))
+
+
+def _plan_stages(rows, road=None, program=None):
     if not isinstance(rows, list) or not 1 <= len(rows) <= 8:
         raise ValueError("missing or invalid plan stages")
     ordered = []
@@ -34,13 +61,15 @@ def _plan_stages(rows):
         stage = row.get("stageNo")
         _number(stage, "stageNo")
         seconds = _number(row.get("stageTime"), "stageTime")
-        if seconds == 0:
-            raise ValueError("zero stageTime")
         ordered.append((seq, str(stage), seconds))
     ordered.sort()
     if [seq for seq, _, _ in ordered] != list(range(1, len(ordered) + 1)):
         raise ValueError("seqNo must start at 1 and be consecutive")
-    return [stage for _, stage, _ in ordered], [seconds for _, _, seconds in ordered]
+    stages = [stage for _, stage, _ in ordered]
+    greens = [seconds for _, _, seconds in ordered]
+    if 0 in greens and not _confirmed_skip(road, program, stages, greens):
+        raise ValueError("zero stageTime")
+    return stages, greens
 
 
 def compile_timetable(plans, schedules):
@@ -49,9 +78,10 @@ def compile_timetable(plans, schedules):
         raise ValueError("controller configuration must contain two road dictionaries")
     roads, issues, chains = {}, {}, {}
     for road, dispatch in schedules.items():
-        day = dispatch.get("1") if isinstance(dispatch, dict) else None
+        schedule_id = CONTROLLER_SCHEDULE_IDS.get(road, "1")
+        day = dispatch.get(schedule_id) if isinstance(dispatch, dict) else None
         if not isinstance(day, dict) or not day or any(not _CLOCK.fullmatch(t) for t in day):
-            issues[road] = {"schedule": "missing schedule 1 or invalid start time"}
+            issues[road] = {"schedule": f"missing schedule {schedule_id} or invalid start time"}
             continue
         starts = sorted(day)
         programs = plans.get(road)
@@ -60,7 +90,7 @@ def compile_timetable(plans, schedules):
         parsed, errors = {}, {}
         for number, rows in programs.items():
             try:
-                parsed[number] = _plan_stages(rows)
+                parsed[number] = _plan_stages(rows, road, number)
             except ValueError as error:
                 errors[number] = str(error)
         chains[road] = {number: stages for number, (stages, _) in parsed.items()}
@@ -72,7 +102,7 @@ def compile_timetable(plans, schedules):
                 continue
             stages, greens = parsed[program]
             periods.append({"start": start, "end": end, "program": program,
-                            "stage_numbers": stages, "phase_times": greens})
+                            "stage_numbers": stages, "phase_times": greens, "schedule_id": schedule_id})
         roads[road] = periods
     return {"roads": roads, "issues": issues, "stage_chains": chains}
 
@@ -81,11 +111,19 @@ def _active_slot(periods, minute):
     return next((row for row in periods if row["start"] <= minute < row["end"]), None)
 
 
+def _road_periods(snapshot, road):
+    roads = snapshot["roads"]
+    rows = roads.get(road) if isinstance(roads, dict) else None
+    if not isinstance(rows, list):
+        return ()
+    expected = CONTROLLER_SCHEDULE_IDS.get(road, "1")
+    # 未记录调度号的旧快照只编译了调度 1。
+    return [row for row in rows if isinstance(row, dict) and row.get("schedule_id", "1") == expected]
+
+
 def timetable_periods(road):
     try:
-        roads = load_json_cached(paths.CONTROLLER_TIMETABLE_PATH)["roads"]
-        rows = roads.get(str(road)) if isinstance(roads, dict) else None
-        return rows if isinstance(rows, list) else ()
+        return _road_periods(load_json_cached(paths.CONTROLLER_TIMETABLE_PATH), str(road))
     except (KeyError, TypeError, ValueError, OSError):
         return ()
 
@@ -112,8 +150,8 @@ def observation_patterns(patterns, phases, periods, start, end):
     return sorted([*patterns, stages], key=len, reverse=True)
 
 
-def _complete_active_program(road, programs, chains, slot, directions, static_programs):
-    """只复用相同物理阶段的约束。缺少可调范围时，绿时锁定为平台原值。"""
+def _complete_active_program(road, programs, chains, slot, directions, static_programs, timestamp):
+    """只借用同一路口、同一阶段链的边界。未核准可调范围的阶段锁定为平台原值。"""
     program = slot["program"]
     indexes = {str(i) for i in range(len(directions))}
     rules = static_programs.get(program, {})
@@ -139,17 +177,18 @@ def _complete_active_program(road, programs, chains, slot, directions, static_pr
         # 旧版完整车流下可用这一已登记方案自适应；其可调权限只对原编号有效。
         if not rules and str(program_id_override(road)) == source:
             origin["adaptive_program"] = source
-    elif complete_rules:
-        lows, highs = zip(*(rules[str(i)] for i in range(len(directions))))
     else:
-        lows = highs = slot["phase_times"]
+        lows, highs = zip(*(rules.get(str(i), (green, green))
+                            for i, green in enumerate(slot["phase_times"])))
 
     lows, highs = effective_period_bounds(lows, highs, rules)
     state = {**state, "min_pass_time": lows, "max_pass_time": highs}
     _, lows, highs = phase_bounds(state)
-    if not complete_rules:
-        validate_fixed_reference(slot["phase_times"], lows, highs)
-        state = {**state, "min_pass_time": slot["phase_times"], "max_pass_time": slot["phase_times"]}
+    if not complete_rules and lows != highs:
+        periods = state.get("controller_periods")
+        local = controller_period_at(periods, len(directions), timestamp) if periods else None
+        greens = bounded_reference_greens(slot["phase_times"], lows, highs, period=local)
+        state = {**state, "min_pass_time": greens, "max_pass_time": greens}
     return {**programs, program: state}, {**slot, **origin}
 
 
@@ -161,23 +200,30 @@ def resolve_timetable(road, programs, timestamp, static_programs=None):
     try:
         snapshot = load_json_cached(paths.CONTROLLER_TIMETABLE_PATH)
         minute = datetime.fromtimestamp(timestamp, _BEIJING).strftime("%H:%M")
-        slot = _active_slot(snapshot["roads"][road], minute)
+        slot = _active_slot(_road_periods(snapshot, road), minute)
         if slot is None:
             return programs, None
         program = slot["program"]
         stages, greens = slot["stage_numbers"], slot["phase_times"]
         if (str(_number(program, "program")) != program or not 1 <= len(stages) <= 8
-                or len(greens) != len(stages) or any(type(g) is not int or g <= 0 for g in greens)):
+                or len(greens) != len(stages) or any(type(g) is not int or g < 0 for g in greens)):
+            return programs, None
+        skipped = _confirmed_skip(road, program, stages, greens)
+        if 0 in greens and (not skipped or program not in programs):
             return programs, None
         stage_map = load_json_cached(cross_info_functions.CROSS_INFO_PATH)[road]["phase"]
         directions = [stage_map[stage] for stage in stages]
         if program in programs:
             phases, _, _ = phase_bounds(programs[program])
-            return programs, slot if phases == directions else None
+            if phases != directions:
+                return programs, None
+            if skipped:
+                programs = {**programs, program: {**programs[program], "_skip_first_stage": True}}
+            return programs, slot
         if not uses_platform_phase_timing(road):
             return programs, None
         return _complete_active_program(road, programs, snapshot.get("stage_chains", {}).get(road, {}),
-                                        slot, directions, static_programs or {})
+                                        slot, directions, static_programs or {}, timestamp)
     except (KeyError, IndexError, TypeError, ValueError, OSError):
         return programs, None
 

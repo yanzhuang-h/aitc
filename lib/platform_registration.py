@@ -19,7 +19,16 @@ def platform_additions(programs, existing, cross_info, road_info, detectors, ali
             if type(programs[road]) is not int or programs[road] < 0:
                 raise ValueError("默认方案号须为非负整数")
             cross = _normalize_cross_info({"cross_info": cross_info.get(road)})
-            phase_bounds(road_info[road][str(programs[road])])
+            states = road_info[road]
+            if not isinstance(states, dict) or not states:
+                raise ValueError("没有已配置的相位方案")
+            default = str(programs[road])
+            if default in states:
+                phase_bounds(states[default])
+            else:
+                # 平台可能已重编方案号。启动只登记收数，实际发放仍由生效时段校验。
+                for state in states.values():
+                    phase_bounds(state)
             mapping = {int(detector): (road, direction) for detector, direction in cross["jtll_ddbh"].items()}
             for detector, new in mapping.items():
                 if detector in resolved_detectors:

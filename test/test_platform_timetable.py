@@ -63,6 +63,37 @@ class PlatformTimetableTests(TestCase):
         for now in (FIXED_TIME - 2 * 3600, FIXED_TIME + 1800):
             self.assertIsNone(scheduled_period_at(ROAD, self.states, now))
 
+    def test_registered_schedule_two_drives_decision_and_rejects_a_stale_schedule_one(self):
+        from lib.platform_timetable import timetable_periods
+
+        road = "1700269"
+        self.plans[road] = {"1": STAGES, "4": STAGES}
+        self.schedules[road] = {"1": {"00:00": "1_21"}, "2": {"00:00": "4_21"},
+                                "5": {"00:00": "1_21"}}
+        write_json_object(self.cross, {road: {"phase": {"101": "LR", "102": "U"}}})
+        slot = self.publish()["roads"][road][0]
+        self.assertEqual((slot["schedule_id"], slot["program"]), ("2", "4"))
+        result, report = process_flow_intersection(
+            road, [0] * 10, self.states, 8, lambda _, state: state, Mock(),
+            observed_until={}, decision_timestamp=FIXED_TIME,
+        )
+        permit = report["flow_dispatch"]
+        self.assertEqual((result[-1], permit["period"]["schedule_id"]), (4, "2"))
+        frame = {"id": road, "programID": 4, "phase": [{"duration": v} for v in result[:2]]}
+        verify_flow_frame(road, frame, permit, FIXED_TIME, states=self.states)
+
+        snapshot = self.publish()
+        del snapshot["roads"][road][0]["schedule_id"]  # 旧快照只包含调度 1。
+        write_json_object(self.snapshot, snapshot)
+        self.assertFalse(timetable_periods(road))
+        self.assertIsNone(scheduled_period_at(road, self.states, FIXED_TIME))
+        with self.assertRaisesRegex(ValueError, "controller_schedule_changed"):
+            verify_flow_frame(road, frame, permit, FIXED_TIME, states=self.states)
+        del self.schedules[road]["2"]
+        snapshot = self.publish()
+        self.assertNotIn(road, snapshot["roads"])
+        self.assertIn("schedule 2", snapshot["issues"][road]["schedule"])
+
     def test_missing_flow_uses_same_program_and_final_gate_observes_live_changes(self):
         plan, report = self.decide()
         self.assertEqual(plan, [61, 42, 0, 0, 0, 0, 0, 0, 0, 4])
@@ -87,17 +118,62 @@ class PlatformTimetableTests(TestCase):
         self.assertIsNone(self.decide()[0])
         write_json_object(self.cross, {ROAD: {"phase": {"101": "LR", "102": "U"}}})
         self.states["4"] = dict(STATE, max_pass_time=[55, 100])
-        self.assertEqual(self.decide()[1]["flow_dispatch"]["reason"], "invalid_controller_reference")
+        self.assertEqual(self.decide()[0][:2], [55, 42])
         self.states["4"] = dict(STATE, controller_periods={"workday": [
             {"start": "08:00", "end": "08:45", "min_phase_times": [62, 35]}]})
-        self.assertIsNone(self.decide()[0])
+        self.assertEqual(self.decide()[0][:2], [62, 42])
         self.states["4"] = dict(STATE, controller_periods={"workday": [
             {"start": "08:00", "end": "08:45", "max_total_green": 100}]})
-        self.assertIsNone(self.decide()[0])
+        self.assertEqual(self.decide()[0][:2], [58, 42])
         del self.states["4"]
         plan, report = self.decide()
         self.assertEqual(plan[9], 4)
         self.assertTrue(report["flow_dispatch"]["platform_schedule"]["fixed_only"])
+
+    def test_static_limits_and_cycle_minimum_apply_to_the_reference_and_final_frame(self):
+        self.plans[ROAD]["4"] = [dict(row, stageTime=25) for row in STAGES]
+        self.publish()
+        self.states["4"] = dict(STATE, min_pass_time=[20, 20])
+        rules = {"0": [20, 80], "1": [20, 80]}
+
+        def decide():
+            return process_flow_intersection(
+                ROAD, [0] * 10, self.states, 8, lambda _, state: state, Mock(),
+                observed_until={}, decision_timestamp=FIXED_TIME, static_programs={"4": rules},
+            )
+
+        plan, report = decide()
+        permit = report["flow_dispatch"]
+        self.assertEqual((plan[:2], plan[9]), ([30, 30], 4))
+        self.assertEqual(permit["platform_schedule"]["phase_times"], [25, 25])
+        frame = {"id": ROAD, "programID": 4, "phase": [{"duration": v} for v in plan[:2]]}
+        verify_flow_frame(ROAD, frame, permit, FIXED_TIME, states=self.states, static=rules)
+        rules["0"] = [35.5, 80]
+        with self.assertRaises(ValueError):
+            verify_flow_frame(ROAD, frame, permit, FIXED_TIME, states=self.states, static=rules)
+        self.assertEqual(decide()[0][:2], [36, 25])
+        rules.update({"0": [20, 29], "1": [20, 30]})
+        self.assertIsNone(decide()[0])
+        rules["0"] = [29.2, 29.8]
+        self.assertIsNone(decide()[0])
+
+    def test_partial_limits_adjust_only_known_stages_of_a_fixed_only_program(self):
+        self.states.pop("4")
+        self.plans[ROAD]["4"] = [dict(row, stageTime=25) for row in STAGES]
+        self.publish()
+        plan, report = process_flow_intersection(
+            ROAD, [0] * 10, self.states, 8, lambda _, state: state, Mock(),
+            observed_until={}, decision_timestamp=FIXED_TIME,
+            static_programs={"4": {"0": [20, 80]}},
+        )
+        self.assertEqual((plan[:2], plan[9]), ([35, 25], 4))
+        permit = report["flow_dispatch"]
+        self.assertTrue(permit["platform_schedule"]["fixed_only"])
+        frame = {"id": ROAD, "programID": 4, "phase": [{"duration": v} for v in plan[:2]]}
+        verify_flow_frame(ROAD, frame, permit, FIXED_TIME, states=self.states, static={"0": [20, 80]})
+        plan, report = self.decide()
+        self.assertIsNone(plan)
+        self.assertEqual((report["state"], report["flow_dispatch"]["reason"]), ("4", "invalid_controller_reference"))
 
     def test_complete_the_real_program_with_matching_physical_stage_bounds(self):
         self.states.pop("4")
@@ -128,7 +204,9 @@ class PlatformTimetableTests(TestCase):
         self.plans[ROAD]["1"] = list(STAGES)
         self.publish()
         self.states["1"] = dict(STATE, min_pass_time=[62, 35])
-        self.assertIsNone(self.decide()[0])
+        plan, report = self.decide()
+        self.assertEqual((plan[:2], plan[9]), ([62, 42], 4))
+        self.assertTrue(report["flow_dispatch"]["platform_schedule"]["fixed_only"])
 
     def test_partial_flow_keeps_the_scheduled_number_until_an_adjustment_is_justified(self):
         self.states.pop("4")
@@ -312,21 +390,44 @@ class PlatformTimetableTests(TestCase):
             self.assertEqual(expired["flow_dispatch"]["mode"], "reference")
             self.assertEqual(greens, [61, 42])
 
+    def test_registered_1700035_missing_flow_uses_morning_stages_and_limits(self):
+        repo = Path(__file__).resolve().parents[1]
+        states = json.loads((repo / "lib/road_info.json").read_bytes())[ROAD]
+        cross = json.loads((repo / "lib/cross_info.json").read_bytes())[ROAD]
+        write_json_object(self.cross, {ROAD: cross})
+        self.plans[ROAD]["4"] = [
+            {"seqNo": str(i), "stageNo": stage, "stageTime": green}
+            for i, (stage, green) in enumerate(
+                [("401", "10"), ("402", "46"), ("403", "34")], start=1)
+        ]
+        self.publish()
+        plan, report = process_flow_intersection(
+            ROAD, [0] * 10, states, 8, lambda _, state: state, Mock(),
+            decision_timestamp=FIXED_TIME, observed_until={},
+        )
+        self.assertEqual(report["flow_dispatch"]["mode"], "reference")
+        self.assertEqual((plan[-1], plan[:3]), (4, [20, 46, 35]))
+
     def test_real_pipeline_publishes_and_rechecks_a_fixed_timetable_program(self):
         from test.fixtures.v2_acceptance import acceptance_application
         from test.fixtures.v2_baseline_controller import isolated_runtime
+
+        self.plans[ROAD]["1"] = list(STAGES)
+        self.plans[ROAD]["4"] = [dict(stage, stageTime=25) for stage in STAGES]
+        self.publish()
 
         with isolated_runtime(), acceptance_application() as (app, _):
             pipeline = app.decision_pipeline
             payloads = pipeline.run_once()
             payload = next(p for p in payloads if p["additional"]["tlLogic"]["id"] == ROAD)
             plan = payload["additional"]["tlLogic"]
-            self.assertEqual((plan["programID"], [p["duration"] for p in plan["phase"]]), (4, [61, 42]))
+            self.assertEqual((plan["programID"], [p["duration"] for p in plan["phase"]]), (4, [25, 35]))
             warehouse = pipeline.result_warehouse
             _, batch = warehouse.snapshot_with_batch()
             guard = PeriodDispatchGuard(warehouse.flow_permission)
             self.assertTrue(guard.allows(payload, batch, checked_at=FIXED_TIME))
-            self.day["07:00"] = "8"
+            # 两个原值都会被修正到 35 秒。源表已变更，旧批次仍须失效。
+            self.plans[ROAD]["4"][0]["stageTime"] = 24
             self.publish()
             self.assertFalse(guard.allows(payload, batch, checked_at=FIXED_TIME))
 

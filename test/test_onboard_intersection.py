@@ -122,6 +122,12 @@ with patch.object(paths, "ROAD_INFO_PATH", directory / "road_info.json"), \\
         self._apply()
         self.assertEqual(first, registry.stat().st_mtime_ns)
 
+    def test_changing_default_program_preserves_the_selected_day_schedule(self):
+        registry = self.root / "lib" / "plan_id_overrides.json"
+        registry.write_text(json.dumps({"999999": {"program_id": 1, "schedule_id": 2}}))
+        self.assertEqual(self._apply("--program-id", "3"), 0)
+        self.assertEqual(json.loads(registry.read_text())["999999"], {"program_id": 3, "schedule_id": 2})
+
     def test_invalid_config_fails_before_writing_any_registrations(self):
         cases = [
             ({}, (), "road_info.json"),

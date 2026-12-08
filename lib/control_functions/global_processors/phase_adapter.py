@@ -62,6 +62,10 @@ def phase_bounds(state_config):
     for index, phase in enumerate(phases):
         if phase not in PHASE_DIRECTION_MAP:
             raise ValueError(f"unsupported platform phase: {phase}")
+        if index == 0 and state_config.get("_skip_first_stage"):
+            minimums.append(0)
+            maximums.append(0)
+            continue
         lows, highs = [], []
         for key in ("min_pass_time", "platform_min_pass_time"):
             values = state_config.get(key) or []

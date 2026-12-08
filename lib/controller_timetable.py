@@ -7,7 +7,9 @@ from zoneinfo import ZoneInfo
 
 from chinese_calendar import is_workday
 
-from lib.control_functions.global_processors.phase_adapter import MINIMUM_TOTAL_GREEN_SECONDS, complete_phase_cycle
+from lib.control_functions.global_processors.phase_adapter import (
+    MINIMUM_TOTAL_GREEN_SECONDS, complete_phase_cycle, phase_bounds,
+)
 
 
 _BEIJING = ZoneInfo("Asia/Shanghai")
@@ -17,12 +19,27 @@ _CLOCK = re.compile(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]")
 def effective_period_bounds(minimums, maximums, static_rules, period_floors=None):
     lows, highs = list(minimums), list(maximums)
     for i, (low, high) in enumerate(zip(minimums, maximums)):
+        if low == high == 0:
+            continue
         static_low, static_high = (static_rules or {}).get(str(i), (low, high))
         floor = 0 if period_floors is None else period_floors[i]
         lows[i], highs[i] = max(low, static_low, floor), min(high, static_high)
         if lows[i] > highs[i]:
             raise ValueError(f"period minimum exceeds effective maximum for phase {i}")
     return lows, highs
+
+
+def bounded_reference_greens(greens, minimums, maximums, *, static=None, period=None):
+    """按核准的阶段范围和时段总量修正平台基准；秒数始终取整。"""
+    period = period or {}
+    lows, highs = effective_period_bounds(minimums, maximums, static, period.get("min_phase_times"))
+    lows, highs = [math.ceil(low) for low in lows], [math.floor(high) for high in highs]
+    if any(low > high for low, high in zip(lows, highs)):
+        raise ValueError("phase limits allow no integer green time")
+    resolved, cycle = complete_phase_cycle(greens, lows, highs)
+    if cycle["unmet_minimum_cycle_seconds"]:
+        raise ValueError("phase limits cannot meet the minimum total green")
+    return limit_period_total(resolved, lows, period.get("max_total_green"))
 
 
 def validate_fixed_reference(greens, minimums, maximums):
@@ -131,7 +148,7 @@ def validate_controller_periods(periods, phase_count, maximums=None, minimums=No
     return days
 
 
-def reference_period_at(config, phase_count, timestamp, program, slot):
+def reference_period_at(config, phase_count, timestamp, program, slot, *, static=None):
     """平台给出纯绿秒数，本地显式固定方案及各时段的安全限制继续生效。"""
     periods = config.get("controller_periods")
     local = controller_period_at(periods, phase_count, timestamp) if periods else None
@@ -141,10 +158,12 @@ def reference_period_at(config, phase_count, timestamp, program, slot):
         if slot.get("fixed_only") and local["phase_times"] != slot["phase_times"]:
             raise ValueError("local fixed period conflicts with the controller timetable")
         return local
+    _, lows, highs = phase_bounds(config)
+    greens = bounded_reference_greens(slot["phase_times"], lows, highs, static=static, period=local)
     period = {**(local or {}), "start": slot["start"], "end": slot["end"],
-              "phase_times": slot["phase_times"], "reference_source": "controller",
+              "phase_times": greens, "reference_source": "controller",
               "controller_program": slot.get("controller_program", slot["program"]), "stage_numbers": slot["stage_numbers"],
-              "schedule_id": "1"}
+              "schedule_id": slot.get("schedule_id", "1")}
     if slot.get("fixed_only"):
         period["mode"] = "reference"
     if local:
