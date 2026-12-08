@@ -44,6 +44,14 @@ class TongzhouFlowTests(unittest.TestCase):
         for rid in sorted(PLATFORM_PHASE_ROAD_IDS):
             with self.subTest(road=rid):
                 source = [80, 60, 100, 70, 20, 15, 25, 20, 0, 0]
+                if str(program_id_override(rid)) not in roads[rid]:
+                    # 重编方案号后，缺时段表时继续接收观测，不能猜一个新编号发送。
+                    result, report = process_flow_intersection(
+                        rid, source, roads[rid], 17, lambda road, state: state,
+                        lambda road: {}, observed_until={})
+                    self.assertIsNone(result)
+                    self.assertEqual(report["flow_dispatch"]["mode"], "withheld")
+                    continue
                 result, report = process_flow_intersection(
                     rid, source, roads[rid], 17,
                     lambda road, state: state, lambda road: {})
@@ -171,7 +179,8 @@ class TongzhouFlowTests(unittest.TestCase):
         self.assertEqual(plans["1700267"][:2], [20,20])
 
     def test_first_batch_1700125_uses_its_registered_bounds(self):
-        roads = json.loads((ROOT / "lib/road_info.json").read_text())
+        from test.fixtures.v2_baseline_controller import replay_config
+        roads = replay_config("road_info")
         plan, report = process_flow_intersection(
             "1700125", [30,30,4,4,0,0,30,30,0,0], roads["1700125"], 16,
             lambda road, state: state, lambda road: {})

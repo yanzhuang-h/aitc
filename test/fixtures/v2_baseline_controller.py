@@ -77,6 +77,14 @@ def digest(value):
     return hashlib.sha256(encoded).hexdigest()
 
 
+def replay_config(name):
+    # 9 月冻结回放保留当时六个既有路口的阶段与车道。其他路口继续校验仓库配置。
+    current = json.loads((ROOT / "lib" / f"{name}.json").read_bytes())
+    snapshot = json.loads((FIXTURE.parent / "v2_baseline_tongzhou_config.json").read_bytes())
+    current.update(snapshot[name])
+    return current
+
+
 def config_sources():
     paths = (
         "lib/offline_experience.json", "lib/experience_pool/online_experience.json", "lib/cross_info.json",
@@ -89,7 +97,7 @@ def config_sources():
     added = set(Lambdas.platform_added_roads)
     original_roads = [road for road in Lambdas.intersection_list if road not in added]
     for name in ("lib/cross_info.json", "lib/road_info.json"):
-        config = json.loads((ROOT / name).read_text(encoding="utf-8-sig"))
+        config = replay_config(Path(name).stem)
         sources[name] = digest({road: row for road, row in config.items() if road not in added})
     schedules = {str(path.relative_to(ROOT)): hashlib.sha256(path.read_bytes()).hexdigest()
                  for cross_id in original_roads
@@ -138,13 +146,16 @@ def isolated_runtime(now=FIXED_TIME, *, mode="legacy", fallback=False):
             stack.enter_context(patch.object(Lambdas, "map_lambda",
                                              {road: value for road, value in Lambdas.map_lambda.items()
                                               if road not in added}))
+            for name in ("cross_info", "road_info"):
+                (Path(directory) / f"{name}.json").write_text(json.dumps(replay_config(name)))
+            stack.enter_context(patch("app.paths.ROAD_INFO_PATH", Path(directory) / "road_info.json"))
             environment = {
                 "AITC_FLOW_ALLOCATOR_PILOT_MODE": mode,
                 "AITC_FLOW_ALLOCATOR_PILOT_ROADS": "1300068",
                 "AITC_FLOW_ALLOCATOR_SHADOW_ROADS": "1300068",
                 "AITC_FLOW_ALLOCATOR_SHADOW_ENABLED": "1",
                 "AITC_FLOW_ALLOCATOR_SHADOW_TABLE": str(ROOT / "lib/experience_pool/online_experience.json"),
-                "AITC_FLOW_ALLOCATOR_SHADOW_CROSS_INFO": str(ROOT / "lib/cross_info.json"),
+                "AITC_FLOW_ALLOCATOR_SHADOW_CROSS_INFO": str(Path(directory) / "cross_info.json"),
                 "AITC_FLOW_ALLOCATOR_SHADOW_LOG_DIR": directory,
             }
             if fallback:

@@ -390,6 +390,24 @@ class PlatformTimetableTests(TestCase):
             self.assertEqual(expired["flow_dispatch"]["mode"], "reference")
             self.assertEqual(greens, [61, 42])
 
+    def test_registered_1700035_missing_flow_uses_morning_stages_and_limits(self):
+        repo = Path(__file__).resolve().parents[1]
+        states = json.loads((repo / "lib/road_info.json").read_bytes())[ROAD]
+        cross = json.loads((repo / "lib/cross_info.json").read_bytes())[ROAD]
+        write_json_object(self.cross, {ROAD: cross})
+        self.plans[ROAD]["4"] = [
+            {"seqNo": str(i), "stageNo": stage, "stageTime": green}
+            for i, (stage, green) in enumerate(
+                [("401", "10"), ("402", "46"), ("403", "34")], start=1)
+        ]
+        self.publish()
+        plan, report = process_flow_intersection(
+            ROAD, [0] * 10, states, 8, lambda _, state: state, Mock(),
+            decision_timestamp=FIXED_TIME, observed_until={},
+        )
+        self.assertEqual(report["flow_dispatch"]["mode"], "reference")
+        self.assertEqual((plan[-1], plan[:3]), (4, [20, 46, 35]))
+
     def test_real_pipeline_publishes_and_rechecks_a_fixed_timetable_program(self):
         from test.fixtures.v2_acceptance import acceptance_application
         from test.fixtures.v2_baseline_controller import isolated_runtime
