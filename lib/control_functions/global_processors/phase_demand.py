@@ -56,6 +56,20 @@ def phase_service_baseline(permission):
     }
 
 
+def _partial_reference_adjustable(permission, observed_until, now):
+    """参考方案仍需有实测阶段、且平台未固定该方案时才按阶段反馈微调。"""
+    schedule = permission.get("platform_schedule") or {}
+    if schedule.get("fixed_only") and str(schedule.get("program")) == str(permission.get("program")):
+        return False
+    if not observed_until or not permission.get("missing_approaches"):
+        return False
+    return any(
+        observed_until.get(movement, 0) > now
+        for phase in permission.get("phases", [])
+        for movement in PHASE_DIRECTION_MAP.get(phase, ())
+    )
+
+
 def adjust_phase_service(greens, config, static, permission, service, observed_until, now, *, recent_gap=None):
     """返回已授权的新绿时与发送依据。无可靠调整空间时原方案继续。"""
     phases = permission["phases"]
@@ -71,7 +85,8 @@ def adjust_phase_service(greens, config, static, permission, service, observed_u
     period = permission.get("period") or reference_period_at(
         config, len(phases), now, permission.get("program"), permission.get("platform_schedule"),
     )
-    if period and period.get("mode") == "reference":
+    if (period and period.get("mode") == "reference"
+            and not _partial_reference_adjustable(permission, observed_until, now)):
         return None
     _, lows, highs = phase_bounds(config)
     settings = period or {}
@@ -166,4 +181,5 @@ def adjust_phase_service(greens, config, static, permission, service, observed_u
         "checked_greens": adjusted,
         "baseline_mode": permission["mode"],
         "baseline_valid_until": permission["valid_until"],
+        **({"adjustment_basis": "partial_reference"} if permission["mode"] == "reference" else {}),
     }

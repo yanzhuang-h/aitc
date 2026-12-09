@@ -279,8 +279,9 @@ def verify_flow_frame(road, plan, permission, now, *, states=None, static=None):
                 raise PhaseServiceExpired("configured_timing_expired")
             raise ValueError("flow_observations_expired")
         timed = _period_phase_rules(states, program, static, now)
-        if timed and permission["mode"] == "configured":
-            # 浮动值覆盖控制器时段表，但平台边界与时段总绿上限仍然生效。
+        if timed and (permission["mode"] == "configured"
+                      or permission.get("adjustment_basis") == "partial_reference"):
+            # 人工浮动值或部分缺测下的阶段微调已偏离控制器时段表，但平台边界与总绿上限仍然生效。
             lows, highs = effective_period_bounds(lows, highs, static)
             bounds = zip(lows, highs)
             limit = timed[1].get("max_total_green")
