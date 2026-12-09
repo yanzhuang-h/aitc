@@ -1,14 +1,210 @@
-"""绿波控制模块：多路口成组协调放行。
-
-当全局路口调度判断认定某组路口（如 123 路口）有绿波需求时启用：
-把这组路口的单点方案一起送入绿波模块，统一调整相位偏移与绿灯，
-再一起下发。
-"""
+"""根据同批候选方案生成单向走廊的绿波建议。"""
 
 from __future__ import annotations
 
 import logging
+from collections.abc import Mapping
+from dataclasses import dataclass
+from datetime import datetime, time, timedelta, timezone
+from math import isfinite
 from typing import Any
+
+from lib.control_functions.global_processors.phase_adapter import MINIMUM_TOTAL_GREEN_SECONDS
+
+
+_SHANGHAI = timezone(timedelta(hours=8))
+_FEEDBACK_UNAVAILABLE = {
+    "missing": "feedback_missing",
+    "stale": "feedback_stale",
+    "conflicting": "feedback_conflicting",
+    "unknown_stage": "feedback_stage_unknown",
+}
+
+
+@dataclass(frozen=True)
+class GreenWaveRoad:
+    road_id: str
+    stage_index: int
+    phase: str
+    clearance_seconds: int
+    travel_seconds: int
+
+
+@dataclass(frozen=True)
+class GreenWaveCorridor:
+    corridor_id: str
+    config_version: str
+    roads: tuple[GreenWaveRoad, ...]
+    enabled_periods: tuple[tuple[time, time], ...]
+    enabled: bool = False
+    max_feedback_age_seconds: int = 30
+    arrival_lead_seconds: int = 5
+
+    def __post_init__(self) -> None:
+        if type(self.enabled) is not bool:
+            raise ValueError("走廊启用标志必须为布尔值")
+        if self.enabled and not self.enabled_periods:
+            raise ValueError("启用走廊必须指定有效时段")
+        road_ids = {road.road_id for road in self.roads}
+        if len(self.roads) < 2 or len(road_ids) != len(self.roads):
+            raise ValueError("绿波走廊至少包含两个不同路口")
+        if any(
+            not road.road_id or not road.phase
+            or not all(_nonnegative_integer(value) for value in (
+                road.stage_index, road.clearance_seconds, road.travel_seconds,
+            ))
+            for road in self.roads
+        ):
+            raise ValueError("走廊路口、协调阶段、阶段间隔或行程时间无效")
+        travel = tuple(road.travel_seconds for road in self.roads)
+        if travel[0] != 0 or tuple(sorted(set(travel))) != travel:
+            raise ValueError("累计行程时间必须从参考路口的 0 秒开始严格递增")
+        if (
+            not _nonnegative_integer(self.max_feedback_age_seconds)
+            or self.max_feedback_age_seconds == 0
+            or not _nonnegative_integer(self.arrival_lead_seconds)
+        ):
+            raise ValueError("灯态新鲜度或到达绿灯提前量无效")
+        if not self.corridor_id or not self.config_version:
+            raise ValueError("走廊编号和配置版本不能为空")
+        for start, end in self.enabled_periods:
+            if start.tzinfo is not None or end.tzinfo is not None or start >= end:
+                raise ValueError("启用时段须为同日的北京时间区间")
+
+
+@dataclass(frozen=True)
+class _RoadTiming:
+    program: str
+    config_version: str
+    greens: tuple[int, ...]
+    minimums: tuple[int, ...]
+    maximums: tuple[int, ...]
+    max_total_green: int
+    valid_until_ms: int
+
+
+def _nonnegative_integer(value: Any) -> bool:
+    return type(value) is int and value >= 0
+
+
+def _read_candidate(
+    candidate: Mapping[str, Any], road: GreenWaveRoad,
+) -> tuple[str, tuple[int, ...], tuple[int, ...], tuple[int, ...], int]:
+    """读取候选并保留原阶段顺序，用位置与放行方向校验协调阶段。"""
+    stages = candidate.get("stages")
+    if not isinstance(stages, list) or not 0 <= road.stage_index < len(stages):
+        raise ValueError("coordination_stage_unmapped")
+    selected = stages[road.stage_index]
+    if not isinstance(selected, Mapping) or selected.get("phase") != road.phase:
+        raise ValueError("coordination_stage_unmapped")
+
+    greens, minimums, maximums = [], [], []
+    for index, stage in enumerate(stages):
+        if not isinstance(stage, Mapping):
+            raise ValueError("candidate_invalid")
+        green, lower, upper = (
+            stage.get(key) for key in ("green_s", "min_green_s", "max_green_s")
+        )
+        if not all(_nonnegative_integer(value) for value in (green, lower, upper)):
+            raise ValueError("candidate_invalid")
+        if index == road.stage_index:
+            lower = max(lower, 1)  # 协调阶段须有非空绿灯窗口。
+        if not lower <= green <= upper:
+            raise ValueError("candidate_invalid")
+        greens.append(green)
+        minimums.append(lower)
+        maximums.append(upper)
+
+    max_total = candidate.get("max_total_green_s")
+    if max_total is None:
+        max_total = sum(maximums)
+    if not _nonnegative_integer(max_total) or sum(greens) > max_total:
+        raise ValueError("candidate_invalid")
+    program = candidate.get("program")
+    if not isinstance(program, str) or not program:
+        raise ValueError("candidate_invalid")
+    return program, tuple(greens), tuple(minimums), tuple(maximums), max_total
+
+
+def _read_timing(
+    entry: Mapping[str, Any],
+    road: GreenWaveRoad,
+    captured_at_ms: int,
+    evaluated_at_ms: int,
+    max_feedback_age_seconds: int,
+) -> _RoadTiming:
+    candidate = entry.get("candidate")
+    if entry.get("candidate_status") != "available" or not isinstance(candidate, Mapping):
+        raise ValueError("candidate_missing")
+    valid_until_s = candidate.get("valid_until_s")
+    version = candidate.get("config_version")
+    if (
+        type(valid_until_s) not in (int, float)
+        or not isinstance(version, str) or not version
+    ):
+        raise ValueError("candidate_invalid")
+    expires_ms = valid_until_s * 1000
+    if isinstance(expires_ms, float) and not isfinite(expires_ms):
+        raise ValueError("candidate_invalid")
+    candidate_until_ms = int(expires_ms)
+    if candidate_until_ms <= evaluated_at_ms:
+        raise ValueError("candidate_expired")
+    program, greens, minimums, maximums, max_total_green = _read_candidate(candidate, road)
+
+    feedback = entry.get("feedback")
+    if not isinstance(feedback, Mapping):
+        raise ValueError("feedback_missing")
+    status = feedback.get("status")
+    if status != "observed":
+        reason = _FEEDBACK_UNAVAILABLE.get(status) if isinstance(status, str) else None
+        raise ValueError(reason or "feedback_invalid")
+    history = feedback.get("history")
+    if not isinstance(history, list) or not history or not isinstance(history[-1], Mapping):
+        raise ValueError("feedback_invalid")
+    latest = history[-1]
+    observed_at_ms = latest.get("observed_at_ms")
+    if not _nonnegative_integer(observed_at_ms) or observed_at_ms > captured_at_ms:
+        raise ValueError("feedback_invalid")
+    feedback_until_ms = observed_at_ms + max_feedback_age_seconds * 1000
+    if feedback_until_ms <= evaluated_at_ms:
+        raise ValueError("feedback_stale")
+    reported_program = latest.get("program")
+    if reported_program is not None and reported_program != program:
+        raise ValueError("feedback_program_mismatch")
+
+    return _RoadTiming(
+        program, version, greens, minimums, maximums, max_total_green,
+        min(candidate_until_ms, feedback_until_ms),
+    )
+
+
+def _allocate_greens(timing: _RoadTiming, stage_index: int, total: int) -> list[int]:
+    """按候选阶段顺序用余量补足周期，优先保留协调阶段绿时。"""
+    greens = list(timing.greens)
+    delta = total - sum(greens)
+    order = [index for index in range(len(greens)) if index != stage_index]
+    for index in (*order, stage_index):
+        change = max(timing.minimums[index] - greens[index], delta)
+        change = min(timing.maximums[index] - greens[index], change)
+        greens[index] += change
+        delta -= change
+    return greens
+
+
+def _windows(start: int, length: int, cycle: int) -> list[tuple[int, int]]:
+    """在一个周期内表示半开窗口，跨周期时分成首尾两段。"""
+    end = start + length
+    if end <= cycle:
+        return [(start, end)]
+    return [(0, end - cycle), (start, cycle)]
+
+
+def _arrival_light(
+    arrival: int, start: int | None, length: int, cycle: int,
+) -> str:
+    if start is None:
+        return "unknown"
+    return "green" if (arrival - start) % cycle < length else "outside_green"
 
 
 class GreenWaveController:
@@ -18,17 +214,140 @@ class GreenWaveController:
         self.logger = logger or logging.getLogger("aitc.control.green_wave")
 
     def should_apply(self, cross_ids: list[str], context: dict[str, Any]) -> bool:
-        """判断当前是否满足启用绿波的条件。
-
-        骨架实现：默认不启用。后续根据路口成组配置、绿波时段、
-        路段车流等条件判断。
-        """
+        """保留旧入口的默认禁用行为。"""
         return False
 
     def apply(self, plans: dict[str, dict[str, Any]]) -> dict[str, dict[str, Any]]:
-        """对一组路口的单点方案做绿波协调。
-
-        骨架实现：先原样返回，待绿波算法接入后实现相位偏移与
-        绿灯时长的成组调整。
-        """
+        """保留旧入口的单点方案传递行为。"""
         return dict(plans)
+
+    def recommend(
+        self,
+        batch: Mapping[str, Any],
+        corridor: GreenWaveCorridor,
+        *,
+        evaluated_at_ms: int | None = None,
+        replay_start_seconds: Mapping[str, int] | None = None,
+    ) -> dict[str, Any]:
+        """计算走廊建议，窗口相对首口起绿时刻，包含左端点。
+
+        回放默认使用批次时间。协调前起绿时刻由回放显式提供，单位为秒，
+        也使用同一时间参考点。
+        """
+        result = {
+            "batch_id": batch.get("batch_id"),
+            "corridor_id": corridor.corridor_id,
+            "config_version": corridor.config_version,
+            "status": "skipped",
+            "valid_until_ms": None,
+        }
+        if not corridor.enabled:
+            return {**result, "reason": "corridor_disabled"}
+        captured_at_ms = batch.get("captured_at_ms")
+        now_ms = captured_at_ms if evaluated_at_ms is None else evaluated_at_ms
+        roads = batch.get("roads")
+        if (
+            not isinstance(result["batch_id"], str) or not result["batch_id"]
+            or not _nonnegative_integer(captured_at_ms)
+            or not _nonnegative_integer(now_ms) or now_ms < captured_at_ms
+            or not isinstance(roads, Mapping)
+        ):
+            return {**result, "reason": "batch_invalid"}
+
+        try:
+            now = datetime.fromtimestamp(now_ms / 1000, tz=_SHANGHAI)
+        except (OverflowError, OSError, ValueError):
+            return {**result, "reason": "batch_invalid"}
+        period_ends = [
+            end for start, end in corridor.enabled_periods if start <= now.time() < end
+        ]
+        if not period_ends:
+            return {**result, "reason": "outside_enabled_period"}
+        period_until_ms = int(
+            datetime.combine(now.date(), max(period_ends), tzinfo=_SHANGHAI).timestamp() * 1000
+        )
+
+        timings = []
+        for road in corridor.roads:
+            entry = roads.get(road.road_id)
+            if not isinstance(entry, Mapping):
+                return {**result, "reason": "candidate_missing", "road_id": road.road_id}
+            try:
+                timing = _read_timing(
+                    entry, road, captured_at_ms, now_ms, corridor.max_feedback_age_seconds,
+                )
+            except ValueError as error:
+                return {**result, "reason": str(error), "road_id": road.road_id}
+            timings.append(timing)
+
+        entries = list(zip(corridor.roads, timings))
+        # 协调重分配也须保留单口链路的最小纯绿总时长，阶段下界之和可能更小。
+        cycle_min = max(
+            road.clearance_seconds + max(MINIMUM_TOTAL_GREEN_SECONDS, sum(timing.minimums))
+            for road, timing in entries
+        )
+        cycle_max = min(
+            road.clearance_seconds + min(sum(timing.maximums), timing.max_total_green)
+            for road, timing in entries
+        )
+        if cycle_min > cycle_max:
+            return {**result, "reason": "no_common_cycle"}
+        reference = corridor.roads[0]
+        reference_cycle = reference.clearance_seconds + sum(timings[0].greens)
+        cycle = min(max(reference_cycle, cycle_min), cycle_max)
+        valid_until_ms = min(period_until_ms, *(timing.valid_until_ms for timing in timings))
+
+        road_results = {}
+        departure_windows = [(0, cycle)]
+        replay_starts = replay_start_seconds or {}
+        for road, timing in entries:
+            index = road.stage_index
+            travel = road.travel_seconds
+            greens = _allocate_greens(timing, index, cycle - road.clearance_seconds)
+            arrival_lead = min(corridor.arrival_lead_seconds, greens[index] - 1)
+            start = (travel - arrival_lead) % cycle if road != reference else 0
+            usable = _windows((start - travel) % cycle, greens[index], cycle)
+            departure_windows = [
+                (max(left, lower), min(right, upper))
+                for left, right in departure_windows
+                for lower, upper in usable
+                if max(left, lower) < min(right, upper)
+            ]
+
+            before_cycle = road.clearance_seconds + sum(timing.greens)
+            before_start = replay_starts.get(road.road_id)
+            if before_start is not None:
+                before_start %= before_cycle
+            road_results[road.road_id] = {
+                "program": timing.program,
+                "config_version": timing.config_version,
+                "coordination_stage_index": index,
+                "travel_seconds": travel,
+                "stage_greens_seconds": greens,
+                "green_start_seconds": start,
+                "green_windows_seconds": _windows(start, greens[index], cycle),
+                "arrival_light": _arrival_light(travel, start, greens[index], cycle),
+                "before": {
+                    "cycle_seconds": before_cycle,
+                    "stage_greens_seconds": list(timing.greens),
+                    "green_start_seconds": before_start,
+                    "green_windows_seconds": (
+                        _windows(before_start, timing.greens[index], before_cycle)
+                        if before_start is not None else None
+                    ),
+                    "arrival_light": _arrival_light(
+                        travel, before_start, timing.greens[index], before_cycle,
+                    ),
+                },
+            }
+
+        return {
+            **result,
+            "status": "recommended",
+            "reason": "green_band_found",
+            "valid_until_ms": valid_until_ms,
+            "reference_road_id": reference.road_id,
+            "common_cycle_seconds": cycle,
+            "departure_windows_seconds": departure_windows,
+            "roads": road_results,
+        }
