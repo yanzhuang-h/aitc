@@ -1583,6 +1583,8 @@ def coordinate(result_action_map, coordinate_map_set, online_data_map, OverFlow,
 
     print('-----------------------试验区------------------------\n')
 
+    result_action_map.update({road: plan for road, plan in restricted_flow_plans.items() if plan is not None})
+
     for i in result_action_map:
         for z in range(0,8):
             result_action_map[i][z] =   int(result_action_map[i][z])
@@ -1604,7 +1606,27 @@ def coordinate(result_action_map, coordinate_map_set, online_data_map, OverFlow,
                 **phase_service_baseline(permit), "checked_greens": base[:len(permit["phases"])],
                 "phase_service_skipped": "configured_timing",
             }
-    result_action_map.update({road: plan for road, plan in restricted_flow_plans.items() if plan is not None})
+    # 浮动值与运维调整对缺测参考方案同样生效；批次内保留最终核对结果。
+    for road, reference in restricted_flow_plans.items():
+        permit = coordinate_map_set.get(road, {}).get("flow_dispatch")
+        if reference is None or road not in result_action_map or not isinstance(permit, dict):
+            continue
+        if permit.get("mode") != "reference":
+            continue
+        count = len(permit["phases"])
+        checked = [int(value) for value in result_action_map[road][:count]]
+        period = permit["period"]
+        if checked == list(period["phase_times"]):
+            continue
+        coordinate_map_set[road]["flow_dispatch"] = {
+            **permit,
+            "mode": "configured",
+            "configured_reason": "floating_value",
+            "checked_greens": checked,
+            "baseline_mode": "reference",
+            "baseline_greens": list(period["phase_times"]),
+            "baseline_valid_until": permit["valid_until"],
+        }
     return result_action_map
 
 

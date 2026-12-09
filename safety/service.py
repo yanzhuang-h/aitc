@@ -97,27 +97,29 @@ class ControlSafetyEngine:
             plan=plan, issues=issues, missing_rules=missing,
         )
 
-    def finalize(self, plans: dict[str, Any], *, fallback_plans: dict[str, Any] | None = None) -> tuple[dict, dict]:
+    def finalize(self, plans: dict[str, Any], *, fallback_plans: dict[str, Any] | None = None,
+                 configured_roads: set[str] | None = None) -> tuple[dict, dict]:
         """同一批次固定配置快照，逐路口检查；所有 fallback 重新过同一道安全门。"""
         config = copy.deepcopy(self.config_supplier())
         now = time.time()
         final, reports = {}, {}
         incomplete: dict[str, list[str]] = {}
         for road, raw_plan in plans.items():
-            result, legacy_report, corrections = self._prepare(road, raw_plan, config)
+            result, legacy_report, corrections = self._prepare(road, raw_plan, config, configured_roads)
             source, reason = None, None
             invalid = result.status == "invalid"
             empty_with_program = result.status == "no_action" and resolve_output_program_id(road, None) is not None
             if invalid or empty_with_program:
                 reason = list(result.issues) or ["empty_phase_plan"]
                 if invalid:
-                    fallback, report, changes = self._prepare(road, (fallback_plans or {}).get(road), config)
+                    fallback, report, changes = self._prepare(
+                        road, (fallback_plans or {}).get(road), config, configured_roads)
                     # 沿用旧候选可回退到 partial 的兼容策略。
                     if fallback.status in {"valid", "partial"}:
                         result, legacy_report, corrections, source = fallback, report, changes, "baseline_candidate"
                 if source is None and self.fallback_loader is not None:
                     timetable = self.fallback_loader(road, now)
-                    fallback, report, changes = self._prepare(road, timetable, config)
+                    fallback, report, changes = self._prepare(road, timetable, config, configured_roads)
                     if fallback.status in {"valid", "partial"}:
                         result, legacy_report, corrections, source = fallback, report, changes, "timetable"
                     elif timetable is not None:
@@ -138,7 +140,7 @@ class ControlSafetyEngine:
             self.logger.warning("Safety coverage incomplete intersections=%s", incomplete)
         return final, reports
 
-    def _prepare(self, road: str, raw_plan: Any, config: dict):
+    def _prepare(self, road: str, raw_plan: Any, config: dict, configured_roads: set[str] | None = None):
         original = self.check(road, raw_plan, config=config)
         if original.plan is not None and any(original.plan.phase_times) and "invalid_program_id" not in original.issues:
             selected = original.plan.program_id
@@ -151,7 +153,9 @@ class ControlSafetyEngine:
         correctable = original.status != "invalid" or all(issue.endswith("_out_of_bounds") for issue in original.issues)
         if not correctable:
             return original, {"check_status": 2, "msg": "Invalid signal plan", "modifications": []}, []
-        checked, report = self.phase_check({road: signal_plan_to_legacy(original.plan)}, config_snapshot=config)
+        extra = {"configured_roads": configured_roads} if configured_roads else {}
+        checked, report = self.phase_check(
+            {road: signal_plan_to_legacy(original.plan)}, config_snapshot=config, **extra)
         result = self.check(road, checked.get(road), config=config)
         phase_report = report[road]
         if phase_report.get("issues"):

@@ -258,7 +258,7 @@ def verify_flow_frame(road, plan, permission, now, *, states=None, static=None):
         raise ValueError("invalid_flow_green")
     if phases != permission["phases"] or len(greens) != len(phases):
         raise ValueError("flow_dispatch_phases_changed")
-    if permission["mode"] in ("observed_flow", "phase_service"):
+    if permission["mode"] in ("observed_flow", "phase_service", "configured"):
         if permission["mode"] == "phase_service":
             period = reference_period_at(state, len(phases), now, program, schedule)
             if period != permission["period"] or traffic_period_at(period, now) != permission["traffic_period"]:
@@ -275,9 +275,18 @@ def verify_flow_frame(road, plan, permission, now, *, states=None, static=None):
         if expiry is not None and now >= expiry:
             if permission["mode"] == "phase_service":
                 raise PhaseServiceExpired("phase_service_expired")
+            if permission["mode"] == "configured":
+                raise PhaseServiceExpired("configured_timing_expired")
             raise ValueError("flow_observations_expired")
         timed = _period_phase_rules(states, program, static, now)
-        if timed:
+        if timed and permission["mode"] == "configured":
+            # 浮动值覆盖控制器时段表，但平台边界与时段总绿上限仍然生效。
+            lows, highs = effective_period_bounds(lows, highs, static)
+            bounds = zip(lows, highs)
+            limit = timed[1].get("max_total_green")
+            if limit is not None and sum(greens) > limit:
+                raise ValueError("flow_total_green_exceeds_period_limit")
+        elif timed:
             limit = timed[1].get("max_total_green")
             if limit is not None and sum(greens) > limit:
                 raise ValueError("flow_total_green_exceeds_period_limit")
@@ -374,7 +383,7 @@ class PeriodDispatchGuard:
         return payload
 
 
-def phase_check(current_result, *, config_snapshot=None, checked_at=None):
+def phase_check(current_result, *, config_snapshot=None, checked_at=None, configured_roads=()):
     """
     适配平铺字典格式的数据校验
     输入格式: { "路口ID": [相位1, 相位2, ..., 相位9, 方案号] }
@@ -448,7 +457,9 @@ def phase_check(current_result, *, config_snapshot=None, checked_at=None):
             plan_rules = {**road_rules, **plan_rules}
 
         try:
-            timed = _period_phase_rules(states, plan_id, plan_rules, checked_at)
+            # 运维浮动值已授权的方案按平台边界检查，不再被控制器时段表钉死。
+            timed = None if str(inter_id) in configured_roads else _period_phase_rules(
+                states, plan_id, plan_rules, checked_at)
             if timed is not None:
                 plan_rules, res["controller_period"], phase_count = timed
                 if not all(phase_list[:phase_count]) or any(phase_list[phase_count:8]):

@@ -63,7 +63,8 @@ class CorridorBatch:
         entry = self.roads[road]
         permission = report.get("flow_dispatch") or {}
         mode = permission.get("mode")
-        if not report.get("success") or plan is None or mode not in ("reference", "observed_flow", "phase_service"):
+        if not report.get("success") or plan is None or mode not in (
+                "reference", "observed_flow", "phase_service", "configured"):
             entry["candidate_status"] = permission.get("reason") or "unverified"
             return
         try:
@@ -76,7 +77,7 @@ class CorridorBatch:
             period = reference_period_at(state, len(names), timestamp, program, slot) or {}
             lows, highs = effective_period_bounds(lows, highs, static_programs.get(program),
                                                   period.get("min_phase_times"))
-            if period.get("mode") == "reference":
+            if period.get("mode") == "reference" and mode != "configured":
                 lows = highs = period["phase_times"]
             stages = slot["stage_numbers"] if slot and slot["program"] == program else [None] * len(names)
             bounds = [

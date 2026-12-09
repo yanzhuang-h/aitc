@@ -274,7 +274,7 @@ class PlatformFlowCoverageTests(TestCase):
             finalize = control.finalize_plan_values
 
             def check_floating(action, **kwargs):
-                self.assertNotIn(ROAD, action)
+                self.assertEqual(list(action[ROAD][:2]), [60, 42])
                 self.assertIn("1700452", action)
                 return finalize(action, **kwargs)
 
@@ -322,3 +322,43 @@ class PlatformFlowCoverageTests(TestCase):
             self.assertEqual(trace["status"], "withheld")
             self.assertIn("formatted_greens_differ_from_controller_reference", trace["fallback_reason"])
             self.assertIsNone(trace["final_signal_plan"])
+
+    def test_floating_override_publishes_configured_timing(self):
+        states = json.loads((paths.PROJECT_ROOT / "lib" / "road_info.json").read_text(encoding="utf-8"))
+        states[ROAD]["1"]["controller_periods"] = REFERENCE["controller_periods"]
+        del states["2706150"], states["1700125"]
+        config_path = Path(self.enterContext(TemporaryDirectory())) / "road_info.json"
+        config_path.write_text(json.dumps(states), encoding="utf-8")
+        with (
+            isolated_runtime(),
+            patch.object(paths, "ROAD_INFO_PATH", config_path),
+            acceptance_application() as (app, logger),
+        ):
+            pipeline = app.decision_pipeline
+            app.datahub.watch_tongzhou_corridor([ROAD, "1700452", "1700125"], max_feedback_age_seconds=30)
+            for camera in ["110128", "110149", "110150", "110151"]:
+                app.datahub.cache.add(
+                    DataKind.FLOW,
+                    {"jtll_ddbh": camera, "ycsb_cdbh": "1", "ts": (FIXED_TIME - 2) * 1000, "ycsb_xsfx": "1B"},
+                    timestamp=FIXED_TIME - 1,
+                )
+            from lib import Global_intersection_coordinate as control
+
+            finalize = control.finalize_plan_values
+
+            def floating(action, **kwargs):
+                plans, report = finalize(action, **kwargs)
+                plans[ROAD] = [63, 42] + [0] * 7 + [1]
+                return plans, report
+
+            with patch.object(control, "finalize_plan_values", side_effect=floating):
+                plans = {r["additional"]["tlLogic"]["id"]: r for r in pipeline.run_once()}
+            decisions = {row["intersection_id"]: row for row in records(logger)}
+            published = decisions[ROAD]
+            self.assertEqual(published["status"], "published", published["fallback_reason"])
+            self.assertEqual(published["flow_dispatch"]["mode"], "configured")
+            self.assertEqual(published["flow_dispatch"]["configured_reason"], "floating_value")
+            self.assertEqual(published["flow_dispatch"]["baseline_greens"], [60, 42])
+            self.assertEqual(
+                [stage["duration"] for stage in plans[ROAD]["additional"]["tlLogic"]["phase"]], [63, 42]
+            )
