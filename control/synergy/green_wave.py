@@ -9,6 +9,8 @@ from datetime import datetime, time, timedelta, timezone
 from math import isfinite
 from typing import Any
 
+from lib.control_functions.global_processors.phase_adapter import MINIMUM_TOTAL_GREEN_SECONDS
+
 
 _SHANGHAI = timezone(timedelta(hours=8))
 _FEEDBACK_UNAVAILABLE = {
@@ -39,6 +41,10 @@ class GreenWaveCorridor:
     arrival_lead_seconds: int = 5
 
     def __post_init__(self) -> None:
+        if type(self.enabled) is not bool:
+            raise ValueError("走廊启用标志必须为布尔值")
+        if self.enabled and not self.enabled_periods:
+            raise ValueError("启用走廊必须指定有效时段")
         road_ids = {road.road_id for road in self.roads}
         if len(self.roads) < 2 or len(road_ids) != len(self.roads):
             raise ValueError("绿波走廊至少包含两个不同路口")
@@ -275,7 +281,11 @@ class GreenWaveController:
             timings.append(timing)
 
         entries = list(zip(corridor.roads, timings))
-        cycle_min = max(road.clearance_seconds + sum(timing.minimums) for road, timing in entries)
+        # 协调重分配也须保留单口链路的最小纯绿总时长，阶段下界之和可能更小。
+        cycle_min = max(
+            road.clearance_seconds + max(MINIMUM_TOTAL_GREEN_SECONDS, sum(timing.minimums))
+            for road, timing in entries
+        )
         cycle_max = min(
             road.clearance_seconds + min(sum(timing.maximums), timing.max_total_green)
             for road, timing in entries

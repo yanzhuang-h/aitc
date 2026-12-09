@@ -159,6 +159,23 @@ class GreenWaveStrategyTest(unittest.TestCase):
         self.assertEqual(self.strategy.recommend(_normal_batch(), closed)["reason"],
                          "outside_enabled_period")
 
+    def test_corridor_rejects_non_boolean_enable_flags_and_empty_active_periods(self):
+        for enabled in ("false", "true", 0, 1, None):
+            with self.subTest(enabled=enabled), self.assertRaisesRegex(ValueError, "布尔值"):
+                replace(self.corridor, enabled=enabled)
+        with self.assertRaisesRegex(ValueError, "有效时段"):
+            replace(self.corridor, enabled_periods=())
+        disabled = replace(self.corridor, enabled=False, enabled_periods=())
+        self.assertEqual(self.strategy.recommend(_normal_batch(), disabled)["reason"],
+                         "corridor_disabled")
+
+    def test_legacy_entry_points_remain_disabled_and_pass_through(self):
+        plans = {"A": {"stages": [35, 40]}}
+        original = deepcopy(plans)
+        self.assertFalse(self.strategy.should_apply(["A", "B"], {}))
+        self.assertEqual(self.strategy.apply(plans), original)
+        self.assertEqual(plans, original)
+
     def test_total_green_limit_caps_common_cycle_and_disjoint_bounds_skip(self):
         batch = _normal_batch()
         batch["roads"]["B"]["candidate"]["max_total_green_s"] = 74
@@ -171,6 +188,25 @@ class GreenWaveStrategyTest(unittest.TestCase):
         result = self.strategy.recommend(batch, self.corridor)
         self.assertEqual(result["status"], "skipped")
         self.assertEqual(result["reason"], "no_common_cycle")
+
+    def test_common_cycle_preserves_minimum_total_green_at_every_road(self):
+        batch = _normal_batch()
+        batch["roads"]["A"]["candidate"]["stages"][0]["green_s"] = 30
+        batch["roads"]["A"]["candidate"]["stages"][1]["green_s"] = 30
+        road_b = replace(self.corridor.roads[1], clearance_seconds=25)
+        corridor = replace(self.corridor, roads=(self.corridor.roads[0], road_b,
+                                                 self.corridor.roads[2]))
+        result = self.strategy.recommend(batch, corridor)
+        self.assertEqual(result["status"], "recommended")
+        self.assertEqual(result["common_cycle_seconds"], 85)
+        for road in result["roads"].values():
+            self.assertGreaterEqual(sum(road["stage_greens_seconds"]), 60)
+
+        # A 的固定候选周期为 75，B 的最小可用周期为 85，不能缩短 B 的纯绿时。
+        for stage in batch["roads"]["A"]["candidate"]["stages"]:
+            stage["max_green_s"] = stage["green_s"]
+        result = self.strategy.recommend(batch, corridor)
+        self.assertEqual((result["status"], result["reason"]), ("skipped", "no_common_cycle"))
 
     def test_wraparound_preserves_green_for_an_arrival_in_the_next_cycle(self):
         roads = (*self.corridor.roads[:2], replace(self.corridor.roads[2], travel_seconds=94))
