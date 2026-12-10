@@ -41,7 +41,30 @@
 
 运维人工调时统一走 `lib/floating_value.json`（可经 Nacos 下发）。浮动值在最终格式化阶段对所有平台路口生效，包括本批按参考方案发送的缺测路口：只要存在匹配当前方案和时段的浮动记录，且秒数落在平台边界内，该批 `flow_dispatch.mode` 记为 `configured`、`configured_reason` 为 `floating_value`，`baseline_greens` 是参考方案原值，`checked_greens` 是实际发送值。浮动记录到期、方案或时段不匹配时不生效，仍按参考方案原值发送。验收用 `flow_control` 日志的 `mode` 与 `checked_greens` 对照 `*_send.txt`。
 
-待现场核实：平台 `controller_periods` 与固定方案是否允许与信号机本地时段表存在偏差。当前实现允许运维显式浮动值覆盖参考绿时（仍受平台上下限和 `max_total_green` 约束），但信号机若处于本地定时控制，实际执行以设备回读为准，需要确认允许的偏差范围和在浮动记录到期后的回退时序。
+待现场核实：平台同步的方案集合、阶段序列与上下限，是否与信号机当前执行的本地时段表一致（本地对拍方法见下节）；若信号机处于本地定时控制，实际执行以设备回读为准，还需确认浮动值到期后的回退时序。
+
+## 时段表与平台方案的核对
+
+信号机本地时段表的真实绿时来自 Nacos：`crossScheduleConfig.json` 给出时刻到方案号的映射，
+`crossPlanConfig.json` 给出每个方案每阶段的 `stageTime`。二者由 `lib/nacos_config_sync.py`
+同步、`lib/platform_timetable.py` 编译为时段快照；参考方案帧的 `phase_times` 取自该快照，
+不是自拟值。本仓库 `lib/road_info.json` 里没有 `controller_periods`，核对应以这两份文件为准。
+
+用 `tools/plan_consistency_check.py` 只读对拍：
+
+```
+.venv/bin/python tools/plan_consistency_check.py \
+    --schedule crossScheduleConfig.json --plans crossPlanConfig.json
+```
+
+2026-12-03 的配置对拍结果（135 个同时有平台方案和时段表的路口）：完全对齐 34；
+时段表在用、平台却没配的方案 679 对，涉及 100 个 170/270/271 路口；阶段序列与现场不一致
+25 个 170/270/271 路口；真实绿时低于 `min_pass_time` 的 8 个 170/270/271 路口，
+例如 1700035 方案 3 的 U 阶段 30 秒低于下限 35 秒。
+
+这三类偏差决定参考或自适应能不能被采纳：方案缺失时该时段只能整口沿用参考；
+阶段序列不一致时 `resolve_timetable` 会拒用该时段；下限高于现场实际时，边界校验与
+真实执行不符。排查应先补方案、对齐阶段序列、修正下限，再核对发送帧。
 
 若平台逐路口发送带路口编号的 TCP 心跳，可通过环境项 `AITC_ROAD_HEARTBEAT_TIMEOUTS` 按编号配置双方约定的超时秒数（JSON 对象，正整数）。本机查询 `GET /api/controller-heartbeats` 返回最近心跳接收时间、最近阶段回传时间和心跳状态。服务日志记录超时与恢复。心跳状态指平台按约定路口编号上报，设备身份及实际控制模式须由平台核实。只有网关级心跳时，需由平台补充路口标识或设备侧离线事件。
 
