@@ -263,7 +263,7 @@ class DecisionTracingIntegrationTest(unittest.TestCase):
                 self.assertEqual(item["schema_version"], 2)
                 self.assertEqual(item["input_context_batch_id"], batches[0]["batch_id"])
                 self.assertEqual(item["input_detail"],
-                                 "full" if road_group(item["intersection_id"]) in {"19", "49"} else "summary")
+                                 "full" if road_group(item["intersection_id"]) else "summary")
                 self.assertNotIn("previous_coordinate", item["traffic_snapshot"])
 
 

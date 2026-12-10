@@ -404,6 +404,7 @@ def main(argv=None) -> int:
 
     for cross_id in cross_ids:
         group = road_group(cross_id) or "历史/其他"
+        group = "通州" if group == "tongzhou" else group
         item = by_road.get(cross_id, {})
         last = item.get("last") or {}
         flow_input = last.get("flow_input")

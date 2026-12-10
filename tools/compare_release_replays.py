@@ -15,7 +15,7 @@ if str(ROOT) not in sys.path:
 
 from lib.road_groups import road_group
 
-GROUPS = ("historical", "19", "49")
+GROUPS = ("historical", "tongzhou")
 LIMITATION = (
     "仅覆盖报告中已记录的输入、配置和回放条件；不证明未记录的环境、"
     "时刻表、外部预测数据完全相同，不自动批准发布。"
@@ -237,7 +237,7 @@ def compare_replays(baseline, candidate):
                 "changed_road_rounds": counts[group],
                 "identical_in_sample": comparable and counts[group] == 0 and not order_changes
                                        if observed[group] else None,
-                "problem_resolution_verified": False if group in {"19", "49"} else None,
+                "problem_resolution_verified": False if group == "tongzhou" else None,
             } for group in GROUPS
         },
         "changes": sorted(changes, key=lambda item: (item["round"], item["group"], item["road_id"])),

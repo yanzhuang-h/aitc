@@ -28,8 +28,8 @@ class TongzhouFlowTests(unittest.TestCase):
                                                   if isinstance(entry, dict) and "program_id" in entry})
         self.assertEqual(len(TONGZHOU_19), 19)
         self.assertTrue(TONGZHOU_19.isdisjoint(TONGZHOU_49))
-        self.assertEqual(road_group("1700125"), "19")
-        self.assertEqual(road_group(1700267), "49")
+        self.assertEqual(road_group("1700125"), "tongzhou")
+        self.assertEqual(road_group(1700267), "tongzhou")
         self.assertIsNone(road_group("1300069"))
 
     def test_platform_ids_are_not_legacy_direction_selectors(self):
@@ -186,7 +186,7 @@ class TongzhouFlowTests(unittest.TestCase):
             lambda road, state: state, lambda road: {})
         self.assertEqual(plan[:3], [55,32,40])
         self.assertEqual(report["state"], "0")
-        self.assertEqual(report["road_group"], "19")
+        self.assertEqual(report["road_group"], "tongzhou")
 
 
     def test_first_batch_floating_adjustment_is_clamped_and_recorded(self):
@@ -213,7 +213,7 @@ class TongzhouFlowTests(unittest.TestCase):
         self.assertEqual(result["1700125"], [98, 32, 40] + [0] * 7)
         self.assertIs(report, floating_report)
         record = json.loads(captured.records[0].getMessage().split(" ", 1)[1])
-        self.assertEqual(record["road_group"], "19")
+        self.assertEqual(record["road_group"], "tongzhou")
         self.assertEqual(record["state"], "0")
         self.assertEqual(record["phase_names"], ["LR", "LRL", "UD"])
         self.assertEqual(record["output_phase_vector"], result["1700125"])

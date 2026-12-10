@@ -1,4 +1,8 @@
-"""通州路口上线批次；批次归属与 pilot 运行模式分别记录。"""
+"""通州已接入平台配时的路口清单。
+
+运行时不再区分早期上线批次（原 19 组/49 组），统一以 TONGZHOU 判定；
+历史批次常量只保留给审计和报表标注，不参与配时决策。
+"""
 
 TONGZHOU_19 = frozenset({
     '1700067',
@@ -74,10 +78,11 @@ TONGZHOU_49 = frozenset({
     '2710273',
 })
 
+# 2026-12 平台补录、不在早期批次表内的三个路口。
+TONGZHOU_ADDED = frozenset({'1700036', '2702794', '2706146'})
+
+TONGZHOU = TONGZHOU_19 | TONGZHOU_49 | TONGZHOU_ADDED
+
+
 def road_group(road_id):
-    road_id = str(road_id)
-    if road_id in TONGZHOU_19:
-        return "19"
-    if road_id in TONGZHOU_49:
-        return "49"
-    return None
+    return "tongzhou" if str(road_id) in TONGZHOU else None
