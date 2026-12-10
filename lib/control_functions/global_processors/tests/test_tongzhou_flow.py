@@ -3,7 +3,7 @@ from pathlib import Path
 import unittest
 
 from lib.intersection_strategy import PLATFORM_PHASE_ROAD_IDS, program_id_override
-from lib.road_groups import TONGZHOU_19, TONGZHOU_49, road_group
+from lib.road_groups import TONGZHOU, road_group
 from lib.control_functions.global_processors.flow_control import (
     process_flow_intersection, select_flow_control_state,
 )
@@ -23,11 +23,11 @@ def config(phases, lows=None, highs=None):
 class TongzhouFlowTests(unittest.TestCase):
     def test_batch_membership_matches_onboarding_registry(self):
         registered = json.loads((ROOT / "lib/plan_id_overrides.json").read_text())
-        self.assertTrue((TONGZHOU_19 | TONGZHOU_49) <= registered.keys())
+        self.assertTrue(TONGZHOU <= registered.keys())
         self.assertEqual(PLATFORM_PHASE_ROAD_IDS, {rid for rid, entry in registered.items()
                                                   if isinstance(entry, dict) and "program_id" in entry})
-        self.assertEqual(len(TONGZHOU_19), 19)
-        self.assertTrue(TONGZHOU_19.isdisjoint(TONGZHOU_49))
+        self.assertEqual(len(TONGZHOU), 99)
+        
         self.assertEqual(road_group("1700125"), "tongzhou")
         self.assertEqual(road_group(1700267), "tongzhou")
         self.assertIsNone(road_group("1300069"))

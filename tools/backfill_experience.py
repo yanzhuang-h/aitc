@@ -44,13 +44,11 @@ def _date_range(parser, args):
 
 def _road_ids(value, root):
     from lib.intersection_strategy import PLATFORM_PHASE_ROAD_IDS
-    from lib.road_groups import TONGZHOU_19, TONGZHOU_49
+    from lib.road_groups import TONGZHOU
 
     selection = value.strip().lower()
-    if selection == "online":
-        return sorted(PLATFORM_PHASE_ROAD_IDS)
-    if selection in {"19", "49"}:
-        return sorted(TONGZHOU_19 if selection == "19" else TONGZHOU_49)
+    if selection in {"online", "tongzhou"}:
+        return sorted(PLATFORM_PHASE_ROAD_IDS if selection == "online" else TONGZHOU)
     if selection == "all":
         # 保留旧命令的范围；all从未表示19/49全部路口。
         overrides = root / "lib" / "plan_id_overrides.json"
@@ -65,7 +63,7 @@ def main(argv=None) -> int:
     parser.add_argument("--end", type=dt.date.fromisoformat, help="结束日期 YYYY-MM-DD")
     parser.add_argument("--days", type=int, help="最近完整天数，默认7，不含当天")
     parser.add_argument("--roads", default="online",
-                        help="online=全部已登记的平台配时路口，19/49=指定批次，或逗号分隔ID；all保留旧登记范围")
+                        help="online=全部已登记的在线经验路口，tongzhou=通州平台路口，或逗号分隔ID；all保留旧登记范围")
     parser.add_argument("--min-samples", type=int, default=30, help="最小样本数，正式补训保持默认30")
     parser.add_argument("--force", action="store_true", help="锁内复查日记录，已入池样本仍去重")
     parser.add_argument("--apply", action="store_true", help="实际执行（默认只预览）")
@@ -91,18 +89,16 @@ def main(argv=None) -> int:
     from lib.data_ANS import experience_runtime as runtime
     from lib.data_ANS.experience_reader import runtime_experience_path
     from lib.intersection_strategy import PLATFORM_PHASE_ROAD_IDS
-    from lib.road_groups import TONGZHOU_19, TONGZHOU_49
+    from lib.road_groups import TONGZHOU
 
     table = runtime.published_experience_path()
     read_table = runtime_experience_path()
     selected = set(roads)
-    known_batches = TONGZHOU_19 | TONGZHOU_49
-    other_platform_roads = PLATFORM_PHASE_ROAD_IDS - known_batches
+    other_platform_roads = PLATFORM_PHASE_ROAD_IDS - TONGZHOU
     print(f"路口: {','.join(roads)}")
-    print(f"范围: 共{len(roads)}个，19组{len(selected & TONGZHOU_19)}个，"
-          f"49组{len(selected & TONGZHOU_49)}个，"
+    print(f"范围: 共{len(roads)}个，通州{len(selected & TONGZHOU)}个，"
           f"其他平台路口{len(selected & other_platform_roads)}个，"
-          f"其他路口{len(selected - known_batches - other_platform_roads)}个")
+          f"其他路口{len(selected - TONGZHOU - other_platform_roads)}个")
     print(f"日期: {start} ~ {end}，最小样本: {args.min_samples}")
     print(f"发布运行表: {table}")
     print(f"版本清单: {ExperienceReleaseSettings().active_manifest_path}")

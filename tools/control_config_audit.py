@@ -17,7 +17,7 @@ if str(ROOT) not in sys.path:
 from lib.platform_registration import platform_additions, registered_platform_programs
 
 ENV_KEYS = {"AITC_FLOW_ALLOCATOR_PILOT_MODE", "AITC_FLOW_ALLOCATOR_PILOT_ROADS",
-            "AITC_FLOW_ALLOCATOR_19_NEW_ROADS",
+            "AITC_FLOW_ALLOCATOR_NEW_ROADS",
             "AITC_FLOW_ALLOCATOR_SHADOW_ROADS", "AITC_FLOW_ALLOCATOR_SHADOW_ENABLED",
             "AITC_FLOW_ALLOCATOR_SHADOW_TABLE", "AITC_FLOW_ALLOCATOR_SHADOW_CROSS_INFO",
             "AITC_DATA_ROOT", "AITC_EXPERIENCE_RUNTIME_TABLE"}
@@ -200,12 +200,10 @@ def audit(root=ROOT, *, roads=None, group="all", environ=None):
         return bindings(root/path, names, known, source=snapshot[path])
     runtime = static("Lambdas.py", {"intersection_list", "location_to_intersection_lambda",
                                           "flow_map_single_intersection_lambda", "aibi_to_xinkongji"})
-    groups = static("lib/road_groups.py", {"TONGZHOU_19", "TONGZHOU_49"})
-    old, new = set(groups["TONGZHOU_19"]), set(groups["TONGZHOU_49"])
-    if old & new:
-        raise ValueError("19组与49组清单存在重叠")
+    groups = static("lib/road_groups.py", {"TONGZHOU"})
+    tongzhou = set(groups["TONGZHOU"])
     platform_roads = (set(static(strategy_source, {"PLATFORM_PHASE_ROAD_IDS"}, groups)["PLATFORM_PHASE_ROAD_IDS"])
-                      if strategy_source in snapshot else new)
+                      if strategy_source in snapshot else set(tongzhou))
     registry = list(map(str, runtime["intersection_list"]))
     registered = set(registry)
     coordination = static("lib/Global_intersection_coordinate.py",
@@ -239,7 +237,7 @@ def audit(root=ROOT, *, roads=None, group="all", environ=None):
     coordination["video_flow_road"].update(map(int, additions))
     overrides.update(new_programs)
     functions, routes = _selectors(
-        snapshot["lib/DQN_Select.py"], platform_roads, (old | platform_roads) & set(video_registry),
+        snapshot["lib/DQN_Select.py"], platform_roads, (tongzhou | platform_roads) & set(video_registry),
     )
     timetable_fallback = (
         static("lib/DQN_Select.py", {"_TIMETABLE_FALLBACK_ROADS"})["_TIMETABLE_FALLBACK_ROADS"]
@@ -252,12 +250,12 @@ def audit(root=ROOT, *, roads=None, group="all", environ=None):
         mode = "legacy"
     selected = env.get("AITC_FLOW_ALLOCATOR_PILOT_ROADS", "").strip() or env.get("AITC_FLOW_ALLOCATOR_SHADOW_ROADS", "").strip()
     default_pilots = set(pilot["DEFAULT_TARGET_ROAD_IDS"]) | platform_roads
-    approved_19 = old & {rid.strip() for rid in env.get("AITC_FLOW_ALLOCATOR_19_NEW_ROADS", "").split(",")}
-    pilot_roads = {x.strip() for x in selected.split(",") if x.strip()} if selected else default_pilots | old
+    approved_new = tongzhou & {rid.strip() for rid in env.get("AITC_FLOW_ALLOCATOR_NEW_ROADS", "").split(",")}
+    pilot_roads = {x.strip() for x in selected.split(",") if x.strip()} if selected else default_pilots | tongzhou
     enabled = env.get("AITC_FLOW_ALLOCATOR_SHADOW_ENABLED", "1").strip().lower() not in {"0", "false", "no", "off"}
     def batch(rid):
-        return "19" if rid in old else "49" if rid in new else "unclassified" if rid in platform_roads else "historical"
-    universe = set(roads) if roads is not None else registered | old | new | platform_roads
+        return "tongzhou" if rid in tongzhou else "unclassified" if rid in platform_roads else "historical"
+    universe = set(roads) if roads is not None else registered | tongzhou | platform_roads
     selected_roads = sorted(r for r in universe if group == "all" or batch(r) == group)
     findings, inventory = [], []
     def issue(rid, code, message, *, severity="warning", state=None):
@@ -268,7 +266,7 @@ def audit(root=ROOT, *, roads=None, group="all", environ=None):
             issue(road, "platform_registration_invalid", problem, severity="error")
     detector_owners = defaultdict(set)
     for rid, cross in cross_info.items():
-        if rid in registered | old | new | platform_roads and isinstance(cross, dict):
+        if rid in registered | tongzhou | platform_roads and isinstance(cross, dict):
             detectors = cross.get("jtll_ddbh", {})
             if isinstance(detectors, dict):
                 for detector in detectors:
@@ -281,11 +279,11 @@ def audit(root=ROOT, *, roads=None, group="all", environ=None):
             _pilot_call_roads(functions[name], route.get("bound_cross_id"))
             for name in targets if name in functions))
         wired = rid in pilot_call_roads
-        road_mode = "shadow" if mode == "new" and rid in old - default_pilots - approved_19 else mode
+        road_mode = "shadow" if mode == "new" and rid in tongzhou - default_pilots - approved_new else mode
         online_eligible = wired and rid in registered and rid in video_registry and rid in pilot_roads and enabled and road_mode == "new"
         legacy_lookup = bool({"chuli_shuju", "chuli_shuju3"} & set(calls))
         if route.get("shared_route"):
-            legacy_lookup = legacy_lookup and rid in old - platform_roads - timetable_fallback
+            legacy_lookup = legacy_lookup and rid in tongzhou - platform_roads - timetable_fallback
         if None in pilot_call_roads:
             issue(rid, "unresolved_pilot_road", "在线候选的路口参数无法静态解析，不能确认接线")
         if pilot_call_roads - {rid, None}:
@@ -454,7 +452,7 @@ def audit(root=ROOT, *, roads=None, group="all", environ=None):
 def main(argv=None):
     parser = argparse.ArgumentParser(description="只读核对配时调用链与配置一致性，不执行生产算法或修改配置")
     parser.add_argument("--root", type=Path, default=ROOT)
-    parser.add_argument("--group", choices=("all", "historical", "19", "49"), default="all")
+    parser.add_argument("--group", choices=("all", "historical", "tongzhou"), default="all")
     parser.add_argument("--roads", help="逗号分隔的路口编号")
     parser.add_argument("--format", choices=("text", "json"), default="text")
     parser.add_argument("--output", type=Path, help="可选：只写一份审计JSON；默认仅输出终端")

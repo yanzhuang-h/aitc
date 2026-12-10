@@ -145,7 +145,8 @@ class ProductionDiagnosticsTests(unittest.TestCase):
         self.assertEqual(saved["batch_id"], "platform-batch")
         self.assertEqual(saved["raw_experience_point_counts"], {"U": 1})
         self.assertEqual(len(saved["experience_road_sha256"]), 64)
-        self.assertNotIn("runtime_input", saved)
+        # 99 个平台路口统一按试点路口记录运行时输入与车道向量明细。
+        self.assertIn("flow_10min_lane_vectors", saved)
 
     def test_invalid_program_is_reported_without_diagnostic_code_raising(self):
         from lib.control_functions.global_processors.flow_control import process_flow_intersection
