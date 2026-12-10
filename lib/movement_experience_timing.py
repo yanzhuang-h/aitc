@@ -7,15 +7,16 @@ except ModuleNotFoundError:
     from data_ANS.phase_definitions import PHASE_DIRECTION_MAP
     from data_ANS.experience_reader import load_experience_table, load_json_cached
 
-from lib.road_groups import road_group
 import json
 import os
 from pathlib import Path
 
 try:
     from lib.data_ANS.lane_policy import configured_movement_lane_policy
+    from lib.road_groups import road_group
 except ModuleNotFoundError:  # Supports direct execution from the lib directory.
     from data_ANS.lane_policy import configured_movement_lane_policy
+    from road_groups import road_group
 
 BASE_DIR = Path(__file__).resolve().parent  # lib 目录
 info = BASE_DIR / "cross_info.json"
@@ -37,7 +38,8 @@ def quihe(L_set,L):
 
 
 def _cross_config_for_road(road_id):
-    if road_group(road_id) == "19":
+    # 平台配时路口读最新同步的 cross_info.json；历史路口沿用启动时快照。
+    if road_group(road_id):
         return load_json_cached(info).get(str(road_id), {})
     return lines3.get(str(road_id), {})
 

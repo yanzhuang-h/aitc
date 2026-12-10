@@ -1,0 +1,249 @@
+{
+  "normal": {
+    "batch_id": "normal",
+    "captured_at_ms": 1800000000000,
+    "roads": {
+      "A": {
+        "candidate": {
+          "program": "2",
+          "stages": [
+            {
+              "phase": "LR",
+              "stage_no": "1",
+              "min_green_s": 20,
+              "max_green_s": 70,
+              "green_s": 40
+            },
+            {
+              "phase": "UD",
+              "stage_no": "6",
+              "min_green_s": 20,
+              "max_green_s": 65,
+              "green_s": 35
+            }
+          ],
+          "max_total_green_s": null,
+          "config_version": "286ff3cb362bf54fe72df3f9bd409c61cfba57b72257cf0ccae38f77a2bd33d1",
+          "mode": "observed_flow",
+          "valid_until_s": 1800000060
+        },
+        "candidate_status": "available",
+        "feedback": {
+          "status": "observed",
+          "history": [
+            {
+              "observed_at_ms": 1799999996000,
+              "stage_no": "6",
+              "program": "2"
+            },
+            {
+              "observed_at_ms": 1799999999000,
+              "stage_no": "1",
+              "program": "2"
+            }
+          ]
+        }
+      },
+      "B": {
+        "candidate": {
+          "program": "2",
+          "stages": [
+            {
+              "phase": "LR",
+              "stage_no": "1",
+              "min_green_s": 20,
+              "max_green_s": 70,
+              "green_s": 41
+            },
+            {
+              "phase": "UD",
+              "stage_no": "6",
+              "min_green_s": 20,
+              "max_green_s": 65,
+              "green_s": 35
+            }
+          ],
+          "max_total_green_s": null,
+          "config_version": "286ff3cb362bf54fe72df3f9bd409c61cfba57b72257cf0ccae38f77a2bd33d1",
+          "mode": "observed_flow",
+          "valid_until_s": 1800000060
+        },
+        "candidate_status": "available",
+        "feedback": {
+          "status": "observed",
+          "history": [
+            {
+              "observed_at_ms": 1799999995900,
+              "stage_no": "6",
+              "program": "2"
+            },
+            {
+              "observed_at_ms": 1799999998900,
+              "stage_no": "1",
+              "program": "2"
+            }
+          ]
+        }
+      },
+      "C": {
+        "candidate": {
+          "program": "2",
+          "stages": [
+            {
+              "phase": "LR",
+              "stage_no": "1",
+              "min_green_s": 20,
+              "max_green_s": 70,
+              "green_s": 42
+            },
+            {
+              "phase": "UD",
+              "stage_no": "6",
+              "min_green_s": 20,
+              "max_green_s": 65,
+              "green_s": 35
+            }
+          ],
+          "max_total_green_s": null,
+          "config_version": "286ff3cb362bf54fe72df3f9bd409c61cfba57b72257cf0ccae38f77a2bd33d1",
+          "mode": "observed_flow",
+          "valid_until_s": 1800000060
+        },
+        "candidate_status": "available",
+        "feedback": {
+          "status": "observed",
+          "history": [
+            {
+              "observed_at_ms": 1799999995800,
+              "stage_no": "6",
+              "program": "2"
+            },
+            {
+              "observed_at_ms": 1799999998800,
+              "stage_no": "1",
+              "program": "2"
+            }
+          ]
+        }
+      }
+    }
+  },
+  "missing_b": {
+    "batch_id": "missing_b",
+    "captured_at_ms": 1800000000000,
+    "roads": {
+      "A": {
+        "candidate": {
+          "program": "2",
+          "stages": [
+            {
+              "phase": "LR",
+              "stage_no": "1",
+              "min_green_s": 20,
+              "max_green_s": 70,
+              "green_s": 40
+            },
+            {
+              "phase": "UD",
+              "stage_no": "6",
+              "min_green_s": 20,
+              "max_green_s": 65,
+              "green_s": 35
+            }
+          ],
+          "max_total_green_s": null,
+          "config_version": "286ff3cb362bf54fe72df3f9bd409c61cfba57b72257cf0ccae38f77a2bd33d1",
+          "mode": "observed_flow",
+          "valid_until_s": 1800000060
+        },
+        "candidate_status": "available",
+        "feedback": {
+          "status": "observed",
+          "history": [
+            {
+              "observed_at_ms": 1799999996000,
+              "stage_no": "6",
+              "program": "2"
+            },
+            {
+              "observed_at_ms": 1799999999000,
+              "stage_no": "1",
+              "program": "2"
+            }
+          ]
+        }
+      },
+      "B": {
+        "candidate": {
+          "program": "2",
+          "stages": [
+            {
+              "phase": "LR",
+              "stage_no": "1",
+              "min_green_s": 20,
+              "max_green_s": 70,
+              "green_s": 41
+            },
+            {
+              "phase": "UD",
+              "stage_no": "6",
+              "min_green_s": 20,
+              "max_green_s": 65,
+              "green_s": 35
+            }
+          ],
+          "max_total_green_s": null,
+          "config_version": "286ff3cb362bf54fe72df3f9bd409c61cfba57b72257cf0ccae38f77a2bd33d1",
+          "mode": "observed_flow",
+          "valid_until_s": 1800000060
+        },
+        "candidate_status": "available",
+        "feedback": {
+          "status": "missing",
+          "history": []
+        }
+      },
+      "C": {
+        "candidate": {
+          "program": "2",
+          "stages": [
+            {
+              "phase": "LR",
+              "stage_no": "1",
+              "min_green_s": 20,
+              "max_green_s": 70,
+              "green_s": 42
+            },
+            {
+              "phase": "UD",
+              "stage_no": "6",
+              "min_green_s": 20,
+              "max_green_s": 65,
+              "green_s": 35
+            }
+          ],
+          "max_total_green_s": null,
+          "config_version": "286ff3cb362bf54fe72df3f9bd409c61cfba57b72257cf0ccae38f77a2bd33d1",
+          "mode": "observed_flow",
+          "valid_until_s": 1800000060
+        },
+        "candidate_status": "available",
+        "feedback": {
+          "status": "observed",
+          "history": [
+            {
+              "observed_at_ms": 1799999995800,
+              "stage_no": "6",
+              "program": "2"
+            },
+            {
+              "observed_at_ms": 1799999998800,
+              "stage_no": "1",
+              "program": "2"
+            }
+          ]
+        }
+      }
+    }
+  }
+}

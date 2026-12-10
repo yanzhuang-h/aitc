@@ -4,10 +4,10 @@ import json
 from pathlib import Path
 
 from lib.platform_registration import registered_platform_programs
-from lib.road_groups import TONGZHOU_19, TONGZHOU_49
+from lib.road_groups import TONGZHOU
 
 # 旧版部署已接入的路口也须经过平台下发校验，即使本地登记缺失。
-PLATFORM_PHASE_ROAD_IDS = TONGZHOU_19 | TONGZHOU_49
+PLATFORM_PHASE_ROAD_IDS = TONGZHOU
 
 _PLAN_OVERRIDES_PATH = Path(__file__).resolve().parent / "plan_id_overrides.json"
 _PLAN_OVERRIDES_CACHE = {"signature": None, "data": {}}

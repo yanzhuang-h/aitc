@@ -12,6 +12,7 @@ from datahub.result_sender import ResultSender
 from datahub.result_warehouse import ResultWarehouse
 from lib.controller_timetable import validate_controller_periods
 from lib.control_functions.global_processors.flow_control import process_flow_intersection
+from lib.control_functions.global_processors.phase_demand import _partial_reference_adjustable
 from lib.intersection_strategy import program_id_override
 from lib.platform_flow_coverage import sensor_layout_digest
 from phase_check import PeriodDispatchGuard, phase_check, verify_flow_frame
@@ -70,6 +71,30 @@ def decide(
 
 
 class PhaseDemandTests(TestCase):
+    def test_partial_coverage_reference_plan_uses_observed_stage_feedback(self):
+        row = {**REFERENCE, "mode": "reference"}
+        # 整口有实测时参考方案保持原表。
+        self.assertEqual(decide(row=row, observed=("L", "R", "U"))[0], [60, 42])
+        # 只缺一个方向时，已观测阶段的排队反馈仍可加时，未观测阶段留在参考值。
+        greens, proof, _ = decide(row=row, observed=("L",), stages=(WAITING, {}))
+        self.assertEqual(greens, [63, 42])
+        self.assertEqual(proof["mode"], "phase_service")
+        self.assertEqual(proof["baseline_mode"], "reference")
+        self.assertEqual(proof["baseline_greens"], [60, 42])
+        self.assertEqual(proof["adjustment_basis"], "partial_reference")
+        self.assertEqual(proof["checked_greens"], [63, 42])
+
+    def test_partial_reference_adjustment_needs_missing_and_unfixed_program(self):
+        permission = {"mode": "reference", "program": "5", "phases": ["LR", "U"],
+                      "missing_approaches": ["R"], "platform_schedule": {"program": "5"}}
+        self.assertTrue(_partial_reference_adjustable(permission, {"L": MORNING + 50}, MORNING))
+        self.assertFalse(_partial_reference_adjustable(permission, {}, MORNING))
+        self.assertFalse(_partial_reference_adjustable(
+            {**permission, "missing_approaches": []}, {"L": MORNING + 50}, MORNING))
+        self.assertFalse(_partial_reference_adjustable(
+            {**permission, "platform_schedule": {"program": "5", "fixed_only": True}},
+            {"L": MORNING + 50}, MORNING))
+
     def test_partial_peak_uses_verified_period_and_only_adds_on_real_queue(self):
         row = {**REFERENCE, "reference_source": "verified_history"}
         self.assertEqual(decide(row=row, observed=("L",))[0], [60, 42])

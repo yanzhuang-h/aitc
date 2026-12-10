@@ -22,8 +22,8 @@ class ExperienceRuntimeTests(unittest.TestCase):
         self.assertTrue({"2272", "2620"}.issubset(collection_roads))
         self.assertTrue({"2272", "2620"}.issubset(update_roads))
         self.assertTrue(update_roads.issubset(set(collection_roads)))
-        from lib.road_groups import TONGZHOU_19
-        self.assertTrue(TONGZHOU_19.issubset(update_roads))
+        from lib.road_groups import TONGZHOU
+        self.assertTrue(TONGZHOU.issubset(update_roads))
 
     def test_scheduler_latest_source_is_yesterday(self):
         self.assertEqual(

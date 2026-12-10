@@ -23,7 +23,7 @@ location_to_intersection_lambda = {1: ('alias', 'L')}
 aibi_to_xinkongji = {'alias': '490'}
 flow_map_single_intersection_lambda = {'pass': {'U': [0]*7}}
 """.replace("{'U': [0]*7}", repr({d: [0]*7 for d in "UDLR"})))
-        self.write("lib/road_groups.py", "TONGZHOU_19 = frozenset({'190', '191'})\nTONGZHOU_49 = frozenset({'490'})")
+        self.write("lib/road_groups.py", "TONGZHOU = frozenset({'190', '191', '490'})")
         self.write("lib/Global_intersection_coordinate.py", "intern_road_id = {'100'}\nvideo_road = set()\nvideo_flow_road = {'190', '490'}")
         self.write("lib/data_ANS/flow_allocator_shadow.py", "DEFAULT_PILOT_MODE = 'new'\nDEFAULT_TARGET_ROAD_IDS = frozenset({'190', '490'})")
         self.write("lib/data_ANS/lane_policy.py", "LANE_TYPE_RULES = {'1A': {'capacity_eligible': True}, '1B': {'capacity_eligible': True}, '1C': {'capacity_eligible': False}}\nDEDICATED_LEFT_TURN_LANE_TYPE = '1A'")
@@ -89,7 +89,7 @@ def DQN_select(cross_id):
             self.assertEqual(rows[road]['phase_adapter'], 'bounded_movement_adapter' if road == '490' else 'existing_category_rules')
             self.assertEqual(rows[road]['selector_entry'], 'shared_platform_function')
         self.assertEqual(rows['100']['group'], 'unclassified')
-        self.assertEqual(rows['490']['group'], '49')
+        self.assertEqual(rows['490']['group'], 'tongzhou')
         path = self.root/'lib/DQN_Select.py'
         path.write_text(path.read_text().replace('return DQN_select_platform(cross_id)',
                                                 'return DQN_select_platform("190")'))
@@ -104,7 +104,7 @@ def DQN_select(cross_id):
 Cross_Video = ['190', '490']
 _TIMETABLE_FALLBACK_ROADS = frozenset()
 def DQN_select_online(cross_id):
-    if cross_id in TONGZHOU_19:
+    if cross_id in TONGZHOU:
         old = chuli_shuju()
     return select_pilot_schedule(cross_id)
 def DQN_select(cross_id):
@@ -116,7 +116,7 @@ def DQN_select(cross_id):
         self.assertEqual(rows["190"]["selector_entry"], "shared_online_function")
         self.assertEqual(rows["190"]["configured_pilot_mode"], "shadow")
         self.assertTrue(rows["190"]["pilot_wired"])
-        approved = audit(self.root, roads={"190"}, environ={"AITC_FLOW_ALLOCATOR_19_NEW_ROADS": "190"})
+        approved = audit(self.root, roads={"190"}, environ={"AITC_FLOW_ALLOCATOR_NEW_ROADS": "190"})
         self.assertEqual(approved["inventory"][0]["configured_pilot_mode"], "new")
         self.assertFalse(rows["190"]["online_candidate_eligible"])
         self.assertTrue(rows["190"]["legacy_experience_lookup"])
@@ -138,7 +138,7 @@ def DQN_select(cross_id):
         self.assertTrue(rows['190']['online_candidate_eligible'])
         self.assertFalse(rows['490']['legacy_experience_lookup'])
         self.assertFalse(rows['191']['registered'])
-        self.assertEqual([x['road_id'] for x in self.report(group='49')['inventory']], ['490'])
+        self.assertEqual([x['road_id'] for x in self.report(group='tongzhou')['inventory']], ['190', '191', '490'])
 
     def test_eligibility_requires_wiring_target_mode_and_enabled(self):
         self.assertTrue(self.report(roads={'490'})['inventory'][0]['online_candidate_eligible'])
@@ -208,10 +208,7 @@ def DQN_select(cross_id):
         self.assertTrue(any('LaneNo' in x['message'] for x in findings))
         self.assertTrue(any('jtll_ddbh' in x['message'] for x in findings))
 
-    def test_overlapping_groups_and_dynamic_definitions_fail_explicitly(self):
-        self.write('lib/road_groups.py', "TONGZHOU_19 = {'490'}\nTONGZHOU_49 = {'490'}")
-        with self.assertRaisesRegex(ValueError, '重叠'):
-            self.report()
+    def test_dynamic_definitions_fail_explicitly(self):
         self.write('dynamic.py', "target = load_from_network()")
         with self.assertRaisesRegex(ValueError, '不能静态解析'):
             bindings(self.root/'dynamic.py', {'target'})
@@ -307,7 +304,7 @@ def DQN_select(cross_id):
         self.states['490']['1']['phase'] = [0]
         self.save_configs()
         with contextlib.redirect_stdout(io.StringIO()):
-            self.assertEqual(main(['--root', str(self.root), '--group', '49']), 1)
+            self.assertEqual(main(['--root', str(self.root), '--group', 'tongzhou']), 1)
 
 
 if __name__ == '__main__':

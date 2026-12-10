@@ -237,7 +237,7 @@ def record_shadow_comparison(
         "old_schedule": old_vector,
         "runtime_mode": str(runtime_mode),
     }
-    full_detail = record["road_group"] in {"19", "49"}
+    full_detail = bool(record["road_group"])
     platform_timing = uses_platform_phase_timing(road_id)
 
     try:

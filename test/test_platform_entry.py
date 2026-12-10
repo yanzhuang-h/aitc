@@ -8,7 +8,7 @@ from unittest.mock import patch
 import lib.DQN_Select as selectors
 from lib.AITC_tool import Get_time_map
 from lib import intersection_strategy as strategy
-from lib.road_groups import TONGZHOU_19, TONGZHOU_49, road_group
+from lib.road_groups import TONGZHOU, road_group
 from lib.data_ANS.flow_allocator_shadow import record_shadow_comparison, select_pilot_schedule
 from lib.control_functions.global_processors.flow_control import process_flow_intersection
 from lib.control_functions.global_processors.finalization import finalize_plan_values
@@ -27,11 +27,12 @@ class PlatformEntryTests(unittest.TestCase):
                           "flow_map_single_intersection", "queue_map_single_intersection",
                           "stage_map_single_intersection", "extend_map_single_intersection",
                           "coordinate_map_set", "cur_flow_pre_map", "cur_queue_pre_map"]
-        # 1700458 与后来的平台登记路口一样，从未提供过独立编号入口。
-        legacy_roads = (TONGZHOU_19 | TONGZHOU_49) - {"1700458"}
-        exported = {name.removeprefix("DQN_select_") for name in vars(selectors)
-                    if name.startswith("DQN_select_")}
-        self.assertEqual(exported & strategy.PLATFORM_PHASE_ROAD_IDS, legacy_roads)
+        # 旧编号入口仍可按名解析，但不再预生成：平台路口统一解析到同一个公共入口。
+        legacy_roads = set(strategy.PLATFORM_PHASE_ROAD_IDS)
+        self.assertEqual(len(legacy_roads), 99)
+        self.assertTrue(callable(selectors.DQN_select_1300068))  # 历史路口仍是独立实现
+        with self.assertRaises(AttributeError):
+            selectors.DQN_select_9999999
         for road in sorted(legacy_roads):
             with self.subTest(road=road), patch.object(selectors, "get_model_map", return_value="model") as model, \
                     patch.object(selectors, "get_exp", return_value="experience") as experience, \

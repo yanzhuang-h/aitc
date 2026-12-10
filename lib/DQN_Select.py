@@ -159,11 +159,18 @@ def DQN_select_online(
     return sch, coordinate_set, model_map, EXP_map
 
 
-# 旧脚本可以按内置通州路口的编号导入。后来从平台接入的路口只用公共入口。
+# 旧脚本可以按路口编号导入 `DQN_select_<编号>`；不预生成，按需解析到公共入口。
 DQN_select_platform = DQN_select_online
-for _road_id in Cross_Video:
-    if uses_platform_phase_timing(_road_id):
-        globals()[f"DQN_select_{_road_id}"] = partial(DQN_select_online, _road_id)
+
+
+def __getattr__(name):
+    """把 DQN_select_<平台路口编号> 解析为公共入口，避免维护 99 份别名。"""
+    road_id = name.removeprefix("DQN_select_")
+    if road_id == name or not road_id.isdigit() or not uses_platform_phase_timing(road_id):
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    alias = partial(DQN_select_online, road_id)
+    globals()[name] = alias
+    return alias
 
 Cross_Video.update({road: {"Cross_type": "Video"} for road in platform_added_roads})
 

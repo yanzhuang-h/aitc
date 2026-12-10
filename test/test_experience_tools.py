@@ -14,7 +14,7 @@ from unittest.mock import patch
 from lib.data_ANS import experience_runtime as runtime
 from lib.data_ANS.experience_release import _canonical_hash
 from lib.intersection_strategy import PLATFORM_PHASE_ROAD_IDS
-from lib.road_groups import TONGZHOU_19, TONGZHOU_49
+from lib.road_groups import TONGZHOU
 from tools import backfill_experience as backfill
 from tools import check_online_learning as check
 from tools import run_experience_pool_now as single
@@ -73,11 +73,10 @@ class ExperienceToolsTests(unittest.TestCase):
         self.assertEqual([str(call.args[0]) for call in paths.call_args_list],
                          [f"2026-11-{day:02d}" for day in range(10, 17)])
         roads = set(os.environ["AITC_EXPERIENCE_POOL_ROADS"].split(","))
-        self.assertEqual(roads, TONGZHOU_19 | PLATFORM_PHASE_ROAD_IDS)
+        self.assertEqual(roads, set(PLATFORM_PHASE_ROAD_IDS))
         self.assertNotIn("1300068", roads)
         self.assertIn(f"范围: 共{len(roads)}个", output)
-        other_platform = PLATFORM_PHASE_ROAD_IDS - TONGZHOU_19 - TONGZHOU_49
-        self.assertIn(f"其他平台路口{len(other_platform)}个", output)
+        self.assertIn(f"通州{len(set(roads) & TONGZHOU)}个", output)
         self.assertEqual(os.environ["AITC_EXPERIENCE_POOL_MIN_SAMPLES"], "30")
         self.assertIn(f"发布运行表: {self.root / 'published.json'}", output)
         self.assertIn(str(self.root / "versions" / "active_manifest.json"), output)
@@ -123,7 +122,7 @@ class ExperienceToolsTests(unittest.TestCase):
         original = record.read_bytes()
         with patch.object(runtime, "run_experience_pool_day",
                           return_value={"status": "skipped_missing_source_data"}) as run:
-            code, _output = self.invoke(backfill, "--days", "1", "--roads", "19", "--force", "--apply")
+            code, _output = self.invoke(backfill, "--days", "1", "--roads", "tongzhou", "--force", "--apply")
         self.assertEqual(code, 1)
         self.assertEqual(run.call_args.kwargs, {"recheck": True})
         self.assertEqual(record.read_bytes(), original)
@@ -138,7 +137,7 @@ class ExperienceToolsTests(unittest.TestCase):
                     "table_updated": previous_status == "completed_table_updated",
                 },
             ):
-                code, output = self.invoke(backfill, "--days", "1", "--roads", "19", "--apply")
+                code, output = self.invoke(backfill, "--days", "1", "--roads", "tongzhou", "--apply")
             self.assertEqual(code, expected_exit)
             self.assertIn("status=reused_existing_report", output)
             self.assertIn("table_updated=False", output)
@@ -146,10 +145,10 @@ class ExperienceToolsTests(unittest.TestCase):
     def test_existing_environment_overrides_dotenv_and_reports_different_read_table(self):
         os.environ["AITC_EXPERIENCE_RUNTIME_TABLE"] = "explicit.json"
         os.environ["AITC_FLOW_ALLOCATOR_SHADOW_TABLE"] = "comparison.json"
-        _code, output = self.invoke(backfill, "--days", "1", "--roads", "49")
+        _code, output = self.invoke(backfill, "--days", "1", "--roads", "tongzhou")
         self.assertIn(f"发布运行表: {self.root / 'explicit.json'}", output)
         self.assertIn(f"分配器实际读取另一份表: {self.root / 'comparison.json'}", output)
-        self.assertNotIn("1700125", os.environ["AITC_EXPERIENCE_POOL_ROADS"].split(","))
+        self.assertIn("1700125", os.environ["AITC_EXPERIENCE_POOL_ROADS"].split(","))
 
     def test_all_keeps_legacy_registration_scope(self):
         folder = self.root / "lib"
@@ -217,7 +216,7 @@ class ExperienceToolsTests(unittest.TestCase):
         self.assertIn("pilot mode: legacy，目标路口数: 1", output)
         self.assertIn("最新文件: 未找到", output)
         self.assertIn("与发布表一致: True", output)
-        self.assertIn("【19组】1700125", output)
+        self.assertIn("【通州组】1700125", output)
         self.assertIn("2026-11-15 无日任务记录", output)
         self.assertIn("未覆盖=1700125", output)
 

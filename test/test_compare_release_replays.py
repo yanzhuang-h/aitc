@@ -58,9 +58,8 @@ class CompareReleaseReplaysTest(unittest.TestCase):
         report = self.compare()
         self.assertEqual(report["status"], "identical_in_sample")
         self.assertTrue(report["groups"]["historical"]["identical_in_sample"])
-        for group in ("19", "49"):
-            self.assertTrue(report["groups"][group]["identical_in_sample"])
-            self.assertFalse(report["groups"][group]["problem_resolution_verified"])
+        self.assertTrue(report["groups"]["tongzhou"]["identical_in_sample"])
+        self.assertFalse(report["groups"]["tongzhou"]["problem_resolution_verified"])
         self.assertFalse(report["field_effect_verified"])
         self.assertEqual(before, {p: hashlib.sha256(p.read_bytes()).hexdigest() for p in before})
 
@@ -71,9 +70,8 @@ class CompareReleaseReplaysTest(unittest.TestCase):
         self.assertEqual(report["status"], "differences")
         by_group = {item["group"]: item for item in report["changes"]}
         self.assertEqual(by_group["historical"]["assessment"], "historical_review_required")
-        for group in ("19", "49"):
-            self.assertEqual(by_group[group]["assessment"], "fix_acceptance_pending")
-            self.assertEqual(by_group[group]["kind"], "control")
+        self.assertEqual(by_group["tongzhou"]["assessment"], "fix_acceptance_pending")
+        self.assertEqual(by_group["tongzhou"]["kind"], "control")
         self.assertEqual(by_group["historical"]["baseline_control"],
                          self.batch[0]["additional"])
 
