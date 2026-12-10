@@ -108,6 +108,50 @@ class ControllerTimetableTests(TestCase):
         self.assertEqual(times, [58, 42])
         self.assertEqual(audit["reference_reason"], "repeated_phase_movements")
 
+    def test_cold_start_keeps_reference_when_a_stage_has_zero_flow_weight(self):
+        now = timestamp("2026-12-08T14:42")
+        config = {"phase": ["U", "L"], "min_pass_time": [25, 25], "max_pass_time": [100, 100]}
+        slot = {**period("09:30", "16:30", 50, 35), "program": "3", "stage_numbers": ["5", "8"]}
+        vector = [25, 0, 60] + [0] * 7
+        feedback = {"phase_names": ["U", "L"], "phase_times": [25, 60], "program_ids": ["3"],
+                    "direction_vector": vector}
+
+        idle = {"phase_names": ["U", "L"], "valid_until": now + 30,
+                "stages": [{}, {"idle_seconds": 10, "service_floor_seconds": 30}]}
+
+        queued = {"phase_names": ["U", "L"], "valid_until": now + 30,
+                  "stages": [{"residual_queue": True, "receiving_clear": True, "stage_seconds": 50}, {}]}
+
+        for weights, service, limit, expected, source in (
+            ([1, 0], None, None, [50, 35], "controller_period"),
+            ([1, 1], None, None, [43, 42], "controller_period_flow_budget"),
+            ([1, 0], idle, None, [50, 32], "phase_service"),
+            ([1, 0], queued, None, [50, 35], "controller_period"),
+            ([1, 0], queued, 88, [53, 35], "phase_service"),
+        ):
+            with self.subTest(weights=weights, source=source, limit=limit):
+                state = dict(config)
+                if limit is not None:
+                    state["controller_periods"] = {"workday": [{**period("09:30", "16:30", 50, 35),
+                                                                 "max_total_green": limit}]}
+                programs = {"3": state}
+                evidence = {"direction_vector": vector, "movement_flows": dict(zip(("U", "L"), weights)),
+                            "phase_service": service}
+                plan, audit = process_flow_intersection(
+                    "1700344", vector, programs, 14, lambda _, state: state, lambda _: {},
+                    cold_start_phase_plan={**feedback, "flow_weights": weights},
+                    flow_evidence=evidence,
+                    decision_timestamp=now, observed_until={"U": now + 50, "L": now + 50},
+                    resolved_timetable=(programs, slot),
+                )
+                self.assertEqual(plan[:2], expected)
+                self.assertEqual(plan[9], 3)
+                self.assertEqual(audit["flow_dispatch"]["mode"],
+                                 "phase_service" if source == "phase_service" else "observed_flow")
+                self.assertEqual(audit["timing_source"], source)
+                if 0 in weights:
+                    self.assertEqual(audit["reference_reason"], "zero_phase_flow_weight")
+
     def test_selector_carries_only_selected_candidate_evidence_to_dispatch(self):
         record = {"selected_schedule": self.vector, "status": "ok", "selected_schedule_source": "new",
                   "cold_start": {"status": "usable_experience_preserved"},

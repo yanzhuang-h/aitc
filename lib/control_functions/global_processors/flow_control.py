@@ -160,14 +160,18 @@ def _controller_timing(config, current_plan, evidence, phase_plan, timestamp, re
     if not reason and len({frozenset(PHASE_DIRECTION_MAP[p]) for p in phases}) < len(phases):
         # 同一组方向在一圈放行多次，整窗车流无法区分各次放行的需求。
         reason = "repeated_phase_movements"
+    if not reason:
+        # 反馈周期的起点可以不同；把权重移到选中方案的阶段顺序。
+        offset = matching_phase_offsets(phases, phase_plan["phase_names"])[0]
+        weights = phase_plan["flow_weights"]
+        if offset:
+            weights = weights[-offset:] + weights[:-offset]
+        # 过车权重为零不足以证明该阶段可以减绿。有实际空放证据时仍由阶段微调处理。
+        if any(weight == 0 and maximum > 0 for weight, maximum in zip(weights, highs)):
+            reason = "zero_phase_flow_weight"
     if reason:
         return times, {**audit, "fallback": "controller_period", "timing_source": "controller_period",
                        "reference_reason": reason}
-    # 反馈周期的起点可以不同；只有同方案全部阶段都缺经验才使用这个绿时预算。
-    offset = matching_phase_offsets(phases, phase_plan["phase_names"])[0]
-    weights = phase_plan["flow_weights"]
-    if offset:
-        weights = weights[-offset:] + weights[:-offset]
     times, budget = allocate_phase_budget(weights, config, sum(times))
     return times, {**audit, **budget, "timing_source": "controller_period_flow_budget"}
 
