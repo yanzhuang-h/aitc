@@ -50,7 +50,8 @@ class ResultWarehouse:
             for road, permit in self._flow_permissions.items():
                 if road not in observations:
                     revoked.add(road)
-                elif permit["mode"] == "reference":
+                elif permit["mode"] in ("reference", "phase_service", "configured"):
+                    # 这些帧自带时段有效期；缺测进口属于设计内，不能按缺测撤下。
                     if now >= permit["valid_until"]:
                         revoked.add(road)
                 elif missing_flow(permit["phases"], observations[road], now)[0]:

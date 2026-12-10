@@ -31,13 +31,40 @@
 
 平台按本批选中的方案及阶段顺序检查进口覆盖。FLOW 是逐车上报。窗口内，已配置的摄像机在已映射车道有过车，同进口具备受控车道的放行车流可以为零。进口整窗静默、车道未映射或没有该放行方向的可观测车道，均记为缺测。共放阶段会分别检查两个进口。
 
-部分进口缺测时，以该方案当前时段核实过的完整绿时为基准。缺测方向保住基准，有真实排队且下游能接车的放行阶段可以在核准范围内增加绿时。整口缺测时沿用完整参考。参考可来自现场时段表，也可在核实同路口、同时段、同放行顺序的历史执行效果后，随 `phase_times` 标记 `reference_source: verified_history`。缺参考、仅有下限、时段不匹配或参考与生效边界冲突，该路口本批暂停发送，旧自适应方案也停止重发。其他路口继续处理。在 `logs_data/server.log` 按路口和批次查 `flow_dispatch` 的 `missing_approaches`、`unobservable_movements`、`mode` 和原因。状态 `withheld` 表示服务已暂停该路口的方案，现场是否切回本地配时以信号机记录为准。逐帧发送前复核批次、到期时间与当时的上下限，两套边界取交集。已进入 TCP 发送的帧以现场回执确认。
+部分进口缺测时，以该方案当前时段核实过的完整绿时为基准。缺测方向保住基准，有真实排队且下游能接车的放行阶段可以在核准范围内增加绿时。整口缺测时沿用完整参考。在参考方案基准上发生的阶段微调，`flow_dispatch` 同时保留 `baseline_mode: reference` 和 `adjustment_basis: partial_reference`，配合 `baseline_greens`/`checked_greens` 可区分参考原值与实发值。参考可来自现场时段表，也可在核实同路口、同时段、同放行顺序的历史执行效果后，随 `phase_times` 标记 `reference_source: verified_history`。缺参考、仅有下限、时段不匹配或参考与生效边界冲突，该路口本批暂停发送，旧自适应方案也停止重发。其他路口继续处理。在 `logs_data/server.log` 按路口和批次查 `flow_dispatch` 的 `missing_approaches`、`unobservable_movements`、`mode` 和原因。状态 `withheld` 表示服务已暂停该路口的方案，现场是否切回本地配时以信号机记录为准。逐帧发送前复核批次、到期时间与当时的上下限，两套边界取交集。已进入 TCP 发送的帧以现场回执确认。
 
 观测覆盖完整时，缺经验且有稳定反馈的阶段可按受控流量分配参考总绿时，来源为 `controller_period_flow_budget`。同一圈重复放行同一组方向，按已有规则保留各次参考时长。已获得经验的候选沿用原入口。分时参考独立于经验池。实际绿时来源、最终发送和现场执行分别查同批 `flow_control`、`*_send.txt` 及信号机记录。
 
 同一时段可填 `min_phase_times`，按阶段顺序填能满足车辆放行与行人过街的最低纯绿时。`max_total_green` 限制整轮纯绿秒数，黄灯、全红时间另计。服务在最终配时和重复发送时都复核这些边界。要按时段固定采用核准参考，可填 `mode: reference` 和 `phase_times`。其余时段默认自适应。按路口组合工作日和休息日的时段，即可限定 AI 在平峰、白天或全天运行。缺少对应参考时，`reference_unavailable` 记录原因和缺测方向。服务器采用参考方案与信号机转入本地模式分别验收，后者需要设备回读当前控制模式和实际执行方案。
 
 通州已接入的独立路口按时段调整。北京时间默认 07:00–09:00、17:00–19:00 为高峰，可在路口时段内用 `traffic_period: peak` 或 `off_peak` 覆盖。高峰连续两轮绿末仍有排队，且平台逐车道明确报告下游畅通时，才允许用核准的余量加时。平峰连续两轮有实际过车、绿末有可省时间，才逐阶段缩短。单阶段每批最多调 3 秒，绿波走廊继续统一协调。运维当前生效的人工调时优先。运行日志 `timing_source: phase_service` 记录微调，`baseline_greens` 和 `checked_greens` 可对照。微调到期后，逐帧检查同批原方案仍有效才发送。已有阶段下限需覆盖当地行人过街要求。
+
+运维人工调时统一走 `lib/floating_value.json`（可经 Nacos 下发）。浮动值在最终格式化阶段对所有平台路口生效，包括本批按参考方案发送的缺测路口：只要存在匹配当前方案和时段的浮动记录，且秒数落在平台边界内，该批 `flow_dispatch.mode` 记为 `configured`、`configured_reason` 为 `floating_value`，`baseline_greens` 是参考方案原值，`checked_greens` 是实际发送值。浮动记录到期、方案或时段不匹配时不生效，仍按参考方案原值发送。验收用 `flow_control` 日志的 `mode` 与 `checked_greens` 对照 `*_send.txt`。
+
+待现场核实：平台同步的方案集合、阶段序列与上下限，是否与信号机当前执行的本地时段表一致（本地对拍方法见下节）；若信号机处于本地定时控制，实际执行以设备回读为准，还需确认浮动值到期后的回退时序。
+
+## 时段表与平台方案的核对
+
+信号机本地时段表的真实绿时来自 Nacos：`crossScheduleConfig.json` 给出时刻到方案号的映射，
+`crossPlanConfig.json` 给出每个方案每阶段的 `stageTime`。二者由 `lib/nacos_config_sync.py`
+同步、`lib/platform_timetable.py` 编译为时段快照；参考方案帧的 `phase_times` 取自该快照，
+不是自拟值。本仓库 `lib/road_info.json` 里没有 `controller_periods`，核对应以这两份文件为准。
+
+用 `tools/plan_consistency_check.py` 只读对拍：
+
+```
+.venv/bin/python tools/plan_consistency_check.py \
+    --schedule crossScheduleConfig.json --plans crossPlanConfig.json
+```
+
+2026-12-03 的配置对拍结果（135 个同时有平台方案和时段表的路口）：完全对齐 34；
+时段表在用、平台却没配的方案 679 对，涉及 100 个 170/270/271 路口；阶段序列与现场不一致
+25 个 170/270/271 路口；真实绿时低于 `min_pass_time` 的 8 个 170/270/271 路口，
+例如 1700035 方案 3 的 U 阶段 30 秒低于下限 35 秒。
+
+这三类偏差决定参考或自适应能不能被采纳：方案缺失时该时段只能整口沿用参考；
+阶段序列不一致时 `resolve_timetable` 会拒用该时段；下限高于现场实际时，边界校验与
+真实执行不符。排查应先补方案、对齐阶段序列、修正下限，再核对发送帧。
 
 若平台逐路口发送带路口编号的 TCP 心跳，可通过环境项 `AITC_ROAD_HEARTBEAT_TIMEOUTS` 按编号配置双方约定的超时秒数（JSON 对象，正整数）。本机查询 `GET /api/controller-heartbeats` 返回最近心跳接收时间、最近阶段回传时间和心跳状态。服务日志记录超时与恢复。心跳状态指平台按约定路口编号上报，设备身份及实际控制模式须由平台核实。只有网关级心跳时，需由平台补充路口标识或设备侧离线事件。
 

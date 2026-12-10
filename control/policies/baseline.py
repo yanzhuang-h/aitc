@@ -67,6 +67,9 @@ class BaselineController:
         coordinate_map: dict[str, Any],
         online_map: dict[str, Any],
         overflow_map: dict[str, Any],
+        *, corridor_batch=None,
     ) -> dict[str, Any]:
         # 生产原入口只传四参数，额外传 extend 会改变现有绿波输入。
+        if corridor_batch is not None:
+            return self._coordinator(action, coordinate_map, online_map, overflow_map, corridor_batch=corridor_batch)
         return self._coordinator(action, coordinate_map, online_map, overflow_map)
