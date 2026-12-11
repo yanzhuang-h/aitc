@@ -237,6 +237,9 @@ def run_worker(options, mode):
     rounds, cursor, published, gaps = [], 0, 0, set()
     try:
         with ExitStack() as stack:
+            # 回放在独立进程中运行，包含暂缓上线的离线试点。
+            from lib import fine_turn_reference
+            stack.enter_context(patch.object(fine_turn_reference, 'LIVE_PILOT_ROADS', fine_turn_reference.PILOT_ROADS))
             stack.enter_context(patch('time.time', side_effect=lambda: now[0]))
             stack.enter_context(patch('time.localtime', side_effect=lambda stamp=None: real_localtime(now[0] if stamp is None else stamp)))
             for target in ('lib.AITC_tool.date', 'lib.DQN_Select.date', 'lib.floating_value.date'):

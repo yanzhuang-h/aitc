@@ -105,6 +105,18 @@
 - 【历史组】差异需要核查是否回归；【19组】【49组】差异仅表示待验收。两组即使输出相同，也不表示已有问题已解决；未覆盖的组返回 null，不记为通过。
 - 退出码：0 仅表示已记录条件匹配且样本输出一致，1 表示有差异或条件不匹配，2 表示输入无效或报告无法写入。样本一致不等于现场效果或完整发布验收通过。
 
+## 六口试点的方向底数与半小时候选
+
+试点沿用当前调度的实际起止时间、方案号和有序阶段。每批在现有 `flow_control` 记录内写一份 `fine_turn`，用 `cross_id` 和 `batch_id` 关联 `flow_control_final`、格式化及发送记录。可按顺序查看 `phase_reference`（阶段基准）、`above_minimum`（方向高于最小绿的秒数）、`matched_targets`（经验目标）、`stage_reasons` 和 `phase_candidate`。同一放行方向出现在多个阶段时保留原来的分段；整口缺测走当前有效底数。
+
+按半小时比较不同日期的有效经验，生成待复算候选。以下示例要求同一配置至少在三个独立日期有同向变化，天数由分析者指定。
+
+```bash
+python tools/fine_turn_candidates.py --min-days 3 /path/to/day1/server.log /path/to/day2/server.log /path/to/day3/server.log
+```
+
+工具只读日志，将 JSON 输出到标准输出。候选默认标记为 `candidate`。用留出的其他日期复算，核查阶段边界、缺测、排队和空放，获准后复制成单独的审核文件，保留内容版本，将其标为 `approved`，以 `AITC_APPROVED_FINE_TURN_PATH` 显式指定。撤销此路径可恢复平台基准。若方案、阶段、车道映射、边界或时段已变化，旧条目不会匹配。每次上线与路口启用仍沿用现有流程。
+
 ## 约定
 
 - 脚本内部已把仓库根目录加入 `sys.path`，因此可以导入 `Lambdas` 与 `lib`；

@@ -116,6 +116,10 @@ def _pilot_mode(road_id=None):
     return mode
 
 
+def uses_live_flow_allocator(road):
+    return _pilot_mode(road) == "new" and _shadow_enabled() and road in _target_road_ids()
+
+
 def _configured_path(environment_name, default_path):
     return Path(os.environ.get(environment_name, default_path)).resolve()
 
