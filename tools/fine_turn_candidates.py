@@ -17,13 +17,18 @@ def propose(paths, min_days):
     if min_days < 2:
         raise ValueError("长期底数需要跨日观测")
     groups = {}
+    malformed = 0
     for path in paths:
         with Path(path).open(encoding="utf-8") as file:
             for line in file:
                 _, found, payload = line.partition("flow_control {")
                 if not found:
                     continue
-                row = json.loads("{" + payload)
+                try:
+                    row = json.loads("{" + payload)
+                except json.JSONDecodeError:
+                    malformed += 1
+                    continue
                 trace = row.get("fine_turn")
                 road = row.get("cross_id")
                 if (road not in PILOT_ROADS or not trace or not row.get("success")
@@ -69,7 +74,7 @@ def propose(paths, min_days):
             roads.setdefault(road, {}).setdefault(signature, {})[bucket] = {
                 "phase_times": candidate, "reference": base, "days_per_stage": coverage,
                 "stage_numbers": trace["stage_numbers"]}
-    return {"status": "candidate", "version": reference_signature(roads), "roads": roads}
+    return {"malformed_records": malformed, "status": "candidate", "version": reference_signature(roads), "roads": roads}
 
 
 if __name__ == "__main__":

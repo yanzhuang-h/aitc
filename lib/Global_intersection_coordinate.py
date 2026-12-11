@@ -1611,10 +1611,17 @@ def coordinate(result_action_map, coordinate_map_set, online_data_map, OverFlow,
         permit = coordinate_map_set.get(road, {}).get("flow_dispatch")
         if reference is None or road not in result_action_map or not isinstance(permit, dict):
             continue
-        if permit.get("mode") != "reference":
-            continue
         count = len(permit["phases"])
         checked = [int(value) for value in result_action_map[road][:count]]
+        if permit["mode"] == "phase_service" and permit.get("baseline_mode") == "reference":
+            # 按原观测期限复核浮动后的最终秒数；过期仍回到同批原参考表。
+            if checked != permit["checked_greens"]:
+                coordinate_map_set[road]["flow_dispatch"] = {
+                    **permit, "checked_greens": checked, "configured_reason": "floating_value",
+                }
+            continue
+        if permit["mode"] != "reference":
+            continue
         period = permit["period"]
         if checked == list(period["phase_times"]):
             continue

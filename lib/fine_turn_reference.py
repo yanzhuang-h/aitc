@@ -8,9 +8,11 @@ from lib.data_ANS.experience_reader import load_json_cached
 
 PILOT_ROADS = frozenset({"1700344", "2706137", "1700036", "2704935", "1700452", "2702794"})
 
+LIVE_PILOT_ROADS = PILOT_ROADS - {"2702794"}
+
 
 def uses_fine_turn(road):
-    if road not in PILOT_ROADS:
+    if road not in LIVE_PILOT_ROADS:
         return False
     # 分配器读取运行配置时也会用到时段表，延迟导入避免模块初始化循环。
     from lib.data_ANS.flow_allocator_shadow import uses_live_flow_allocator

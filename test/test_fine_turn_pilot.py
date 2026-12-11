@@ -18,7 +18,7 @@ class FineTurnPilotTests(TestCase):
     road = "1700344"
 
     def decide(self, phases=("U", "L"), base=(50, 35), *, hits=None, flows=None,
-               reporting=("U", "L"), service=None, state=None, **slot_fields):
+               reporting=("U", "L"), service=None, state=None, allow_phase_adjustment=True, **slot_fields):
         self.config = {"phase": list(phases), "min_pass_time": [25] * len(phases),
                        "max_pass_time": [100] * len(phases), **(state or {})}
         self.slot = {"program": "3", "start": "09:30", "end": "16:30", "phase_times": list(base),
@@ -29,7 +29,7 @@ class FineTurnPilotTests(TestCase):
                     "experience_revision": "v1", "phase_service": service}
         return process_flow_intersection(self.road, [1]*10, {"3": self.config}, 14,
                                          lambda road, program: program, lambda _: {},
-                                         flow_evidence=evidence, observed_until=observed,
+                                         flow_evidence=evidence, observed_until=observed, allow_phase_adjustment=allow_phase_adjustment,
                                          decision_timestamp=self.now, resolved_timetable=({"3": self.config}, self.slot))
 
     def test_budget_varies_and_no_evidence_keeps_asymmetric_split(self):
@@ -89,8 +89,11 @@ class FineTurnPilotTests(TestCase):
                              sample_bucket=f"2026-12-{day:02d}T14:30:00+08:00")
                 records.append("flow_control " + json.dumps({**report, "batch_id": f"{day}-{minute}"}))
             log.write_text("\n".join(records))
+            with log.open("a") as f:
+                f.write("\nflow_control {truncated")
             proposal = propose([log, log], min_days=2)
             self.assertEqual(propose([log], min_days=3)["roads"], {})
+            self.assertEqual(proposal["malformed_records"], 2)
             item = proposal["roads"][self.road]["config-v1"]["14:30"]
             self.assertEqual(item["phase_times"], [56,35])
             self.assertEqual(item["days_per_stage"], {"0":2})
@@ -146,3 +149,17 @@ class FineTurnPilotTests(TestCase):
         with patch.dict("os.environ", AITC_FLOW_ALLOCATOR_PILOT_MODE="legacy"):
             _, report = self.decide()
         self.assertNotIn("fine_turn", report)
+
+    def test_coordination_and_zero_placeholder(self):
+        plan, proof = self.decide(hits={"U":80}, allow_phase_adjustment=False)
+        self.assertEqual(plan[:2], [50,35])
+        self.assertEqual(proof["flow_dispatch"]["checked_greens"], [50,35])
+        plan, _ = self.decide(("U","U","L"), (0,50,35), hits={"U":80},
+                              state={"_skip_first_stage": True})
+        self.assertEqual(plan[:3], [0,80,35])
+
+    def test_offline_road_has_no_live_pilot(self):
+        from lib import fine_turn_reference as pilots
+        self.assertFalse(pilots.uses_fine_turn("2702794"))
+        with patch.object(pilots, "LIVE_PILOT_ROADS", pilots.PILOT_ROADS):
+            self.assertTrue(pilots.uses_fine_turn("2702794"))

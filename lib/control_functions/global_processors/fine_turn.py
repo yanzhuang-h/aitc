@@ -29,6 +29,8 @@ def fine_turn_plan(config, static, permission, vector, evidence, observed, now, 
     groups = [PHASE_DIRECTION_MAP[p] for p in phases]
     indexes = {}
     for i, group in enumerate(groups):
+        if highs[i] == 0:
+            continue
         for movement in group:
             indexes.setdefault(movement, []).append(i)
     base = {m: sum(baseline[i] for i in stages) for m, stages in indexes.items()}
@@ -49,6 +51,8 @@ def fine_turn_plan(config, static, permission, vector, evidence, observed, now, 
         gaps = missing_flow([phases[i]], observed, now)[0]
         if fixed or lows[i] == highs[i] or not group:
             sources.append("固定阶段")
+        elif not allow_phase_adjustment:
+            sources.append("协调保护，守底数")
         elif not any(observed.get(m, 0) > now for m in group):
             sources.append("缺测守底数")
         elif not local_hits:
@@ -77,7 +81,7 @@ def fine_turn_plan(config, static, permission, vector, evidence, observed, now, 
                                                         *deadlines)}
     proof = permission
     partial = permission["mode"] == "reference"
-    if partial and (not allow_phase_adjustment or not evidence.get("experience_revision")):
+    if partial and not evidence.get("experience_revision"):
         times = list(baseline)
         sources = ["协调或经验来源未确认，守底数" if s == "方向经验" else s for s in sources]
     if partial and times != baseline:
@@ -102,6 +106,8 @@ def fine_turn_plan(config, static, permission, vector, evidence, observed, now, 
                     adjusted_proof.update(baseline_greens=list(baseline),
                                           valid_until=min(proof["valid_until"], adjusted_proof["valid_until"]))
                 times, proof = new_times, adjusted_proof
+    if proof["mode"] == "observed_flow":
+        proof = {**proof, "checked_greens": list(times)}
     local = datetime.fromtimestamp(now, _BEIJING)
     return times, proof, {
         "period": [period["start"], period["end"]], "stage_numbers": slot["stage_numbers"],
