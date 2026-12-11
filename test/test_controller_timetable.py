@@ -108,7 +108,7 @@ class ControllerTimetableTests(TestCase):
         self.assertEqual(times, [58, 42])
         self.assertEqual(audit["reference_reason"], "repeated_phase_movements")
 
-    def test_cold_start_keeps_reference_when_a_stage_has_zero_flow_weight(self):
+    def test_nonpilot_cold_start_keeps_reference_when_a_stage_has_zero_flow_weight(self):
         now = timestamp("2026-12-08T14:42")
         config = {"phase": ["U", "L"], "min_pass_time": [25, 25], "max_pass_time": [100, 100]}
         slot = {**period("09:30", "16:30", 50, 35), "program": "3", "stage_numbers": ["5", "8"]}
@@ -138,7 +138,7 @@ class ControllerTimetableTests(TestCase):
                 evidence = {"direction_vector": vector, "movement_flows": dict(zip(("U", "L"), weights)),
                             "phase_service": service}
                 plan, audit = process_flow_intersection(
-                    "1700344", vector, programs, 14, lambda _, state: state, lambda _: {},
+                    "1700035", vector, programs, 14, lambda _, state: state, lambda _: {},
                     cold_start_phase_plan={**feedback, "flow_weights": weights},
                     flow_evidence=evidence,
                     decision_timestamp=now, observed_until={"U": now + 50, "L": now + 50},

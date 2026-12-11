@@ -7,6 +7,8 @@ from infra.logging import decision_batch_id
 from lib.controller_timetable import reference_period_at
 from lib.platform_timetable import resolve_timetable, schedule_for_program
 from lib.platform_flow_coverage import flow_dispatch_permission, missing_flow, recent_flow_experience
+from lib.fine_turn_reference import uses_fine_turn
+from .fine_turn import fine_turn_plan
 from .phase_demand import adjust_phase_service
 from lib.data_ANS.phase_definitions import PHASE_DIRECTION_MAP
 from lib.road_groups import road_group
@@ -178,7 +180,7 @@ def _controller_timing(config, current_plan, evidence, phase_plan, timestamp, re
 
 def _process_platform_intersection(cross_id, current_plan, road_config, hour,
                                   forced_state_selector, schedule_loader, cold_start_phase_plan,
-                                  flow_evidence, decision_timestamp, observed_until, schedule, static_programs):
+                                  flow_evidence, decision_timestamp, observed_until, schedule, static_programs, allow_phase_adjustment):
     report = {"success": False, "cross_id": str(cross_id), "state": None,
               "fallback": None, "error": None}
     try:
@@ -202,6 +204,20 @@ def _process_platform_intersection(cross_id, current_plan, road_config, hour,
             if permission["mode"] == "withheld":
                 report["timing_source"] = "withheld"
                 return None, report
+            if uses_fine_turn(str(cross_id)) and schedule and schedule["program"] == state:
+                try:
+                    fine = fine_turn_plan(road_config[state], static, permission, current_plan,
+                                          flow_evidence, observed_until, decision_timestamp,
+                                          allow_phase_adjustment=allow_phase_adjustment)
+                except (ValueError, KeyError, TypeError, NotImplementedError) as error:
+                    report.update(timing_source="withheld", error=str(error),
+                                  flow_dispatch={**permission, "mode": "withheld", "reason": "invalid_fine_turn_basis"})
+                    return None, report
+                if fine is not None:
+                    times, proof, trace = fine
+                    report.update(success=True, timing_source="fine_turn", fine_turn=trace,
+                                  flow_dispatch=proof, phase_names=permission["phases"])
+                    return times + [0] * (9 - len(times)) + [int(state)], report
             if permission["mode"] == "reference":
                 times = permission["period"]["phase_times"]
                 fixed_only = schedule and schedule.get("fixed_only") and schedule["program"] == state
@@ -302,6 +318,7 @@ def process_flow_intersection(cross_id, current_plan, road_config, hour,
         plan, report = _process_platform_intersection(
             cross_id, current_plan, road_config, hour, forced_state_selector, schedule_loader,
             cold_start_phase_plan, flow_evidence, decision_timestamp, observed_until, schedule, static_programs,
+            allow_phase_adjustment,
         )
         service = (flow_evidence or {}).get("phase_service")
         permission = report.get("flow_dispatch")
@@ -323,7 +340,7 @@ def process_flow_intersection(cross_id, current_plan, road_config, hour,
             else:
                 history_context.pop("recent_flow_experience", None)
         issue = (flow_evidence or {}).get("input_issue")
-        if (allow_phase_adjustment and plan and permission and service
+        if ("fine_turn" not in report and allow_phase_adjustment and plan and permission and service
                 and (not issue or (issue == "runtime_flow_data_empty" and recent_gap))
                 and flow_evidence.get("direction_vector") == original):
             count = len(permission["phases"])

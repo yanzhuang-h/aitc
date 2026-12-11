@@ -6,10 +6,11 @@ from zoneinfo import ZoneInfo
 
 from app import paths
 from lib import cross_info_functions
+from lib.fine_turn_reference import approved_slot, reference_signature, uses_fine_turn
 from lib.control_functions.global_processors.phase_adapter import phase_bounds
 from lib.data_ANS.experience_reader import load_json_cached
 from lib.data_ANS.phase_definitions import PHASE_DIRECTION_MAP
-from lib.controller_timetable import bounded_reference_greens, controller_period_at, effective_period_bounds
+from lib.controller_timetable import bounded_reference_greens, controller_period_at, effective_period_bounds, reference_period_at, traffic_period_at
 from lib.intersection_strategy import CONTROLLER_SCHEDULE_IDS, program_id_override, uses_platform_phase_timing
 
 
@@ -211,7 +212,8 @@ def resolve_timetable(road, programs, timestamp, static_programs=None):
         skipped = _confirmed_skip(road, program, stages, greens)
         if 0 in greens and (not skipped or program not in programs):
             return programs, None
-        stage_map = load_json_cached(cross_info_functions.CROSS_INFO_PATH)[road]["phase"]
+        cross = load_json_cached(cross_info_functions.CROSS_INFO_PATH)[road]
+        stage_map = cross["phase"]
         directions = [stage_map[stage] for stage in stages]
         if program in programs:
             phases, _, _ = phase_bounds(programs[program])
@@ -219,6 +221,21 @@ def resolve_timetable(road, programs, timestamp, static_programs=None):
                 return programs, None
             if skipped:
                 programs = {**programs, program: {**programs[program], "_skip_first_stage": True}}
+            if uses_fine_turn(road):
+                state = programs[program]
+                static = (static_programs or {}).get(program)
+                try:
+                    period = reference_period_at(state, len(phases), timestamp, program, slot, static=static)
+                except (ValueError, TypeError, KeyError, NotImplementedError):
+                    # 保留原时段及方案号，让既有发送校验记录无效参考的具体原因。
+                    return programs, slot
+                if period and period.get("mode") != "reference":
+                    _, lows, highs = phase_bounds(state)
+                    lows, highs = effective_period_bounds(lows, highs, static, period.get("min_phase_times"))
+                    signature = reference_signature([road, slot, phases, lows, highs, period,
+                                                     cross.get("jtll_ddbh"), cross.get("LaneNo")])
+                    slot = approved_slot(road, slot, minute, signature, lows, highs, period,
+                                         traffic_period_at(period, timestamp))
             return programs, slot
         if not uses_platform_phase_timing(road):
             return programs, None
