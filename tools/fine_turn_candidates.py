@@ -50,10 +50,9 @@ def propose(paths, min_days):
                                          for m in PHASE_DIRECTION_MAP[phase])
                     if targets and not unknown_demand:
                         # 每天同一半小时只留一组方向样本，采用不重叠的十分钟观测。
-                        samples = group[1][i]
-                        last = samples.get(at.date(), [])
-                        if all(abs((at - t).total_seconds()) >= 600 for t, _ in last):
-                            samples[at.date()] = [*last, (at, max(targets))]
+                        day_samples = group[1][i].setdefault(at.date(), [])
+                        if all(abs((at - t).total_seconds()) >= 600 for t, _ in day_samples):
+                            day_samples.append((at, max(targets)))
     roads = {}
     for (road, signature, bucket), (trace, phases) in sorted(groups.items()):
         base = trace["phase_reference"]

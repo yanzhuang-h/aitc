@@ -91,8 +91,8 @@ def fine_turn_plan(config, static, permission, vector, evidence, observed, now, 
                  "adjustment_basis": "partial_reference", "valid_until": min(permission["valid_until"], *deadlines)}
 
     service = evidence.get("phase_service")
-    if allow_phase_adjustment and aligned and not fixed and service and any(s == "缺经验守底数" for s in sources):
-        # 只给没有经验的阶段使用余队/空放证据。同一方向不叠加两次修正。
+    if aligned and service and "缺经验守底数" in sources:
+        # 固定阶段和协调保护在上方已有各自的原因，只对缺经验阶段使用现场反馈。
         active = {frozenset(group) for group, source in zip(groups, sources) if source == "缺经验守底数"}
         names, rows = service.get("phase_names", []), service.get("stages", [])
         if len(names) == len(rows) and all(isinstance(n, str) for n in names):
