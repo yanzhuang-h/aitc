@@ -15,6 +15,8 @@ from control.synergy.green_wave import GreenWaveController, GreenWaveCorridor, G
 def load_corridor(path: Path) -> GreenWaveCorridor:
     config = json.loads(path.read_text(encoding="utf-8"))
     config["roads"] = tuple(GreenWaveRoad(**road) for road in config["roads"])
+    if any(not isinstance(road.road_id, str) or not road.road_id.strip() for road in config["roads"]):
+        raise ValueError("走廊的 road_id 必须是非空字符串")
     config["enabled_periods"] = tuple(
         (time.fromisoformat(start), time.fromisoformat(end))
         for start, end in config["enabled_periods"]
@@ -43,7 +45,9 @@ def compare_batches(batches, corridors):
         key = batch.get("batch_id") if isinstance(batch, dict) else None
         if not isinstance(key, str) or not key.strip():
             raise ValueError("快照缺少批次编号")
-        if snapshots.setdefault(key, batch) != batch:
+        # 字典比较会把 true 和 1 当成相同的值。只在重复批次上比较序列化内容。
+        previous = snapshots.setdefault(key, batch)
+        if previous is not batch and json.dumps(previous, sort_keys=True) != json.dumps(batch, sort_keys=True):
             raise ValueError(f"批次 {key} 快照冲突，请核对输入")
     if not snapshots or not routes:
         raise ValueError("需要批次快照和走廊配置")
@@ -66,7 +70,8 @@ def main(argv=None):
         corridors = [load_corridor(path) for path in args.corridor]
         report = compare_batches(load_batches(args.snapshots), corridors)
     except (OSError, ValueError, KeyError, TypeError) as error:
-        parser.error(str(error))
+        message = str(error)
+        parser.error(message if message.isprintable() else repr(message))
     print(json.dumps(report, ensure_ascii=False, indent=2))
 
 

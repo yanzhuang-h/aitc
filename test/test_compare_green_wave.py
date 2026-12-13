@@ -1,11 +1,12 @@
 """DataHub 同批快照和绿波策略的离线联调。"""
 
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from copy import deepcopy
 from dataclasses import replace
 import io
 import json
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest import TestCase
 from unittest.mock import patch
 
@@ -56,6 +57,36 @@ class CompareGreenWaveTest(TestCase):
             compare_batches([self.normal, dict(self.missing, batch_id="normal")], [self.route])
         with self.assertRaisesRegex(ValueError, "配置冲突"):
             compare_batches([self.normal], [self.route, replace(self.route, config_version="v2")])
+
+    def test_duplicate_batch_preserves_json_types_but_ignores_key_order(self):
+        self.normal["roads"]["A"]["candidate"]["stages"][0]["min_green_s"] = 1
+        reordered = dict(reversed(self.normal.items()))
+        result = compare_batches([self.normal, reordered], [self.route])
+        self.assertEqual(len(result["results"]), 1)
+        conflict = deepcopy(self.normal)
+        conflict["roads"]["A"]["candidate"]["stages"][0]["min_green_s"] = True
+        with self.assertRaisesRegex(ValueError, "快照冲突"):
+            compare_batches([self.normal, conflict], [self.route])
+
+    def test_reject_numeric_road_id_before_attempting_lookup(self):
+        path = Path(self.enterContext(TemporaryDirectory())) / "corridor.json"
+        config = json.loads((EXAMPLES / "corridor.json").read_text(encoding="utf-8"))
+        config["roads"][0]["road_id"] = 123
+        path.write_text(json.dumps(config), encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "road_id"):
+            load_corridor(path)
+
+    def test_cli_escapes_terminal_controls_in_conflict_errors(self):
+        path = Path(self.enterContext(TemporaryDirectory())) / "conflict.json"
+        self.normal["batch_id"] = self.missing["batch_id"] = "bad\x1b[2J\nsecond-line"
+        path.write_text(json.dumps({"a": self.normal, "b": self.missing}), encoding="utf-8")
+        error = io.StringIO()
+        with redirect_stderr(error), self.assertRaises(SystemExit) as exit_info:
+            main(["--corridor", str(EXAMPLES / "corridor.json"), str(path)])
+        self.assertEqual(exit_info.exception.code, 2)
+        self.assertIn("快照冲突", error.getvalue())
+        self.assertNotIn("\x1b", error.getvalue())
+        self.assertNotIn("\nsecond-line", error.getvalue())
 
     def test_feedback_expires_at_exact_deadline_in_both_layers(self):
         captured = self.normal["captured_at_ms"]
