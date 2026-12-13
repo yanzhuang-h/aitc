@@ -7,6 +7,7 @@ import math
 import threading
 import unittest
 from unittest.mock import patch
+from io import BytesIO
 from urllib.error import HTTPError, URLError
 
 from pydantic import ValidationError
@@ -50,21 +51,13 @@ class _Response:
         return self.payload
 
 
-class _ErrorBody:
-    def read(self):
-        return b'{"error": "unavailable"}'
-
-    def close(self):
-        pass
-
-
 def _http_error(status_code):
     return HTTPError(
         "http://localhost:8000/v1/chat/completions",
         status_code,
         "error",
         {},
-        _ErrorBody(),
+        BytesIO(b'{"error": "unavailable"}'),
     )
 
 

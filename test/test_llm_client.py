@@ -1,6 +1,7 @@
 import json
 import unittest
 from unittest.mock import patch
+from io import BytesIO
 from urllib.error import HTTPError, URLError
 
 from models import OpenAICompatibleLLMClient
@@ -21,13 +22,8 @@ class _Response:
         return json.dumps(self.payload).encode("utf-8")
 
 
-class _ErrorBody:
-    def read(self):
-        return b'{"error": "boom"}'
-
-
 def _http_error(code):
-    return HTTPError("http://localhost:8000", code, "error", {}, _ErrorBody())
+    return HTTPError("http://localhost:8000", code, "error", {}, BytesIO(b'{"error": "boom"}'))
 
 
 class OpenAICompatibleLLMClientTest(unittest.TestCase):
