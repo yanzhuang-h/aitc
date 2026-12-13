@@ -4,6 +4,7 @@ from contextlib import contextmanager
 import json
 from pathlib import Path
 import tempfile
+import threading
 import unittest
 from unittest.mock import patch
 from urllib.error import URLError
@@ -150,9 +151,52 @@ class ModelGatewayIntegrationTest(unittest.TestCase):
                                       without_platform_observations())
                 self.assertEqual(outputs[-1], app.decision_pipeline.result_warehouse.snapshot())
                 # qwen 只有启动检查，其失败不引入周期图中的模型调用。
+                if app._llm_probe is not None:
+                    app._llm_probe.join(timeout=2)
+                    self.assertFalse(app._llm_probe.is_alive())
                 self.assertEqual(network.call_count, 1 if provider == "qwen" else 0)
         self.assertEqual(outputs[1], outputs[0])
         self.assertEqual(outputs[2], outputs[0])
+
+    def test_pending_optional_probe_allows_real_decision_broadcast_and_shutdown(self):
+        entered, release, broadcast = threading.Event(), threading.Event(), threading.Event()
+
+        def pending():
+            entered.set()
+            release.wait(timeout=15)
+            raise TimeoutError("model service unavailable")
+
+        def capture(_clients, _results, *, batch_id):
+            broadcast.set()
+            return []
+
+        with isolated_runtime(), model_application() as app, patch.object(
+            app.model_gateway, "check_ready", side_effect=pending,
+        ) as probe, patch.object(app.http_server, "start") as http, patch.object(
+            app.tcp_server, "serve_forever",
+        ) as listen, patch.object(app.tcp_server.result_sender, "send_batch", side_effect=capture) as sender:
+            app.decision_pipeline.worker_count = 1
+            app.tcp_server.send_interval = 0.02
+            try:
+                app.run()
+                self.assertTrue(entered.wait(timeout=2))
+                http.assert_called_once()
+                listen.assert_called_once()
+                self.assertTrue(broadcast.wait(timeout=8))
+                frames, batch = app.decision_pipeline.result_warehouse.snapshot_with_batch()
+                self.assertCountEqual([r["additional"]["tlLogic"]["id"] for r in frames],
+                                      without_platform_observations())
+                self.assertTrue(batch)
+                sender.assert_called_with([], frames, batch_id=batch)
+                app.stop()
+                self.assertFalse(app._decision_thread.is_alive())
+                self.assertTrue(app.tcp_server._stop_event.is_set())
+                self.assertTrue(app._llm_probe.is_alive())
+                probe.assert_called_once()
+            finally:
+                release.set()
+                if app._llm_probe is not None:
+                    app._llm_probe.join(timeout=2)
 
     def test_failed_or_timed_out_model_invoke_does_not_pollute_control(self):
         def run_round(failure):

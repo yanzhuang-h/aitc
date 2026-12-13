@@ -116,7 +116,10 @@ AITC_LLM_ENABLED=true AITC_MODEL_PROVIDER=mock .venv/bin/python Server_AITC.py
 AITC_LLM_ENABLED=true AITC_MODEL_PROVIDER=qwen .venv/bin/python Server_AITC.py
 ```
 
-Qwen 模式只有显式 required=true 才在就绪检查失败时阻止启动，保留原部署选择。
+默认模型可选。启动时配时与 TCP 广播无需等待模型就绪，后台探测失败只告警。
+停止应用不会等待在途探测，网络请求按原传输超时结束。显式设置
+`AITC_LLM_REQUIRED=true` 时，在启用模型的前提下仍须同步检查通过后才启动服务。
+关闭模型时跳过探测。
 LLM 环境变量优先规则可能使进程变量与 .env 中不同名字共同生效，应按表确定最终值。
 
 ## 验证

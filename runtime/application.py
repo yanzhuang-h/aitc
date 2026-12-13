@@ -109,10 +109,12 @@ class AITCApplication(LoggingMixin):
         self._stop_event = threading.Event()
         self._decision_thread: threading.Thread | None = None
         self._heartbeat_thread: threading.Thread | None = None
+        self._llm_probe: threading.Thread | None = None
 
     def start(self) -> None:
         self._stop_event.clear()
-        if self.model_gateway is not None and self.model_gateway.enabled:
+        model_enabled = self.model_gateway is not None and self.model_gateway.enabled
+        if model_enabled and self.llm_required:
             self._check_llm_ready()
         if self.enable_config_sync:
             self.config_sync_manager.start()
@@ -128,6 +130,11 @@ class AITCApplication(LoggingMixin):
             self.prediction_scheduler.start()
         if self.experience_pool_scheduler is not None:
             self.experience_pool_scheduler.start()
+        if model_enabled and not self.llm_required:
+            # 可选模型只做一次后台探测。停机不等网络返回，重启时复用尚未结束的探测。
+            if self._llm_probe is None or not self._llm_probe.is_alive():
+                self._llm_probe = threading.Thread(target=self._check_llm_ready, name="aitc-llm-ready", daemon=True)
+                self._llm_probe.start()
         self._info("AITC application started")
 
     def _check_llm_ready(self) -> None:
@@ -137,6 +144,8 @@ class AITCApplication(LoggingMixin):
         """
         try:
             self.model_gateway.check_ready()
+            if self._stop_event.is_set():
+                return
             self._info(
                 "LLM 服务已就绪: %s (model=%s)",
                 self.model_gateway.base_url,
@@ -146,7 +155,8 @@ class AITCApplication(LoggingMixin):
             if self.llm_required:
                 self._error("LLM 服务不可用且 llm_required=true，应用启动失败: %s", error)
                 raise RuntimeError(f"LLM service is required but unavailable: {error}") from error
-            self._warning("LLM 服务不可用，Agent 相关功能将降级: %s", error)
+            if not self._stop_event.is_set():
+                self._warning("LLM 服务不可用，Agent 相关功能将降级: %s", error)
 
     def run(self) -> None:
         self.start()

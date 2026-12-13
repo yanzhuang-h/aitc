@@ -1,5 +1,7 @@
+import threading
 import time
 import unittest
+from unittest.mock import Mock
 
 from runtime.application import AITCApplication
 
@@ -62,16 +64,52 @@ class ApplicationTest(unittest.TestCase):
         llm = _LLMClient(ok=True)
         app = AITCApplication(config_sync_manager=config, http_server=http, tcp_server=tcp, decision_pipeline=pipeline, prediction_scheduler=scheduler, decision_interval=0.01, llm_client=llm, llm_required=False)
         app.start()
+        self.addCleanup(app.stop)
+        app._llm_probe.join(timeout=2)
+        self.assertFalse(app._llm_probe.is_alive())
         self.assertEqual(llm.checked, 1)
-        app.stop()
 
     def test_llm_unavailable_warns_but_starts(self):
         config, http, tcp, scheduler, pipeline = _Component(), _Component(), _Component(), _Component(), _Pipeline()
         llm = _LLMClient(ok=False)
         app = AITCApplication(config_sync_manager=config, http_server=http, tcp_server=tcp, decision_pipeline=pipeline, prediction_scheduler=scheduler, decision_interval=0.01, llm_client=llm, llm_required=False)
+        app.logger = Mock()
         app.start()  # 不抛错，仅降级
+        self.addCleanup(app.stop)
+        app._llm_probe.join(timeout=2)
+        self.assertFalse(app._llm_probe.is_alive())
         self.assertEqual(llm.checked, 1)
-        app.stop()
+        app.logger.warning.assert_called_once()
+
+    def test_restart_does_not_duplicate_pending_optional_probe(self):
+        entered, release = threading.Event(), threading.Event()
+        llm = _LLMClient()
+
+        def pending():
+            llm.checked += 1
+            entered.set()
+            release.wait(timeout=10)
+            return {"data": []}
+
+        llm.list_models = pending
+        app = AITCApplication(
+            config_sync_manager=_Component(), http_server=_Component(), tcp_server=_Component(),
+            decision_pipeline=_Pipeline(), prediction_scheduler=_Component(), decision_interval=1,
+            llm_client=llm,
+        )
+        try:
+            app.start()
+            self.assertTrue(entered.wait(timeout=2))
+            first_probe = app._llm_probe
+            app.stop()
+            app.start()
+            self.assertIs(app._llm_probe, first_probe)
+            self.assertEqual(llm.checked, 1)
+        finally:
+            release.set()
+            app.stop()
+            if app._llm_probe is not None:
+                app._llm_probe.join(timeout=2)
 
     def test_llm_unavailable_required_blocks_start(self):
         config, http, tcp, scheduler, pipeline = _Component(), _Component(), _Component(), _Component(), _Pipeline()
