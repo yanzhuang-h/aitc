@@ -428,6 +428,40 @@ def _release_id(table):
     return f"experience_{timestamp}_{_canonical_hash(table)[:12]}"
 
 
+def _runtime_table(path):
+    table = _load_json(path, default={})
+    if not isinstance(table, dict):
+        raise ExperienceReleaseError("runtime table must be a JSON object")
+    return table
+
+
+def _rollback_metadata(active_table, active_hash, previous_manifest):
+    """只沿用与活动表指纹相符的旧版校验策略，不继承待发新版的宽松设置。"""
+    previous = previous_manifest if active_hash and previous_manifest.get("active_sha256") == active_hash else {}
+    if previous.get("rollback_applied") and previous.get("release_kind") != "rollback":
+        # 旧实现回滚只改了活动指纹，release_id 和 validation_options 仍指向撤回版。
+        previous = {"release_id": previous.get("previous_release_id"),
+                    "validation_options": previous.get("rollback_validation_options")}
+    options = previous.get("validation_options") or {}
+    validation = previous.get("validation") or {}
+    if not options and validation.get("valid") is True:
+        # 手工合并清单的嵌套 validation.table 仅检查候选，不能证明整张活动表。
+        options = validation
+    legacy = options.get("allow_legacy_records")
+    source = "previous_release" if type(legacy) is bool else "strict_no_prior_policy"
+    if previous.get("validation_policy_source") == "legacy_daily_unchanged_only":
+        source = "legacy_daily_unchanged_only"
+    return {
+        "previous_release_id": previous.get("release_id"),
+        "previous_sha256": active_hash,
+        "rollback_policy_source": source,
+        "rollback_validation_options": {
+            "required_road_ids": sorted(active_table),
+            "allow_legacy_records": legacy is True,
+        },
+    }
+
+
 @_serialize_table_write(1)
 def activate_validated_experience_table(
     table,
@@ -457,7 +491,7 @@ def activate_validated_experience_table(
     if not validation["valid"]:
         raise ExperienceReleaseError("; ".join(validation["errors"]))
 
-    active_table = _load_json(runtime_path, default={})
+    active_table = _runtime_table(runtime_path)
     versions_dir = os.path.abspath(versions_dir)
     if manifest_path is None:
         manifest_path = os.path.join(versions_dir, "active_manifest.json")
@@ -485,9 +519,8 @@ def activate_validated_experience_table(
         "runtime_path": os.path.abspath(runtime_path),
         "version_path": os.path.abspath(version_path),
         "rollback_version_path": os.path.abspath(rollback_path),
-        "previous_release_id": previous_manifest.get("release_id"),
         "active_sha256": table_hash,
-        "previous_sha256": active_hash,
+        **_rollback_metadata(active_table, active_hash, previous_manifest),
         "release_kind": str(release_kind),
         "source_metadata": copy.deepcopy(source_metadata or {}),
         "validation_options": {
@@ -529,7 +562,7 @@ def release_experience_table(
     selection_report = _load_json(selection_report_path)
     completion_report = _load_json(completion_report_path)
     cross_info = _load_json(cross_info_path)
-    active_table = _load_json(runtime_path, default={})
+    active_table = _runtime_table(runtime_path)
 
     table_validation = validate_experience_table(candidate_table, cross_info)
     evidence_validation = validate_release_evidence(
@@ -555,6 +588,15 @@ def release_experience_table(
     if activate:
         _recover_pending_manifest(runtime_path, manifest_path)
     previous_manifest = _load_json(manifest_path, default={})
+    rollback = _rollback_metadata(
+        active_table, _canonical_hash(active_table) if active_table else None, previous_manifest,
+    )
+    # 候选本身严格校验。完整合并版可保留旧版明确允许的历史记录。
+    options = {"required_road_ids": sorted(merged_table),
+               "allow_legacy_records": rollback["rollback_validation_options"]["allow_legacy_records"]}
+    merged_validation = validate_experience_table(merged_table, cross_info, **options)
+    if not merged_validation["valid"]:
+        raise ExperienceReleaseError("merged table invalid: " + "; ".join(merged_validation["errors"]))
     manifest = {
         "schema_version": 1,
         "release_id": release_id,
@@ -562,7 +604,9 @@ def release_experience_table(
         "runtime_path": os.path.abspath(runtime_path),
         "version_path": os.path.abspath(version_path),
         "rollback_version_path": os.path.abspath(rollback_path),
-        "previous_release_id": previous_manifest.get("release_id"),
+        **rollback,
+        "validation_options": options,
+        "validation_policy_source": rollback["rollback_policy_source"],
         "candidate_path": os.path.abspath(candidate_path),
         "candidate_sha256": _canonical_hash(candidate_table),
         "active_sha256": _canonical_hash(merged_table),
@@ -600,24 +644,95 @@ def rollback_experience_table(runtime_path, manifest_path, cross_info_path):
     if not rollback_path or not os.path.exists(rollback_path):
         raise ExperienceReleaseError("active manifest has no recoverable rollback version")
 
-    table = _load_json(rollback_path)
-    validation_options = manifest.get("validation_options", {})
-    validation = validate_experience_table(
-        table,
-        _load_json(cross_info_path),
-        required_road_ids=validation_options.get("required_road_ids"),
-        allow_legacy_records=bool(
-            validation_options.get("allow_legacy_records", False)
-        ),
-    )
-    if not validation["valid"]:
-        raise ExperienceReleaseError("rollback table invalid: " + "; ".join(validation["errors"]))
+    active = _load_json(runtime_path)
+    if not isinstance(active, dict) or _canonical_hash(active) != manifest.get("active_sha256"):
+        raise ExperienceReleaseError("runtime table does not match active manifest")
+    if manifest.get("rollback_applied") and manifest.get("release_kind") == "rollback":
+        return {
+            "runtime_path": runtime_path,
+            "validation": manifest["validation"],
+            "validation_policy_source": manifest.get("validation_policy_source", "snapshot"),
+            "unchanged": True,
+            "removed_online_road_ids": manifest.get("removed_online_road_ids", []),
+        }
 
-    manifest["rolled_back_at_utc"] = dt.datetime.now(dt.timezone.utc).isoformat()
-    manifest["active_sha256"] = _canonical_hash(table)
-    manifest["rollback_applied"] = True
-    _commit_table_and_manifest(table, runtime_path, manifest_path, manifest)
-    return {"runtime_path": os.path.abspath(runtime_path), "validation": validation}
+    try:
+        table = _load_json(rollback_path)
+    except (UnicodeError, json.JSONDecodeError) as error:
+        raise ExperienceReleaseError("invalid rollback snapshot JSON") from error
+    previous_hash = manifest.get("previous_sha256")
+    if not isinstance(table, dict) or not previous_hash or _canonical_hash(table) != previous_hash:
+        raise ExperienceReleaseError("rollback snapshot checksum missing or mismatched")
+    cross_info = _load_json(cross_info_path)
+    if not isinstance(cross_info, dict):
+        raise ExperienceReleaseError("rollback requires cross_info configuration")
+
+    if manifest.get("rollback_applied"):
+        # 旧实现回滚后运行表已经是目标表。通过原发布文件核对已撤回版本，再修复身份。
+        active = _load_json(manifest["version_path"])
+        if (not isinstance(active, dict) or manifest["active_sha256"] != previous_hash
+                or not manifest["release_id"].endswith("_" + _canonical_hash(active)[:12])):
+            raise ExperienceReleaseError("cannot verify original release after legacy rollback")
+
+    options = manifest.get("rollback_validation_options")
+    source = manifest.get("rollback_policy_source", "snapshot")
+    if options is None:
+        source = "strict_no_prior_policy"
+        options = {"required_road_ids": sorted(table), "allow_legacy_records": False}
+        if (manifest.get("release_kind") == "daily_experience_pool" and manifest.get("activated") is True
+                and manifest.get("validation", {}).get("valid") is True):
+            # 老日更在更新前已兼容校验原表。只允许两版原样保留的历史格，不豁免回退引入的格。
+            source = "legacy_daily_unchanged_only"
+            options["allow_legacy_records"] = True
+    if (not isinstance(options, dict) or type(options.get("allow_legacy_records")) is not bool
+            or not isinstance(options.get("required_road_ids"), list)
+            or set(options) - {"required_road_ids", "allow_legacy_records"}):
+        raise ExperienceReleaseError("invalid rollback validation options")
+    validation = validate_experience_table(table, cross_info, **options)
+    if source == "legacy_daily_unchanged_only" and validation["valid"]:
+        changed = {}
+        for road, directions in table.items():
+            for direction, points in directions.items():
+                current = active.get(road, {}).get(direction, {})
+                for green, value in points.items():
+                    if green not in current or current[green] != value:
+                        changed.setdefault(road, {}).setdefault(direction, {})[green] = value
+        if changed:
+            strict = validate_experience_table(changed, cross_info)
+            if not strict["valid"]:
+                raise ExperienceReleaseError("rollback changed legacy rows: " + "; ".join(strict["errors"]))
+    if not validation["valid"]:
+        raise ExperienceReleaseError(f"rollback table invalid ({source}): " + "; ".join(validation["errors"]))
+
+    removed = sorted(set(active) - set(table))
+    now = dt.datetime.now(dt.timezone.utc).isoformat()
+    restored = {
+        "schema_version": 1,
+        "release_id": manifest.get("previous_release_id") or _release_id(table),
+        "created_at_utc": now,
+        "runtime_path": runtime_path,
+        "version_path": rollback_path,
+        "rollback_version_path": manifest["version_path"],
+        "previous_release_id": manifest["release_id"],
+        "active_sha256": previous_hash,
+        "previous_sha256": _canonical_hash(active),
+        "release_kind": "rollback",
+        "validation_options": options,
+        "validation_policy_source": source,
+        "validation": validation,
+        "activated": True,
+        "rolled_back_at_utc": manifest.get("rolled_back_at_utc") or now,
+        "rollback_applied": True,
+        "removed_online_road_ids": removed,
+    }
+    _commit_table_and_manifest(table, runtime_path, manifest_path, restored)
+    return {
+        "runtime_path": runtime_path,
+        "validation": validation,
+        "validation_policy_source": source,
+        "unchanged": False,
+        "removed_online_road_ids": removed,
+    }
 
 
 def _main():
