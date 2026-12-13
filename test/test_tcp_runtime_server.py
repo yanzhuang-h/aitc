@@ -1,7 +1,8 @@
 import json
 import socket
+import threading
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from datahub import ResultSender
 
@@ -115,6 +116,52 @@ class TcpRuntimeServerTest(unittest.TestCase):
             self.assertEqual(server._clients, [live])
             self.assertEqual(json.loads(stream.readline()), {"id": "100"})
             writer.write_send_result.assert_called_once_with({"id": "100", "AITC_DECISION_BATCH_ID": "batch"})
+
+    def test_socket_identity_survives_broadcasts_but_not_reconnect(self):
+        writer = Mock()
+        server = self._build_server(sender=ResultSender(writer=writer))
+        # 第一次两个订阅者，第二次重连。阻塞 recv 前能确定订阅已登记。
+        clock = Mock(return_value=0)
+        class Subscriber(_Socket):
+            def __init__(self):
+                self.ready, self.closed_by_test = threading.Event(), threading.Event()
+                self.sent = []
+            def recv(self, size):
+                self.ready.set()
+                self.closed_by_test.wait(3)
+                return b""
+            def sendall(self, data):
+                self.sent.append(json.loads(data))
+                clock.return_value += 1_000_000
+
+        for n in (2, 1):
+            clients = [Subscriber() for _ in range(n)]
+            threads = [threading.Thread(target=server.handle_client, args=(c, ("127.0.0.1", 100)))
+                       for c in clients]
+            for t in threads:
+                t.start()
+            try:
+                for c in clients:
+                    self.assertTrue(c.ready.wait(1))
+                with patch("datahub.result_sender.time.time_ns", clock):
+                    for _ in range(n):
+                        server.broadcast_once()
+                for c in clients:
+                    self.assertEqual(c.sent, [{"id": "100"}] * n)
+            finally:
+                for c in clients:
+                    c.closed_by_test.set()
+                for t in threads:
+                    t.join(2)
+            self.assertFalse(server._connection_ids)
+        rows = [call.args[0] for call in writer.write_send_result.call_args_list]
+        self.assertEqual(len(rows), 5)
+        ids = [r["AITC_CONNECTION_ID"] for r in rows]
+        self.assertEqual(len(set(ids)), 3)
+        self.assertEqual(ids[:2], ids[2:4])
+        self.assertEqual(rows[0]["AITC_BROADCAST_ID"], rows[1]["AITC_BROADCAST_ID"])
+        self.assertEqual(len({r["AITC_BROADCAST_ID"] for r in rows}), 3)
+        self.assertEqual([r["AITC_SOCKET_SENT_AT_MS"] for r in rows], [1, 2, 3, 4, 5])
 
     def test_broadcast_once_uses_result_sender(self):
         sender = _Sender()

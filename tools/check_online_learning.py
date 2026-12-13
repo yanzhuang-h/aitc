@@ -101,14 +101,31 @@ def _in_window(value, start, end):
     return stamp if start <= stamp < end else None
 
 
-def _uses_changed_experience(candidate, current, previous):
-    for direction, decision in candidate.get("decisions", {}).items():
-        seconds = decision.get("table_green_time", 0)
-        if decision.get("requested_flow", 0) > 0 and seconds > 0 and not decision.get("fallback_source"):
-            point = current.get(direction, {}).get(str(seconds))
-            if point is not None and point != previous.get(direction, {}).get(str(seconds)):
-                return True
-    return False
+def matched_experience_seconds(decisions):
+    """方向阈值命中。冷启动和超容量分支也可能填入正秒数。"""
+    if not isinstance(decisions, dict):
+        return {}
+    return {
+        direction: row["table_green_time"] for direction, row in decisions.items()
+        if direction in ("L", "R", "U", "D", "LTL", "RTL", "UTL", "DTL")
+        and isinstance(row, dict) and row.get("status") == "matched_capacity_threshold"
+        and type(row.get("requested_flow")) is int and row["requested_flow"] > 0
+        and type(row.get("table_green_time")) is int and row["table_green_time"] > 0
+        and not row.get("fallback_source")
+    }
+
+
+def _changed_experience_targets(candidate, current, previous):
+    # 与 flow_allocator_shadow 传给分配器的条件一致。这里只能证明候选命中。
+    if (candidate.get("status") != "ok" or candidate.get("quality_passed") is not True
+            or candidate.get("selected_schedule_source") != "new"):
+        return {}
+    changed = {}
+    for direction, seconds in matched_experience_seconds(candidate.get("decisions")).items():
+        point = current.get(direction, {}).get(str(seconds))
+        if point is not None and point != previous.get(direction, {}).get(str(seconds)):
+            changed[direction] = seconds
+    return changed
 
 
 def _daily_paths(day, runtime, log_dir, *, copied):
@@ -155,6 +172,7 @@ def _daily_evidence(day, roads, runtime, log_dir, *, copied=False):
 def _export_evidence(
     args, log_dir, directory, log_path, runtime, shadow, release, road_group, *, copied=False,
 ):
+    from infra.send_evidence import SendEvidence, sent_timestamp
     from lib.data_ANS.experience_reader import runtime_experience_path
     from lib.data_ANS.experience_release import _canonical_hash
 
@@ -186,12 +204,13 @@ def _export_evidence(
     } for road in roads}
     sources = {"decision_log_found": log_path.is_file(), "shadow_dates_found": [], "send_dates_found": []}
     sent = {road: set() for road in roads}
+    delivery = {road: SendEvidence() for road in roads}
     for day in days:
         path = _first_file(log_dir / "send" / f"{day}_send.txt", log_dir / f"{day}_send.txt")
         if path.is_file():
             sources["send_dates_found"].append(str(day))
         for item in _records(path, "id", roads):
-            stamp = _in_window(item.get("AITC_SYS_TS"), start, end)
+            stamp = _in_window(sent_timestamp(item), start, end)
             plan = item.get("additional", {}).get("tlLogic", {})
             road = plan.get("id")
             if stamp is None or road not in road_reports:
@@ -199,6 +218,7 @@ def _export_evidence(
             fingerprint = item.get("AITC_PLAN_SHA256") or _canonical_hash(plan)
             batch_id = item.get("AITC_DECISION_BATCH_ID")
             sent[road].add((batch_id, fingerprint))
+            delivery[road].observe(item, fingerprint)
             entry = road_reports[road]
             entry["send_records"] += 1
             release_id = item.get("AITC_EXPERIENCE_PROVENANCE", {}).get("release_id")
@@ -219,7 +239,7 @@ def _export_evidence(
 
     sent_batches = {road: {batch for batch, _ in plans if batch} for road, plans in sent.items()}
     selected_batches = set()
-    changed_experience_batches = set()
+    changed_experience_batches = {}
     sent_candidates = {}
     for day in days:
         path = _first_file(directory / f"flow_time_allocator_{day}.jsonl",
@@ -253,10 +273,12 @@ def _export_evidence(
             if (consistent and created_at is not None and stamp >= created_at and road in fingerprints
                     and item.get("experience_road_sha256") == fingerprints[road]):
                 entry["current_release_row_seen_rounds"] += 1
-                if (selected and entry["current_release_changed_road"]
-                        and _uses_changed_experience(item, table[road], previous.get(road, {}))):
-                    entry["used_changed_experience_rounds"] += 1
-                    changed_experience_batches.add(batch_key)
+                if selected and entry["current_release_changed_road"]:
+                    targets = _changed_experience_targets(item, table[road], previous.get(road, {}))
+                    if targets:
+                        entry["used_changed_experience_rounds"] += 1
+                        if batch_key[1] in sent_batches[road]:
+                            changed_experience_batches[batch_key] = targets
 
     matched = {road: set() for road in roads}
     final_batches = {road: {} for road in roads}
@@ -276,6 +298,8 @@ def _export_evidence(
             safety = item.get("safety_report") or {}
             decision = {
                 **sent_candidates.get(batch_key, {}),
+                "dispatch_mode": (item.get("flow_dispatch") or {}).get("mode"),
+                "changed_experience_targets": changed_experience_batches.get(batch_key),
                 "safety_status": safety.get("safety_status"),
                 "safety_fallback_source": safety.get("fallback_source"),
                 "safety_fallback_reason": safety.get("fallback_reason"),
@@ -294,6 +318,7 @@ def _export_evidence(
 
     for road, plans in sent.items():
         entry = road_reports[road]
+        entry["socket_observations"] = delivery[road].summary()
         entry["distinct_sent_plans"] = len({fingerprint for _, fingerprint in plans})
         entry["distinct_sent_plans_matching_final"] = len(matched[road])
         decisions = final_batches[road]
@@ -305,6 +330,9 @@ def _export_evidence(
             "coordinator_fallbacks": Counter(d["coordinator_fallback"] for d in decisions.values() if d.get("coordinator_fallback")),
             "safety_statuses": Counter(d.get("safety_status") or "unknown" for d in decisions.values()),
             "safety_fallbacks": Counter(d["safety_fallback_source"] for d in decisions.values() if d.get("safety_fallback_source")),
+            "dispatch_modes_after_changed_hit": Counter(
+                d.get("dispatch_mode") or "unknown" for d in decisions.values() if d["changed_experience_targets"]
+            ),
             "changed_experience_candidate_batches": (
                 sum((road, batch) in changed_experience_batches for batch in decisions)
                 if entry["current_release_changed_road"] is not None and created_at is not None else None
@@ -321,6 +349,9 @@ def _export_evidence(
         ],
         "roads": road_reports,
         "send_matching": "带批次号的记录按路口、批次和方案指纹关联，旧日志仅比较方案内容指纹",
+        "send_scope": "仅证实本机 socket 写入。只对同时具备连接、广播、批次与方案标识的记录统计重发，不能推断平台接收或超期。",
+        "hit_scope": "只统计同版本路口指纹匹配、候选质量通过且命中变更经验点的方向。命中后仍可能按参考方案发布，不证明经验改变最终绿时。",
+        "release_scope": "send 记录是写日志时的活动版本，消费情况另查同批候选的经验指纹与命中项。",
         "signal_controller_execution": "需要现场执行记录",
     }
 

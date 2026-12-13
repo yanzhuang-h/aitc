@@ -166,7 +166,8 @@ class ModelGatewayIntegrationTest(unittest.TestCase):
             release.wait(timeout=45)
             raise TimeoutError("model service unavailable")
 
-        def capture(_clients, _results, *, batch_id):
+        def capture(_clients, _results, *, batch_id, connection_ids):
+            self.assertEqual(connection_ids, {})
             broadcast.set()
             return []
 
@@ -187,7 +188,7 @@ class ModelGatewayIntegrationTest(unittest.TestCase):
                 self.assertCountEqual([r["additional"]["tlLogic"]["id"] for r in frames],
                                       without_platform_observations())
                 self.assertTrue(batch)
-                sender.assert_called_with([], frames, batch_id=batch)
+                sender.assert_called_with([], frames, batch_id=batch, connection_ids={})
                 app.stop()
                 self.assertFalse(app._decision_thread.is_alive())
                 self.assertTrue(app.tcp_server._stop_event.is_set())

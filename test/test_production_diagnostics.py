@@ -199,11 +199,18 @@ class ProductionDiagnosticsTests(unittest.TestCase):
         sender = ResultSender(logger=logger)
         payload = {"cross_id":"1700062"}
         sender.send_batch([], [payload])
-        self.assertEqual(logger.info.call_args.args[1:],(0,1,0,0))
+        before = logger.info.call_args.args
+        self.assertEqual(before[1:5], (0, 1, 0, 0))
+        self.assertIsNone(before[5])
+        self.assertRegex(before[6], "^[a-f0-9]{32}$")
+        self.assertEqual(before[7:], (0, 0, 0))
         disconnected = sender.send_batch([socket_fixtures._FakeSocket(), socket_fixtures._BrokenSocket()],
                                         [payload,payload])
         self.assertEqual(len(disconnected),1)
-        self.assertEqual(logger.info.call_args.args[1:],(2,2,2,1))
+        after = logger.info.call_args.args
+        self.assertEqual(after[1:5], (2, 2, 2, 1))
+        self.assertNotEqual(before[6], after[6])
+        self.assertEqual(after[7:], (0, 0, 0))
 
     def test_learning_schedule_exposes_source_delay_scope_and_threshold(self):
         from lib.data_ANS import experience_runtime as runtime
