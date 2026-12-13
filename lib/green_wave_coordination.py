@@ -70,6 +70,13 @@ def _empty_state():
     }
 
 
+def corridor_observation():
+    """按一次读取的走廊编号取已保存状态，避免在切换中读到另一条走廊的全局量。"""
+    corridor = _ACTIVE_CORRIDOR_ID
+    state = _GREEN_WAVE_STATE_MAP.get(corridor)
+    return corridor, copy.deepcopy(state) if state else _empty_state()
+
+
 def _capture_active_state():
     return {
         "start": bool(start),

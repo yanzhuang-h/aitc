@@ -132,7 +132,7 @@ INTERFACES = [
         "params": "无",
         "desc": "查询绿波协调当前运行状态（启用/周期/相位差阶段/方向/走廊）",
         "req": "无",
-        "resp": '{"status":"success","running":false,"cycle_green":false,"offset_green":false,"cycle_done":false,"offset_done":false,"round":0,"direction":"","corridor_id":"lvbo_01","last_send_time":0,"has_fix_plan":false}',
+        "resp": '{"status":"success","running":false,"cycle_green":false,"offset_green":false,"cycle_done":false,"offset_done":false,"round":0,"direction":"","corridor_id":"lvbo_01","last_coordination_time":0,"last_send_time":null,"delivery_status":"unverified","has_fix_plan":false}',
     },
     {
         "name": "绿波-走廊列表",

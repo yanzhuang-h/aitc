@@ -240,8 +240,15 @@ class HttpRuntimeServerTest(unittest.TestCase):
         from control.synergy.green_wave_service import GreenWaveDataService, green_wave_coordination
 
         self.server.agent_harness.green_wave_service = GreenWaveDataService()
-        with patch.object(green_wave_coordination, "green_plan_map", {"demo": [30, 50]}):
+        saved = dict(green_wave_coordination._empty_state(),
+                     green_plan_map={"demo": [30, 50]}, last_green_wave_send_time=120)
+        with patch.multiple(green_wave_coordination, _ACTIVE_CORRIDOR_ID="next",
+                            _GREEN_WAVE_STATE_MAP={"next": saved}, green_plan_map={"old": [20, 60]}):
             status, data = self._request("GET", "/api/green-wave/plan")
+            _, clock = self._request("GET", "/api/green-wave/status")
+        self.assertEqual(clock["last_coordination_time"], 120)
+        self.assertIsNone(clock["last_send_time"])
+        self.assertEqual(data["corridor_id"], "next")
         self.assertEqual(status, 200)
         self.assertEqual(data["plan"], {"demo": [30, 50]})
         self.assertEqual(data["source"], "green_plan_map")
