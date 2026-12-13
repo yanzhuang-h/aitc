@@ -4,7 +4,7 @@ AITC 接收视频、雷达等交通数据，通过经验、时刻表和规则生
 在全局协调后通过确定性安全校验，再写入结果仓库并由 TCP 服务发送。每轮日志记录输入、候选、最终方案和安全校验。
 
 HTTP Agent 与 MCP 工具服务各有入口。HTTP Agent 可以使用 Qwen 或 DeepSeek，周期配时直接调用固定策略。
-AgentScope 2.0.12 和 MCP SDK 2.3.0 由 requirements.txt 统一维护，供 MCP 工具和后续原生 Agent 开发使用。
+MCP 工具服务直接使用 MCP SDK 2.3.0。运行和测试依赖统一在 `requirements.txt` 维护。
 
 - [原始业务链路审计](docs/v2_baseline_audit.md)
 - [核心数据与配时契约](docs/v2_contracts.md)

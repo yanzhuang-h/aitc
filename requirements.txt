@@ -5,12 +5,10 @@
 #   .venv/bin/python -m pip install -r requirements.txt
 #
 # 说明：
-# - AgentScope 2.0.12 与 AITC 的 stdio 工具服务共用 MCP SDK 2.x。
 # - 以下依赖仅离线工具/历史脚本使用，不随本文件安装：
 #     pandas        -> time_schedule/*.py 表格处理脚本
 #     python-docx   -> tools/gen_api_docs.py 生成接口说明文档
 #     torch / transformers / einops -> infra/model/qwen/main.py 本地模型冒烟脚本
-agentscope==2.0.12
 mcp==2.3.0
 APScheduler>=3.10,<4
 chinesecalendar>=1.9
