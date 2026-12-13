@@ -53,6 +53,8 @@ class CoordinationShadowTest(TestCase):
     def test_expiry_and_late_evidence(self):
         for now, deadline, arrived, reason in [
             (100, 200, None, "pending"),
+            (28800, 30000, None, "recommendation_expired"),
+            (28800, 30000, 28900, "recommendation_expired"),
             (200, 200, None, "timeout"),
             (200, 200, 201, "timeout"),
             (200, 200, 200, "late_result"),
@@ -91,6 +93,57 @@ class CoordinationShadowTest(TestCase):
         snapshot["overflow_map"] = {"trace_summary": "bucket_count", "buckets": 0}
         self.assert_held("overflow_evidence_missing", "B")
 
+    def test_nested_overflow_map_checks_only_current_road_and_blocks_omitted_values(self):
+        snapshot = self.ctx["decisions"][1]["traffic_snapshot"]
+        recent = {"overflow_U": {"createTime": "1799999999"}}
+        snapshot["overflow_map"] = {"A": recent, "B": {}}
+        self.assertEqual(self.compare()["roads"]["B"]["choice"], "compare_green_wave")
+        snapshot["overflow_map"] = {"A": {}, "B": recent}
+        self.assert_held("recent_overflow", "B")
+        marker = {"trace_omitted": "cycle"}
+        for events in ({"A": recent}, marker, {"B": marker}, {"overflow_L": marker},
+                       {"B": {"overflow_U": marker}}, {"overflow_U": {"createTime": marker}}):
+            with self.subTest(events=events):
+                snapshot["overflow_map"] = events
+                self.assert_held("overflow_evidence_missing", "B")
+
+    def test_publication_must_still_match_candidate_after_bounds_and_safety(self):
+        decision = self.ctx["decisions"][1]
+        plan, permission = decision["formatted_plan"], decision["flow_dispatch"]
+        for changed in ({"formatted_plan": None},
+                        {"formatted_plan": dict(plan, id="A")},
+                        {"formatted_plan": dict(plan, programID=4)},
+                        {"formatted_plan": dict(plan, phase=[{"duration": 41}])},
+                        {"formatted_plan": dict(plan, phase=[{"duration": 41}, {"duration": 37}])},
+                        {"flow_dispatch": dict(permission, phases=["UD", "LR"])},
+                        {"flow_dispatch": dict(permission, checked_greens=[41, 37])}):
+            with self.subTest(changed=changed):
+                self.ctx["decisions"][1] = {**decision, **changed}
+                self.assert_held("publication_unverified", "B")
+
+    def test_blocked_proposal_remains_visible_only_as_advice(self):
+        self.ctx["received_at_ms"] = {}
+        result = self.compare()
+        review = result["corridors"][self.key]
+        self.assertEqual(review["issues"], [{"reason": "pending"}])
+        advice = review["recommendation"]["roads"]["B"]
+        self.assertEqual(advice["before"]["stage_greens_seconds"], [41, 35])
+        self.assertEqual(advice["stage_greens_seconds"], [41, 37])
+        self.assertNotIn("proposed_s", result["roads"]["B"])
+
+    def test_invalid_context_raises_value_error(self):
+        original = self.ctx
+        for key in ("as_of_ms", "deadline_ms", "received_at_ms"):
+            with self.subTest(missing=key), self.assertRaises(ValueError):
+                self.ctx = dict(original)
+                del self.ctx[key]
+                self.compare()
+        for context in (None, [], dict(original, decisions=None), dict(original, flow_control_final={}),
+                        dict(original, as_of_ms=True), dict(original, received_at_ms={self.key: "bad"})):
+            with self.subTest(context_type=type(context)), self.assertRaises(ValueError):
+                self.ctx = context
+                self.compare()
+
     def test_only_known_stage_and_observed_candidate_can_be_compared(self):
         entry = self.batch["roads"]["B"]
         feedback = entry["feedback"]["history"][-1]
@@ -125,7 +178,9 @@ class CoordinationShadowTest(TestCase):
         self.ctx["received_at_ms"]["another"] = self.now + 5
         for road in ("D", "E"):
             self.batch["roads"][road] = deepcopy(self.batch["roads"]["A"])
-            self.ctx["decisions"].append(dict(self.ctx["decisions"][0], intersection_id=road))
+            decision = deepcopy(self.ctx["decisions"][0])
+            decision["intersection_id"] = decision["formatted_plan"]["id"] = road
+            self.ctx["decisions"].append(decision)
             self.ctx["flow_control_final"].append(dict(self.ctx["flow_control_final"][0], cross_id=road))
         self.ctx["decisions"][1]["traffic_snapshot"]["overflow_map"]["overflow_U"] = {"createTime": "1799999999"}
         choices = self.compare(other)["roads"]
@@ -145,6 +200,7 @@ class CoordinationShadowTest(TestCase):
         self.assertEqual(original, (self.batch, self.ctx))
         for route in result["corridors"].values():
             self.assertIn({"road": "B", "reason": "corridor_conflict"}, route["issues"])
+            self.assertEqual(route["recommendation"]["common_cycle_seconds"], 90)
         self.assertEqual(result["roads"]["B"]["choice"], "retain_original_path")
         other = replace(overlap, enabled=False)
         report = self.compare(other)

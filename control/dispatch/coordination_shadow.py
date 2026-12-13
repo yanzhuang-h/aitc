@@ -7,6 +7,8 @@ from lib.data_ANS.phase_service import _recent_overflow
 
 
 def _index(records, batch_id, key):
+    if not isinstance(records, list):
+        raise ValueError(f"{batch_id} 的 {key} 记录须为列表")
     rows = {}
     for row in records:
         if not isinstance(row, dict) or row.get("batch_id") != batch_id:
@@ -18,16 +20,25 @@ def _index(records, batch_id, key):
     return rows
 
 
-def _overflow_reason(events, captured):
+def _omitted(value):
+    return isinstance(value, dict) and ("trace_summary" in value or "trace_omitted" in value)
+
+
+def _overflow_reason(events, road, captured):
     # 单口策略用近期溢出告警限制绿时调节。告警方向不能反推哪条上游车道应截流。
-    if not isinstance(events, dict) or "trace_summary" in events or "trace_omitted" in events:
+    # 决策日志通常为单口切片。若提供聚合快照，不能用邻口的告警或空值代替本口。
+    if not isinstance(events, dict) or _omitted(events):
         return "overflow_evidence_missing"
+    if events and not any(str(key).startswith("overflow_") for key in events):
+        events = events.get(road)
+        if not isinstance(events, dict) or _omitted(events):
+            return "overflow_evidence_missing"
     now = captured // 1000
     for key, event in events.items():
-        if not key.startswith("overflow_"):
-            continue
-        if not isinstance(event, dict):
+        if not str(key).startswith("overflow_") or not isinstance(event, dict):
             return "overflow_unverified"
+        if _omitted(event) or any(_omitted(value) for value in event.values()):
+            return "overflow_evidence_missing"
         raw = str(event.get("createTime", ""))
         if not raw.isdecimal() and str(event.get("state")) != "1":
             continue
@@ -45,7 +56,23 @@ def _overflow_reason(events, captured):
     return None
 
 
-def _road_issues(entry, decision, final, captured):
+def _published_matches(road, plan, candidate, permission):
+    # formatted_plan 记录最终入仓的 tlLogic，放行方向另取同批许可。仅有协调前向量不足以对照。
+    if not isinstance(plan, dict) or plan.get("id") != road or str(plan.get("programID")) != candidate["program"]:
+        return False
+    phases = plan.get("phase")
+    stages = candidate["stages"]
+    if not isinstance(phases, list) or len(phases) != len(stages):
+        return False
+    greens = [s["green_s"] for s in stages]
+    return (all(s.get("phase") for s in stages)
+            and permission.get("phases") == [s["phase"] for s in stages]
+            and permission.get("checked_greens") == greens
+            and all(isinstance(p, dict) and type(p.get("duration")) in (int, float)
+                    and p["duration"] == green for p, green in zip(phases, greens)))
+
+
+def _road_issues(road, entry, decision, final, captured):
     candidate = entry["candidate"]
     stages = candidate["stages"]
     latest = entry["feedback"]["history"][-1].get("stage_no")
@@ -59,11 +86,12 @@ def _road_issues(entry, decision, final, captured):
         permission = {}
     if candidate.get("mode") != "observed_flow" or permission.get("mode") != "observed_flow":
         yield "protected_candidate"
-    if decision.get("status") != "published" or permission.get("program") != candidate["program"]:
+    if (decision.get("status") != "published" or permission.get("program") != candidate["program"]
+            or not _published_matches(road, decision.get("formatted_plan"), candidate, permission)):
         yield "publication_unverified"
     snapshot = decision.get("traffic_snapshot") or decision.get("input_request")
     events = snapshot.get("overflow_map") if isinstance(snapshot, dict) else None
-    reason = _overflow_reason(events, captured)
+    reason = _overflow_reason(events, road, captured)
     if reason:
         yield reason
     # flow_control_final 中的两份向量包围人工调整步骤。不能拿单口与最终值的差代替。
@@ -84,12 +112,10 @@ def _road_issues(entry, decision, final, captured):
 
 
 def _timing_reason(received, captured, now, deadline, expires):
-    if received is None:
-        return "timeout" if now >= deadline else "pending"
-    if type(received) is not int or received < captured:
-        raise ValueError("建议接收时间必须是采集之后的毫秒时间戳")
-    if received > now:
-        return "timeout" if now >= deadline else "pending"
+    if received is None or received > now:
+        if now >= deadline:
+            return "timeout"
+        return "recommendation_expired" if now >= expires else "pending"
     if received >= deadline:
         return "late_result"
     if now >= deadline:
@@ -100,19 +126,23 @@ def _timing_reason(received, captured, now, deadline, expires):
 
 
 def arbitrate_shadow(batch, corridors, recommendations, context):
-    """按走廊整体保留或放弃对照。冲突时展示原因，不假定某个策略可以覆盖另一策略。"""
+    """按走廊整体核对。核对材料 context 结构或时钟无效抛 ValueError，缺单口证据则保留原链。"""
     batch_id, captured = batch["batch_id"], batch["captured_at_ms"]
-    now, deadline = context["as_of_ms"], context["deadline_ms"]
+    if not isinstance(context, dict):
+        raise ValueError("影子核对材料须为对象")
+    now, deadline = context.get("as_of_ms"), context.get("deadline_ms")
     if (not all(type(t) is int and t >= 0 for t in (captured, now, deadline))
             or now < captured or deadline <= captured):
         raise ValueError("影子核对时间或截止时间无效")
     if recommendations.keys() != corridors.keys():
         raise ValueError("建议与走廊清单不一致")
-    arrivals = context["received_at_ms"]
+    arrivals = context.get("received_at_ms")
     if not isinstance(arrivals, dict) or arrivals.keys() - corridors.keys():
         raise ValueError("接收时间须按本次走廊编号提供")
-    decisions = _index(context.get("decisions", ()), batch_id, "intersection_id")
-    finals = _index(context.get("flow_control_final", ()), batch_id, "cross_id")
+    if any(type(t) is not int or t < captured for t in arrivals.values()):
+        raise ValueError("建议接收时间必须是采集之后的毫秒时间戳")
+    decisions = _index(context.get("decisions", []), batch_id, "intersection_id")
+    finals = _index(context.get("flow_control_final", []), batch_id, "cross_id")
     reviews = {}
     eligible = defaultdict(list)
     roads = {}
@@ -131,6 +161,8 @@ def arbitrate_shadow(batch, corridors, recommendations, context):
         if result["status"] != "recommended":
             issues.append({"reason": result["reason"], "road": result.get("road_id")})
             continue
+        # 建议仅供复核，采纳与否由下方的逐口 choice 表达。
+        reviews[route_id]["recommendation"] = result
         reason = _timing_reason(arrivals.get(route_id), captured, now, deadline, result["valid_until_ms"])
         if reason:
             issues.append({"reason": reason})
@@ -140,7 +172,7 @@ def arbitrate_shadow(batch, corridors, recommendations, context):
             if result["roads"][road]["config_version"] != entry["candidate"]["config_version"]:
                 issues.append({"road": road, "reason": "candidate_version_mismatch"})
                 continue
-            for issue in _road_issues(entry, decisions.get(road, {}), finals.get(road, {}), captured):
+            for issue in _road_issues(road, entry, decisions.get(road, {}), finals.get(road, {}), captured):
                 issues.append({"road": road, "reason": issue})
         if not issues:
             for road in members:
