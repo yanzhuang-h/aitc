@@ -81,6 +81,8 @@ class OnlineEvidenceExportTest(unittest.TestCase):
         self.assertEqual(report["current_release_row_seen_rounds"], 2)
         self.assertEqual(report["used_changed_experience_rounds"], 1)
         self.assertEqual(report["send_records"], 3)
+        self.assertEqual(report["socket_observations"]["unclassified_records"], 3)
+        self.assertIsNone(report["socket_observations"]["same_connection_rebroadcasts"])
         self.assertEqual(report["distinct_sent_plans_matching_final"], 1)
         self.assertEqual(report["sent_program_counts"], {"1": 3})
         self.assertEqual(report["sent_release_counts"], {"unknown": 1, "active": 2})
@@ -158,3 +160,25 @@ class OnlineEvidenceExportTest(unittest.TestCase):
         self.assertEqual(batches["coordinator_fallbacks"], {"time_schedule": 1})
         self.assertEqual(batches["safety_fallbacks"], {"timetable": 1})
         self.assertIsNone(batches["changed_experience_candidate_batches"])
+
+
+class ConnectionEvidenceTest(unittest.TestCase):
+    def test_same_second_multiple_connections_or_repeated_log_is_not_rebroadcast(self):
+        from infra.send_evidence import SendEvidence
+
+        evidence = SendEvidence()
+        def record(connection, broadcast, batch="b1", frame="p1"):
+            evidence.observe({"AITC_CONNECTION_ID": connection, "AITC_BROADCAST_ID": broadcast,
+                              "AITC_DECISION_BATCH_ID": batch}, frame)
+        record("c1", "round1")
+        record("c2", "round1")
+        record("c1", "round1")
+        record("c1", "round2", frame="p2")
+        record("c1", "round3", batch="b2")
+        self.assertEqual(evidence.summary()["same_connection_rebroadcasts"], 0)
+        record("c1", "round4")
+        record(None, "round5")
+        self.assertEqual(evidence.summary(), {
+            "identified_connections": 2, "unclassified_records": 1,
+            "multi_connection_broadcasts": 1, "same_connection_rebroadcasts": 1,
+        })

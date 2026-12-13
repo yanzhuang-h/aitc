@@ -155,6 +155,7 @@ def _daily_evidence(day, roads, runtime, log_dir, *, copied=False):
 def _export_evidence(
     args, log_dir, directory, log_path, runtime, shadow, release, road_group, *, copied=False,
 ):
+    from infra.send_evidence import SendEvidence
     from lib.data_ANS.experience_reader import runtime_experience_path
     from lib.data_ANS.experience_release import _canonical_hash
 
@@ -186,6 +187,7 @@ def _export_evidence(
     } for road in roads}
     sources = {"decision_log_found": log_path.is_file(), "shadow_dates_found": [], "send_dates_found": []}
     sent = {road: set() for road in roads}
+    delivery = {road: SendEvidence() for road in roads}
     for day in days:
         path = _first_file(log_dir / "send" / f"{day}_send.txt", log_dir / f"{day}_send.txt")
         if path.is_file():
@@ -199,6 +201,7 @@ def _export_evidence(
             fingerprint = item.get("AITC_PLAN_SHA256") or _canonical_hash(plan)
             batch_id = item.get("AITC_DECISION_BATCH_ID")
             sent[road].add((batch_id, fingerprint))
+            delivery[road].observe(item, fingerprint)
             entry = road_reports[road]
             entry["send_records"] += 1
             release_id = item.get("AITC_EXPERIENCE_PROVENANCE", {}).get("release_id")
@@ -294,6 +297,7 @@ def _export_evidence(
 
     for road, plans in sent.items():
         entry = road_reports[road]
+        entry["socket_observations"] = delivery[road].summary()
         entry["distinct_sent_plans"] = len({fingerprint for _, fingerprint in plans})
         entry["distinct_sent_plans_matching_final"] = len(matched[road])
         decisions = final_batches[road]
@@ -321,6 +325,8 @@ def _export_evidence(
         ],
         "roads": road_reports,
         "send_matching": "带批次号的记录按路口、批次和方案指纹关联，旧日志仅比较方案内容指纹",
+        "send_scope": "仅证实本机 socket 写入。只对同时具备连接、广播、批次与方案标识的记录统计重发，不能推断平台接收或超期。",
+        "release_scope": "send 记录是写日志时的活动版本，消费情况另查同批候选的经验指纹与命中项。",
         "signal_controller_execution": "需要现场执行记录",
     }
 

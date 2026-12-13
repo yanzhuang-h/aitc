@@ -7,6 +7,7 @@ import socket
 import threading
 import time
 from typing import Any
+from uuid import uuid4
 
 from infra.logging import LoggingMixin
 
@@ -39,6 +40,7 @@ class TcpRuntimeServer(LoggingMixin):
         self.send_interval = send_interval
         self.logger = logger
         self._clients: list[socket.socket] = []
+        self._connection_ids: dict[socket.socket, str] = {}
         self._clients_lock = threading.Lock()
         self._stop_event = threading.Event()
         self._server_socket: socket.socket | None = None
@@ -96,13 +98,16 @@ class TcpRuntimeServer(LoggingMixin):
         """发送当前结果快照，并移除已断开的客户端。"""
         with self._clients_lock:
             clients = list(self._clients)   # 加锁快照名单，发送期间名单变化不影响本轮
+            connection_ids = dict(self._connection_ids)
         results, batch_id = self.result_warehouse.snapshot_with_batch()
         if not results:
             return
 
         # ponytail: 逐个阻塞发送，单个慢客户端会拖住整轮广播；
         # 当前客户端为少量局域网信控平台，暂不设发送超时。
-        disconnected = self.result_sender.send_batch(clients, results, batch_id=batch_id)
+        disconnected = self.result_sender.send_batch(
+            clients, results, batch_id=batch_id, connection_ids=connection_ids,
+        )
         for client_socket in disconnected:
             self._remove_client(client_socket)
             client_socket.close()
@@ -117,6 +122,8 @@ class TcpRuntimeServer(LoggingMixin):
                 return
             # 一建立就加入名单：这条连接既是数据源，也是结果订阅者
             self._clients.append(client_socket)
+            # 连接级匿名标识，重连换号。地址和端口都不能充当接收方身份。
+            self._connection_ids[client_socket] = uuid4().hex
 
         # 先按字节收齐再分帧：避免多字节字符被 TCP 切分导致整条连接断开
         buffer = b""
@@ -146,6 +153,7 @@ class TcpRuntimeServer(LoggingMixin):
         with self._clients_lock:
             clients = list(self._clients)
             self._clients.clear()
+            self._connection_ids.clear()
         for client_socket in clients:
             client_socket.close()
 
@@ -167,5 +175,6 @@ class TcpRuntimeServer(LoggingMixin):
 
     def _remove_client(self, client_socket: socket.socket) -> None:
         with self._clients_lock:
+            self._connection_ids.pop(client_socket, None)
             if client_socket in self._clients:
                 self._clients.remove(client_socket)
