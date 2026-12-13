@@ -34,3 +34,16 @@ snapshot = inputs.read(batch_id)
 - `candidate` 取自全局协调前，表示单口建议。判断最终是否下发、信号机如何执行，应另查发送与灯态记录。候选缺失时为 `null`，原因见 `candidate_status`。
 - `config_version` 是方案号、阶段顺序和绿时约束的摘要。`valid_until_s` 沿用单口算法的有效截止时间（Unix 秒）。`max_total_green_s` 为空表示未取得这个时段的额外总绿时上限。
 - `captured_at_ms` 为批次采集时间。`feedback.history` 按信号机上报时间 `observed_at_ms` 排序，均用 Unix 毫秒。每条灯态的 `program` 为设备上报的方案号，缺少时保留为 `null`。状态反映采集时刻，`observed` 表示近期有记录，`missing` 表示无记录，`stale` 表示过期，`conflicting` 表示最新时刻有冲突，`unknown_stage` 表示最新记录为未知阶段。单次上报不能确定绿灯开始时刻。
+
+## 离线对照单口候选与绿波建议
+
+在仓库根目录运行以下命令。示例走廊仅供离线工具读取，不改变运行配置。
+
+```bash
+.venv/bin/python -m tools.compare_green_wave --corridor examples/tongzhou_coordination/corridor.json examples/tongzhou_coordination/input.json
+```
+
+- `normal` 的共同周期为 90 秒，A、B、C 起绿偏移为 0、20、50 秒，理论连续出发窗口为 [0, 36) 秒。B 的单口候选是 41/35，绿波建议是 41/37。原起绿时刻未知，无法据此断言通行改善。
+- `missing_b` 返回 `skipped`，原因是 B 缺少灯态。样例设置 30 秒有效期，采集时恰好满 30 秒即过期。
+- 可用 `inputs.read(batch_id)` 导出的单个 JSON 快照替换样例，也可传入多个文件。重复指定 `--corridor` 可对照多条走廊。同次运行中，每个批次编号和走廊编号的组合只算一次。同编号快照或配置有冲突时分开复核。
+- 工具按快照采集时刻计算，仅向标准输出打印只读结果。它不向结果仓写入方案，也不调用发送服务。
