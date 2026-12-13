@@ -198,34 +198,37 @@ def _run_paths(source_date, *, log_dir=None):
     }
 
 
+def _source_signature(paths):
+    """对比校验前和读取后的源文件，拒绝处理中被替换、截断或追加的日志。"""
+    try:
+        stats = [path.stat() for path in paths]
+    except OSError:
+        return None
+    return [(s.st_dev, s.st_ino, s.st_size, s.st_mtime_ns, s.st_ctime_ns) for s in stats]
+
+
 def _source_pair_status(paths, source_date):
-    """用日末最后一个学习窗口区分已收齐的回传与提前截断的文件。"""
-    _, end_time = _source_day_bounds(source_date)
+    """检查两个日文件首尾的接收时间，不要求每个路口持续有车流。"""
+    start_time, end_time = _source_day_bounds(source_date)
     issue = {"missing": [], "incomplete": [], "unreadable": []}
     for kind in ("flow", "extend"):
         try:
             with paths[kind].open("rb") as stream:
-                offset = max(0, stream.seek(0, os.SEEK_END) - 8192)
-                stream.seek(offset)
-                tail = stream.read().splitlines()
+                head = stream.read(8192).strip().splitlines()
+                stream.seek(max(0, stream.seek(0, os.SEEK_END) - 8192))
+                tail = stream.read().strip().splitlines()
+            first = int(json.loads(head[0])["AITC_SYS_TS"])
+            last = int(json.loads(tail[-1])["AITC_SYS_TS"])
         except FileNotFoundError:
             issue["missing"].append(kind)
-            continue
         except OSError:
             issue["unreadable"].append(kind)
-            continue
-
-        last_timestamp = None
-        if offset:
-            tail = tail[1:]
-        for record in reversed(tail):
-            try:
-                last_timestamp = int(json.loads(record)["AITC_SYS_TS"])
-            except (ValueError, TypeError, KeyError, OverflowError):
-                continue
-            break
-        if last_timestamp is None or not end_time - WINDOW_SECONDS < last_timestamp <= end_time:
+        except (ValueError, TypeError, KeyError, IndexError, OverflowError):
             issue["incomplete"].append(kind)
+        else:
+            if not (start_time <= first < start_time + WINDOW_SECONDS
+                    and end_time - WINDOW_SECONDS < last <= end_time):
+                issue["incomplete"].append(kind)
 
     if any(issue.values()):
         return {"status": "waiting_complete_source_pair",
@@ -234,20 +237,17 @@ def _source_pair_status(paths, source_date):
 
 
 def _existing_terminal_manifest(path, source_paths=(), *, target_road_ids=(),
-                                missing_crosses=None, rebuild_required_roads=None):
+                                missing_crosses=None):
     manifest = _load_json(str(path), default={})
     if not isinstance(manifest, dict):
         return None
     status = str(manifest.get("status", ""))
     if status.startswith("completed") or status == "skipped_chronological_rebuild":
         completed_roads = set(manifest.get("pool_collection_road_ids", manifest.get("target_road_ids", [])))
-        # 当时已完成采集的路口没有合格样本，后来日期入池后不应触发旧日重读。
-        if ((completed_roads or status == "skipped_chronological_rebuild")
-                and completed_roads.issuperset(target_road_ids)
-                and (missing_crosses is None or missing_crosses == manifest.get("missing_crosses", []))
-                and (rebuild_required_roads is None
-                     or set(rebuild_required_roads) - completed_roads
-                     == set(manifest.get("rebuild_required_roads", [])))):
+        # 重建提示也是已核实的结论，正常重跑不能用旧的成功状态掩盖它。
+        checked_roads = completed_roads | set(manifest.get("rebuild_required_roads", []))
+        if (checked_roads.issuperset(target_road_ids)
+                and (missing_crosses is None or missing_crosses == manifest.get("missing_crosses", []))):
             return manifest
         # 同日其他路口仍可补入；池内继续按日期、路口和样本去重。
         return None
@@ -265,38 +265,50 @@ def _run_experience_pool_day_unlocked(
     """按来源日积累经验，更新达到发布条件的运行表。"""
     target_roads = _configured_roads()
     source_paths = (paths["flow"], paths["extend"])
-    missing_files = [str(path) for path in source_paths if not path.is_file()]
+    if not recheck:
+        terminal = _existing_terminal_manifest(
+            paths["run_manifest"], source_paths, target_road_ids=target_roads,
+        )
+        if terminal is not None:
+            return {**terminal, "report_reused": True}
+
+    # 等锁期间源文件可能被替换。失败时不覆盖旧日记录。
+    signature = _source_signature(source_paths)
+    pending = _source_pair_status(paths, source_date)
+    waiting = {"status": "waiting_complete_source_pair", "pool_committed": False, "table_updated": False}
+    if pending or signature is None:
+        if pending and pending.get("missing") and not paths["run_manifest"].exists():
+            report = {**waiting, "status": "skipped_missing_source_data",
+                      "source_date": source_date.isoformat(),
+                      "missing_files": [str(paths[key]) for key in pending["missing"]]}
+            _write_json_atomic(str(paths["run_manifest"]), report)
+            return report
+        return {**waiting, **(pending or {})}
     cross_info_path = _configured_path(
         "AITC_EXPERIENCE_CROSS_INFO", LIB_DIR / "cross_info.json",
     )
-    cross_info = _load_json(str(cross_info_path), default={}) if not missing_files else {}
-    missing_crosses = None
-    if not missing_files:
-        missing_crosses = sorted(set(target_roads) - cross_info.keys())
-        # 未配置的路口单独留痕，其余路口继续使用原学习和校验规则。
-        target_roads = [road for road in target_roads if road in cross_info]
-    terminal = None if recheck else _existing_terminal_manifest(
-        paths["run_manifest"], source_paths, target_road_ids=target_roads,
-        missing_crosses=missing_crosses,
-    )
-    if terminal is not None:
-        return {**terminal, "report_reused": True}
+    cross_info = _load_json(str(cross_info_path), default={})
+    missing_crosses = sorted(set(target_roads) - cross_info.keys())
+    # 未配置的路口单独留痕，其余路口继续使用原学习和校验规则。
+    target_roads = [road for road in target_roads if road in cross_info]
+    if missing_crosses and not recheck:
+        terminal = _existing_terminal_manifest(
+            paths["run_manifest"], source_paths, target_road_ids=target_roads,
+            missing_crosses=missing_crosses,
+        )
+        if terminal is not None:
+            return {**terminal, "report_reused": True}
 
     rebuild_required_roads = []
+    processed_sources = {}
     if target_roads and paths["full_pool"].is_file():
-        rebuild_required_roads = ExperiencePool(
-            _load_json(str(paths["full_pool"]), default={})
-        ).roads_requiring_chronological_rebuild(source_date, target_roads)
+        pool = ExperiencePool(_load_json(str(paths["full_pool"]), default={}))
+        rebuild_required_roads = pool.roads_requiring_chronological_rebuild(source_date, target_roads)
+        processed_sources = pool.processed_lane_samples(source_date, target_roads)
+        del pool
         if rebuild_required_roads:
             late = set(rebuild_required_roads)
             target_roads = [road for road in target_roads if road not in late]
-            if not recheck:
-                terminal = _existing_terminal_manifest(
-                    paths["run_manifest"], source_paths, target_road_ids=target_roads,
-                    missing_crosses=missing_crosses, rebuild_required_roads=rebuild_required_roads,
-                )
-                if terminal is not None:
-                    return {**terminal, "report_reused": True}
 
     source_date_text = source_date.isoformat()
     base_report = {
@@ -309,15 +321,13 @@ def _run_experience_pool_day_unlocked(
         base_report["missing_crosses"] = missing_crosses
     if rebuild_required_roads:
         base_report["rebuild_required_roads"] = rebuild_required_roads
-    if missing_files or not target_roads:
+    if not target_roads:
         report = {
             **base_report,
             "pool_committed": False,
             "table_updated": False,
         }
-        if missing_files:
-            report.update(status="skipped_missing_source_data", missing_files=missing_files)
-        elif rebuild_required_roads:
+        if rebuild_required_roads:
             report["status"] = "skipped_chronological_rebuild"
         else:
             report["status"] = "skipped_missing_cross_configuration"
@@ -348,19 +358,50 @@ def _run_experience_pool_day_unlocked(
 
     start_time, end_time = _source_day_bounds(source_date)
     queue_path = str(paths["queue"]) if paths["queue"].is_file() else None
-    observations, normalization_report = normalize_raw_feedback(
-        flow_path=str(paths["flow"]),
-        extend_path=str(paths["extend"]),
-        queue_path=queue_path,
-        cross_info=cross_info,
-        source_date=source_date_text,
-        start_time=start_time,
-        end_time=end_time,
-        target_cross_ids=target_roads,
-    )
+    try:
+        observations, normalization_report = normalize_raw_feedback(
+            flow_path=str(paths["flow"]),
+            extend_path=str(paths["extend"]),
+            queue_path=queue_path,
+            cross_info=cross_info,
+            source_date=source_date_text,
+            start_time=start_time,
+            end_time=end_time,
+            target_cross_ids=target_roads,
+        )
+    except OSError:
+        if _source_signature(source_paths) != signature:
+            return waiting
+        raise
+    if _source_signature(source_paths) != signature:
+        return waiting
     candidates, conversion_stats = build_near_capacity_candidate_samples(
         observations
     )
+    if processed_sources:
+        # 旧版手工补录可能只处理半天。不能把另一半当成新一天再混合一次。
+        late = set()
+        for road, known in processed_sources.items():
+            current = {
+                (sample["source_id"], lane, sample["flow"][lane])
+                for times in candidates["roads"].get(road, {}).get("directions", {}).values()
+                for samples in times.values() for sample in samples
+                for lane in sample["metadata"]["capacity_lane_indexes"]
+            }
+            if current != known:
+                late.add(road)
+        if late:
+            base_report["rebuild_required_roads"] = sorted(late.union(rebuild_required_roads))
+            target_roads = [road for road in target_roads if road not in late]
+            if not target_roads:
+                report = {**base_report, "status": "skipped_chronological_rebuild",
+                          "candidate_count": _candidate_sample_count(candidates),
+                          "pool_committed": False, "table_updated": False}
+                _write_json_atomic(str(paths["run_manifest"]), report)
+                return report
+            update_roads -= late
+            observations = [row for row in observations if row["CrossId"] not in late]
+            candidates, conversion_stats = build_near_capacity_candidate_samples(observations)
     normalization_report["candidate_conversion"] = conversion_stats
     _write_json_atomic(str(paths["observations"]), observations)
     _write_json_atomic(
@@ -606,8 +647,11 @@ class ExperiencePoolScheduler:
                 self._log_catchup_progress(title, len(days), "服务停止，本轮结束")
                 break
             source_date = last - dt.timedelta(days=offset)
-            outcome = _source_pair_status(_run_paths(source_date, log_dir=self.log_dir), source_date)
-            if outcome is None:
+            paths = _run_paths(source_date, log_dir=self.log_dir)
+            outcome = _source_pair_status(paths, source_date)
+            if outcome is None or _existing_terminal_manifest(
+                paths["run_manifest"], target_road_ids=_configured_roads(),
+            ):
                 report = self.run_for_date(source_date=source_date)
                 outcome = {"status": "run_failed_or_busy"} if report is None else {
                     **_run_execution_summary(report),

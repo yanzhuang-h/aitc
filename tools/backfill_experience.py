@@ -5,8 +5,8 @@
   python tools/backfill_experience.py --apply
   python tools/backfill_experience.py --start 2026-11-09 --end 2026-11-15 --roads 19 --apply
 
-默认只预览；--apply才积累样本并按原门槛发布。--force仅复查日记录，
-已入池样本仍去重，不会重建已处理历史或重复加权。
+默认只预览。--apply 沿用自动日更的首尾检查，缺件、未收齐或读取失败时跳过该日。
+--force 仅复查日记录。已入池后才补齐的样本须从保留基表按日期顺序重建。
 """
 
 from __future__ import annotations
@@ -109,35 +109,46 @@ def main(argv=None) -> int:
     source_issue_labels = {"missing": "缺文件", "incomplete": "未收齐", "unreadable": "无法读取"}
     for day in _dates(start, end):
         paths = runtime._run_paths(day)
-        pending = runtime._source_pair_status(paths, day)
-        input_check = "通过日末检查"
+        previous = runtime._existing_terminal_manifest(
+            paths["run_manifest"], (Path(paths["flow"]), Path(paths["extend"])),
+            target_road_ids=roads,
+        )
+        reuse = previous and not args.force and previous["status"] != "skipped_missing_source_data"
+        pending = None if reuse else runtime._source_pair_status(paths, day)
+        input_check = "复用已有日记录" if reuse else "通过首尾检查"
         if pending:
             details = "、".join(
                 f"{'/'.join(pending[key]).upper()} {label}"
                 for key, label in source_issue_labels.items() if key in pending
             )
             input_check = f"待收齐（{details}）"
-        previous = runtime._existing_terminal_manifest(
-            paths["run_manifest"], (Path(paths["flow"]), Path(paths["extend"])),
-            target_road_ids=roads,
-        )
         print(f"[{day}] 自动补跑预检={input_check} "
               f"记录={previous.get('status') if previous else '待检查'}")
         if not args.apply:
             continue
+        if pending:
+            skipped = True
+            print("  本日未处理，补齐 FLOW 和 EXTEND 后再执行。")
+            continue
         report = runtime.run_experience_pool_day(day, recheck=args.force)
         status = str(report.get("status", ""))
+        if status == "waiting_complete_source_pair":
+            skipped = True
+            print("  锁内复查发现日志未收齐，本日未处理。")
+            continue
         missing_crosses = report.get("missing_crosses", [])
         rebuild_roads = report.get("rebuild_required_roads", [])
         skipped |= status.startswith("skipped") or bool(missing_crosses or rebuild_roads)
         if rebuild_roads:
             print(f"  需要顺序重建的路口: {','.join(rebuild_roads)}")
+            print("  请从受影响日期之前的基表和样本池副本按日期顺序重建，--force 不会补入这些样本。")
         if missing_crosses:
             print(f"  跳过缺配置路口: {','.join(missing_crosses)}")
         outcome = runtime._run_execution_summary(report)
         print(f"  status={outcome.get('status', status)} candidates={report.get('candidate_count', 0)} "
               f"table_updated={outcome.get('table_updated', False)}")
-        print(f"  报告: {paths['run_manifest']}")
+        if paths["run_manifest"].is_file():
+            print(f"  已有日记录: {paths['run_manifest']}")
 
     if args.apply:
         data = json.loads(table.read_text(encoding="utf-8-sig")) if table.is_file() else {}
