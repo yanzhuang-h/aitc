@@ -1,0 +1,12 @@
+{
+  "corridor_id": "example-abc",
+  "config_version": "demo-v1",
+  "enabled": true,
+  "enabled_periods": [["15:00", "17:00"]],
+  "max_feedback_age_seconds": 30,
+  "roads": [
+    {"road_id": "A", "stage_index": 0, "phase": "LR", "clearance_seconds": 15, "travel_seconds": 0},
+    {"road_id": "B", "stage_index": 0, "phase": "LR", "clearance_seconds": 12, "travel_seconds": 25},
+    {"road_id": "C", "stage_index": 0, "phase": "LR", "clearance_seconds": 15, "travel_seconds": 55}
+  ]
+}

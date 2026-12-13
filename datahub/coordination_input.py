@@ -39,7 +39,8 @@ def _stage_feedback(buckets, captured_at_ms, max_age_ms):
     status = "missing"
     if history:
         latest = history[-1]["observed_at_ms"]
-        status = "stale" if captured_at_ms - latest > max_age_ms else "observed"
+        # 与绿波建议的有效期一致，恰好到期的灯态不能继续参与协调。
+        status = "stale" if captured_at_ms - latest >= max_age_ms else "observed"
         if status == "observed" and history[-1]["stage_no"] == "-1":
             status = "unknown_stage"
         if sum(ts == latest for ts, _, _ in samples) > 1:
