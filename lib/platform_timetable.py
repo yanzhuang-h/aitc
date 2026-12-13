@@ -193,6 +193,33 @@ def _complete_active_program(road, programs, chains, slot, directions, static_pr
     return {**programs, program: state}, {**slot, **origin}
 
 
+def match_timetable_slot(road, programs, timestamp, snapshot, slot, cross, static_programs):
+    """按同一份配置匹配物理阶段及边界。供在线解析和离线时段预检共用。"""
+    program = slot["program"]
+    stages, greens = slot["stage_numbers"], slot["phase_times"]
+    if (str(_number(program, "program")) != program or not 1 <= len(stages) <= 8
+            or len(greens) != len(stages) or any(type(g) is not int or g < 0 for g in greens)):
+        raise ValueError("invalid_timetable_slot")
+    skipped = _confirmed_skip(road, program, stages, greens)
+    if 0 in greens and (not skipped or program not in programs):
+        raise ValueError("zero stageTime")
+    try:
+        directions = [cross["phase"][stage] for stage in stages]
+    except KeyError as error:
+        raise ValueError("missing_stage_mapping") from error
+    if program in programs:
+        phases, _, _ = phase_bounds(programs[program])
+        if phases != directions:
+            raise ValueError("direction_conflict")
+        if skipped:
+            programs = {**programs, program: {**programs[program], "_skip_first_stage": True}}
+        return programs, slot
+    if not uses_platform_phase_timing(road):
+        raise ValueError("missing_program")
+    return _complete_active_program(road, programs, snapshot.get("stage_chains", {}).get(road, {}),
+                                    slot, directions, static_programs or {}, timestamp)
+
+
 def resolve_timetable(road, programs, timestamp, static_programs=None):
     """返回本次有效的路口配置和时段。补全只在该路口、该时段生效。"""
     if timestamp is None or not programs:
@@ -204,43 +231,25 @@ def resolve_timetable(road, programs, timestamp, static_programs=None):
         slot = _active_slot(_road_periods(snapshot, road), minute)
         if slot is None:
             return programs, None
-        program = slot["program"]
-        stages, greens = slot["stage_numbers"], slot["phase_times"]
-        if (str(_number(program, "program")) != program or not 1 <= len(stages) <= 8
-                or len(greens) != len(stages) or any(type(g) is not int or g < 0 for g in greens)):
-            return programs, None
-        skipped = _confirmed_skip(road, program, stages, greens)
-        if 0 in greens and (not skipped or program not in programs):
-            return programs, None
         cross = load_json_cached(cross_info_functions.CROSS_INFO_PATH)[road]
-        stage_map = cross["phase"]
-        directions = [stage_map[stage] for stage in stages]
-        if program in programs:
-            phases, _, _ = phase_bounds(programs[program])
-            if phases != directions:
-                return programs, None
-            if skipped:
-                programs = {**programs, program: {**programs[program], "_skip_first_stage": True}}
-            if uses_fine_turn(road):
-                state = programs[program]
-                static = (static_programs or {}).get(program)
-                try:
-                    period = reference_period_at(state, len(phases), timestamp, program, slot, static=static)
-                except (ValueError, TypeError, KeyError, NotImplementedError):
-                    # 保留原时段及方案号，让既有发送校验记录无效参考的具体原因。
-                    return programs, slot
-                if period and period.get("mode") != "reference":
-                    _, lows, highs = phase_bounds(state)
-                    lows, highs = effective_period_bounds(lows, highs, static, period.get("min_phase_times"))
-                    signature = reference_signature([road, slot, phases, lows, highs, period,
-                                                     cross.get("jtll_ddbh"), cross.get("LaneNo")])
-                    slot = approved_slot(road, slot, minute, signature, lows, highs, period,
-                                         traffic_period_at(period, timestamp))
-            return programs, slot
-        if not uses_platform_phase_timing(road):
-            return programs, None
-        return _complete_active_program(road, programs, snapshot.get("stage_chains", {}).get(road, {}),
-                                        slot, directions, static_programs or {}, timestamp)
+        matched, slot = match_timetable_slot(road, programs, timestamp, snapshot, slot, cross, static_programs)
+        program = slot["program"]
+        if program in programs and uses_fine_turn(road):
+            state = matched[program]
+            static = (static_programs or {}).get(program)
+            phases, lows, highs = phase_bounds(state)
+            try:
+                period = reference_period_at(state, len(phases), timestamp, program, slot, static=static)
+            except (ValueError, TypeError, KeyError, NotImplementedError):
+                # 保留原时段及方案号，让既有发送校验记录无效参考的具体原因。
+                return matched, slot
+            if period and period.get("mode") != "reference":
+                lows, highs = effective_period_bounds(lows, highs, static, period.get("min_phase_times"))
+                signature = reference_signature([road, slot, phases, lows, highs, period,
+                                                 cross.get("jtll_ddbh"), cross.get("LaneNo")])
+                slot = approved_slot(road, slot, minute, signature, lows, highs, period,
+                                     traffic_period_at(period, timestamp))
+        return matched, slot
     except (KeyError, IndexError, TypeError, ValueError, OSError):
         return programs, None
 
