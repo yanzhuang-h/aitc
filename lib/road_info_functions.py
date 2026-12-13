@@ -94,16 +94,13 @@ def _error(reason):
 
 
 def query_road_info(payload):
-    try:
-        cross_id = _normalize_cross_id(payload)
-        data = read_json_object(ROAD_INFO_PATH)
-        return copy.deepcopy(data.get(cross_id, {}))
-    except Exception:
-        return {}
+    cross_id = _normalize_cross_id(payload)
+    data = read_json_object(ROAD_INFO_PATH, required=True)
+    return copy.deepcopy(data.get(cross_id, {}))
 
 
 def list_road_infos(full=False):
-    data = read_json_object(ROAD_INFO_PATH)
+    data = read_json_object(ROAD_INFO_PATH, required=True)
     if full:
         return {"status": "success", "count": len(data), "items": copy.deepcopy(data)}
     return {"status": "success", "count": len(data), "items": sorted(data)}

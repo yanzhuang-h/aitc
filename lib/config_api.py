@@ -98,10 +98,14 @@ def _online_get(segments, query):
 
 def _handle_get(segments, query):
     resource = segments[0]
-    if resource == "road_info":
-        return _road_info_get(segments, query)
-    if resource in _CROSS_ALIASES:
-        return _cross_info_get(segments, query)
+    if resource == "road_info" or resource in _CROSS_ALIASES:
+        if len(segments) == 2 and not segments[1].strip().isdigit():
+            return 400, _error("Cross_id must be numeric")
+        reader = _road_info_get if resource == "road_info" else _cross_info_get
+        try:
+            return reader(segments, query)
+        except (OSError, ValueError) as error:
+            return 500, _error(f"{resource} 读取失败 ({type(error).__name__})")
     if resource == "intersection_schedule":
         return _schedule_get(segments, query)
     if resource == "online_intersection_config":

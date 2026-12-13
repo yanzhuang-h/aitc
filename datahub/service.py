@@ -6,7 +6,8 @@ import copy
 import threading
 import time
 from collections import deque
-from typing import Any
+from types import SimpleNamespace
+from typing import Any, NamedTuple
 
 from pydantic import TypeAdapter, ValidationError
 
@@ -18,7 +19,7 @@ from .classifier import ClassifiedData, DataKind, DataSource, classify_data
 from .coordination_input import CorridorInputs
 from .contracts import CONTRACTS, validate_contract
 from .controller_heartbeat import ControllerHeartbeatMonitor
-from .memory.short_term import ShortTermMemory
+from .memory.short_term import ShortTermMemory, detector_id
 from .traffic_adapters import snapshot_from_legacy
 from .traffic_schemas import RawTrafficEvent, TrafficDataView, TrafficSnapshot, TrafficSource
 
@@ -32,6 +33,12 @@ SOURCE_KINDS: dict[TrafficSource, frozenset[DataKind]] = {
 }
 
 
+class DetectorBinding(NamedTuple):
+    detector: int
+    road: str | None
+    revision: object | None
+
+
 class TrafficDataHub(LoggingMixin):
     """接入和查询共享状态；所有 V2 输入/输出复制，旧缓存仍使用原报文。
 
@@ -42,6 +49,7 @@ class TrafficDataHub(LoggingMixin):
     def __init__(
         self, *, cache: ShortTermMemory | None = None,
         lambdas_module: Any | None = None,
+        refresh_platform_detectors: bool = False,
         overflow_warning_map: dict[str, Any] | None = None,
         radar_event_map: dict[str, Any] | None = None,
         memory_window: int = DEFAULT_MEMORY_WINDOW,
@@ -53,7 +61,14 @@ class TrafficDataHub(LoggingMixin):
             if type(value) is not int or value <= 0:
                 raise ValueError(f"{name} must be a positive integer")
         self.cache = cache if cache is not None else ShortTermMemory()
-        self.lambdas = lambdas_module
+        # 运行实例单独持有可切换的映射，不修改模块全局值、其他应用或历史回放。
+        self.lambdas = SimpleNamespace(**vars(lambdas_module)) if refresh_platform_detectors else lambdas_module
+        self.refresh_platform_detectors = refresh_platform_detectors
+        self.detector_status = {}
+        self._detector_source = None
+        self._active_cross = {}
+        self._layout_hashes = {}
+        self._detector_revisions = {}
         self.overflow_warning_map = overflow_warning_map
         self.radar_event_map = radar_event_map
         self.coordination_inputs: CorridorInputs | None = None
@@ -81,6 +96,56 @@ class TrafficDataHub(LoggingMixin):
                 if resolved is not None and resolved not in ids:
                     ids.append(resolved)
 
+    def apply_detector_layout(self, source, roads):
+        """启动与批次开始时由唯一的决策循环调用。接收期间只读当前索引。"""
+        from lib.platform_flow_coverage import sensor_layout_digest
+        from lib.platform_registration import platform_detectors
+        from lib.fine_turn_reference import reference_signature
+
+        if source is self._detector_source and self.detector_status:
+            return self._active_cross, set()
+
+        current = self.lambdas.location_to_intersection_lambda
+        routes, issues = platform_detectors(roads, source or {}, current, self.lambdas.aibi_to_xinkongji)
+        active = {road: source[road] for road in roads - issues.keys()}
+        hashes = {road: sensor_layout_digest(config) for road, config in active.items()}
+        changed = {road for road in roads if not self.detector_status
+                   or hashes.get(road) != self._layout_hashes.get(road)}
+        invalidated = {key for mapping in (current, routes) for key, (road, _) in mapping.items()
+                       if road in changed}
+        # 首次装配发生在开放接收入口之前。后续只重置受影响的活动窗口，保留历史记录。
+        with self._ingest_lock, self._lock:
+            if self.detector_status and changed:
+                self.cache.discard_detectors(invalidated)
+                for road in changed:
+                    if self.overflow_warning_map is not None:
+                        self.overflow_warning_map[road] = {}
+                # 显式 Cross_id 优先于设备归属，旧设备事件也可能位于其他路口或未解析队列。
+                kinds = (DataKind.FLOW, DataKind.QUEUE, DataKind.OVERFLOW_WARNING)
+                for road, events in self._events.items():
+                    keep = (event for event in events if event.kind not in kinds or
+                            (road not in changed and detector_id(event.payload) not in invalidated))
+                    self._events[road] = deque(keep, maxlen=self.event_limit)
+            # 只为变化的设备换代。即使落盘期间发生 A → B → A，旧记录也不能重入活动窗口。
+            self._detector_revisions = {
+                key: object() if key in invalidated else self._detector_revisions.get(key)
+                for key in routes
+            }
+            self.lambdas.location_to_intersection_lambda = routes
+            self._detector_source = source
+            self._active_cross = active
+            self._layout_hashes = hashes
+            self.detector_status = {
+                "status": "read_error" if source is None else "partial" if issues else "active",
+                "active_roads": len(active),
+                "active_layout_sha256": reference_signature(hashes),
+                "issues": issues if source is not None else {},
+                "unregistered_roads": sorted((source or {}).keys() - self._known_ids
+                                              - self.lambdas.aibi_to_xinkongji.keys()),
+                "registration_requires_restart": True,
+            }
+        return active, changed
+
     def watch_tongzhou_corridor(self, roads, *, max_feedback_age_seconds):
         """显式选择本次通州试点的有序路口。默认不采集协调输入。"""
         from lib.intersection_strategy import uses_platform_phase_timing
@@ -104,8 +169,8 @@ class TrafficDataHub(LoggingMixin):
             *validated.quality_issues,
             *validate_contract(classified.kind, classified.item, classified.source),
         ]))
-        prepared = self._prepare_events(validated)
         with self._ingest_lock:
+            prepared = self._prepare_events(validated)
             # 原窗口只从队首清理，严格入口不能向同一类型倒序插入接收时间。
             if validated.received_at > time.time():
                 raise ValueError("received_at must not be in the future")
@@ -115,9 +180,22 @@ class TrafficDataHub(LoggingMixin):
             self._last_received_at[validated.kind] = validated.received_at
             self._record_events(prepared)
 
-    def ingest_classified(self, classified: ClassifiedData) -> None:
-        """保持旧准入规则、原报文引用和接收时钟；质量信息只用于新查询。"""
+    def detector_at_receipt(self, data) -> DetectorBinding | None:
+        """落盘前记录归属和代数。写文件、存仓均在锁外执行。"""
+        detector = detector_id(data)
+        if detector is None:
+            return None
         with self._ingest_lock:
+            location = self._get_lambdas_attr("location_to_intersection_lambda", {}).get(detector)
+            return DetectorBinding(detector, str(location[0]) if location else None,
+                                   self._detector_revisions.get(detector))
+
+    def ingest_classified(self, classified: ClassifiedData, *, binding: DetectorBinding | None = None) -> None:
+        """保留旧准入规则。跨越绑定变更的在途报文仅留存历史，不进入新窗口。"""
+        with self._ingest_lock:
+            if (binding is not None and classified.kind in (DataKind.FLOW, DataKind.QUEUE, DataKind.OVERFLOW_WARNING)
+                    and self._detector_revisions.get(binding.detector) is not binding.revision):
+                return
             self._update_runtime_state(classified)
             received_at = time.time()
             self._last_received_at[classified.kind] = max(
@@ -339,11 +417,7 @@ class TrafficDataHub(LoggingMixin):
         elif event.kind == DataKind.BOYAN:
             location = self._lookup(self._get_lambdas_attr("boyan_device_to_location", {}), data.get("deviceId"))
         else:
-            try:
-                detector_id = int(data.get("jtll_ddbh"))
-            except (TypeError, ValueError, OverflowError):
-                return []
-            location = self._get_lambdas_attr("location_to_intersection_lambda", {}).get(detector_id)
+            location = self._get_lambdas_attr("location_to_intersection_lambda", {}).get(detector_id(data))
         return [self._canonical_id(location[0])] if location else []
 
     @staticmethod

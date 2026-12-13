@@ -72,10 +72,12 @@ def _normalize_jtll(value):
     normalized = {}
     for detector_id, direction in value.items():
         detector_key = _normalize_key(detector_id, "cross_info.jtll_ddbh")
-        if not detector_key.isdigit():
+        if not detector_key.isdecimal() or str(int(detector_key)) != detector_key:
             raise ValueError(
-                f"jtll_ddbh detector id must be numeric: {detector_key}"
+                f"jtll_ddbh detector id must be numeric without leading zeroes: {detector_key}"
             )
+        if detector_key in normalized:
+            raise ValueError(f"duplicate jtll_ddbh detector id: {detector_key}")
         direction_key = str(direction).upper()
         if direction_key not in _DIRECTIONS:
             raise ValueError(
@@ -187,16 +189,13 @@ def _items(cross_id, dry_run, files):
 
 
 def query_cross_info(payload):
-    try:
-        cross_id = _normalize_cross_id(payload)
-        data = read_json_object(CROSS_INFO_PATH)
-        return copy.deepcopy(data.get(cross_id, {}))
-    except Exception:
-        return {}
+    cross_id = _normalize_cross_id(payload)
+    data = read_json_object(CROSS_INFO_PATH, required=True)
+    return copy.deepcopy(data.get(cross_id, {}))
 
 
 def list_cross_infos(full=False):
-    data = read_json_object(CROSS_INFO_PATH)
+    data = read_json_object(CROSS_INFO_PATH, required=True)
     if full:
         return {"status": "success", "count": len(data), "items": copy.deepcopy(data)}
     return {"status": "success", "count": len(data), "items": sorted(data)}

@@ -223,6 +223,7 @@ def create_application(logger=None, settings: RuntimeSettings | None = None) -> 
     radar_event_map = {key: {} for key in Lambdas.radar_event_list}
     datahub = TrafficDataHub(
         cache=cache, lambdas_module=Lambdas,
+        refresh_platform_detectors=True,
         overflow_warning_map=overflow_warning_map, radar_event_map=radar_event_map,
         memory_window=settings.traffic_memory.memory_window,
         event_limit=settings.traffic_memory.datahub_event_limit,
@@ -234,7 +235,7 @@ def create_application(logger=None, settings: RuntimeSettings | None = None) -> 
         "internet": InternetExpert(datahub),
         "ev": EVExpert(datahub),
     }
-    receiver = RuntimeDataReceiver(cache=cache, writer=writer, repository=repository, lambdas_module=Lambdas, overflow_warning_map=overflow_warning_map, radar_event_map=radar_event_map, logger=logger, quality_monitor=quality_monitor, datahub=datahub)
+    receiver = RuntimeDataReceiver(cache=cache, writer=writer, repository=repository, lambdas_module=datahub.lambdas, overflow_warning_map=overflow_warning_map, radar_event_map=radar_event_map, logger=logger, quality_monitor=quality_monitor, datahub=datahub)
     ingestor = RuntimeDataIngestor(receiver)
     config_service = ConfigService()
     warehouse = ResultWarehouse()
@@ -246,7 +247,7 @@ def create_application(logger=None, settings: RuntimeSettings | None = None) -> 
     # ── ② Agent 层：查询/控制工具、Qwen 客户端与 Harness ──
     signal_timing_tool = SingleIntersectionSignalTimingTool()
     data_tools = DataQueryTools(query_service, signal_timing_tool=signal_timing_tool)
-    control_processor = RuntimeDataProcessor(cache, Lambdas, datahub=datahub)
+    control_processor = RuntimeDataProcessor(cache, datahub.lambdas, datahub=datahub)
     control_tools = ControlFunctionTools(
         data_processor=control_processor,
         overflow_warning_map=overflow_warning_map,
@@ -300,11 +301,11 @@ def create_application(logger=None, settings: RuntimeSettings | None = None) -> 
         fallback_loader=control_policy.fallback_legacy, logger=logger,
     )
     pipeline = PeriodicDecisionPipeline(
-        cache=cache, data_processor=control_processor, lambdas_module=Lambdas,
+        cache=cache, data_processor=control_processor, lambdas_module=datahub.lambdas,
         writer=writer, result_warehouse=warehouse, flow_predictor=flow_predictor,
         queue_predictor=queue_predictor, control_policy=control_policy,
         phase_check=phase_check,
-        select_data_to_send=partial(format_result, lambdas_module=Lambdas),
+        select_data_to_send=partial(format_result, lambdas_module=datahub.lambdas),
         is_millisecond_timestamp=is_millisecond_timestamp,
         overflow_warning_map=overflow_warning_map, radar_event_map=radar_event_map,
         flow_duration_seconds=settings.flow_duration_seconds, logger=logger,

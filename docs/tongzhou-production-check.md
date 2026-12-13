@@ -103,3 +103,17 @@ python tools/check_online_learning.py --cross 1700542 --cross 2703802 --cross 17
 ## 通州路口接入
 
 在 `lib/plan_id_overrides.json` 登记本路口默认方案号，人工指定方案继续由 `road_state` 生效。首批 13 个现有基础表的默认方案号都是 0。阶段顺序、上下限和缺测参考分别取当前选中方案的配置。新增路口沿用同一流程。历史上线批次仅用于核对路口清单和日志。
+
+### 核对已登记平台口的检测器切换
+
+已登记平台口的检测器与车道映射在启动和下一轮决策开始时从 `cross_info.json` 读取。
+配置接口返回保存成功只说明文件已写入。查看 `/health` 的 `data_quality.platform_detectors`
+或批次日志 `platform_detector_layout`，核对 `active_layout_sha256`、`active_roads` 和 `issues`。
+`partial` 表示部分映射无效或冲突，`read_error` 表示无法读取整表。修复后下一批再核对。
+读取 `cross_info` 或 `road_info` 遇缺文件、读失败或 JSON 根节点错误返回 HTTP 500，
+有效表中查无该编号保留原有空结果语义。
+
+切换会清除受影响路口原有的 FLOW、QUEUE 和溢出活动窗口。先核对切换批的缺测处理，
+再核对新设备上报后的方向车流、`traffic_vector` 和发送记录，邻口不应丢数据。
+注册范围仍在启动时确定，`registration_requires_restart` 表示新增路口须完成登记并重启生效。
+`unregistered_roads` 仅列当前映射表外的配置编号，写入配置不会自动获得发送权限。

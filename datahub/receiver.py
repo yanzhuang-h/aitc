@@ -53,8 +53,10 @@ class RuntimeDataReceiver(LoggingMixin):
         item: Mapping[str, Any],
         source: DataSource | str = DataSource.UNKNOWN,
     ) -> ClassifiedData:
-        classified = self._classify_and_persist(item, source)
-        self._update_runtime_state(classified)
+        classified = classify_data(item, source=source)
+        binding = self.datahub.detector_at_receipt(classified.item)
+        self._persist(classified, binding.road if binding else None)
+        self.datahub.ingest_classified(classified, binding=binding)
         return classified
 
     def receive_many(
@@ -75,12 +77,7 @@ class RuntimeDataReceiver(LoggingMixin):
     def receive_http(self, item: Mapping[str, Any]) -> ClassifiedData:
         return self.receive(item, source=DataSource.HTTP)
 
-    def _classify_and_persist(
-        self,
-        item: Mapping[str, Any],
-        source: DataSource | str,
-    ) -> ClassifiedData:
-        classified = classify_data(item, source=source)
+    def _persist(self, classified: ClassifiedData, detector_road: str | None) -> None:
         self.quality_monitor.record(
             classified.kind,
             classified.source,
@@ -93,31 +90,16 @@ class RuntimeDataReceiver(LoggingMixin):
                     classified.kind,
                     classified.item,
                     source=classified.source.value,
-                    intersection_id=self._resolve_intersection_id(classified.item),
+                    intersection_id=self._resolve_intersection_id(classified.item, detector_road),
                 )
             except Exception:
                 # 落盘失败不能反压或中断接收链路；日志留痕后继续处理。
                 self._error("运行时数据落盘失败，接收继续", exc_info=True)
-        return classified
 
-    def _update_runtime_state(self, classified: ClassifiedData) -> None:
-        self.datahub.ingest_classified(classified)
-
-    def _resolve_intersection_id(self, data: Mapping[str, Any]) -> str | None:
+    @staticmethod
+    def _resolve_intersection_id(data: Mapping[str, Any], detector_road: str | None) -> str | None:
         for key in ("Cross_id", "CrossId", "cross_id", "intersection_id", "inter_id"):
             value = data.get(key)
             if value is not None and str(value).strip():
                 return str(value)
-
-        try:
-            detector_id = int(data.get("jtll_ddbh"))
-        except (TypeError, ValueError):
-            return None
-        location_map = self._get_lambdas_attr("location_to_intersection_lambda", {})
-        location = location_map.get(detector_id)
-        return str(location[0]) if location else None
-
-    def _get_lambdas_attr(self, attr_name: str, default: Any) -> Any:
-        if self.lambdas is None:
-            return default
-        return getattr(self.lambdas, attr_name, default)
+        return detector_road

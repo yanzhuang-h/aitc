@@ -3,11 +3,13 @@ import os
 import tempfile
 
 
-def read_json_object(path, *, object_pairs_hook=None):
+def read_json_object(path, *, object_pairs_hook=None, required=False):
     # exists() 也会在无权限或软链接断开时返回 False，不能据此新建空表。
     try:
         os.lstat(path)
     except FileNotFoundError:
+        if required:
+            raise
         return {}
 
     with open(path, "r", encoding="utf-8-sig") as file:
