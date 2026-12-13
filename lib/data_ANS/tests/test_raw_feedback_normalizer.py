@@ -137,15 +137,6 @@ class RawFeedbackNormalizerTests(unittest.TestCase):
                         self.assertEqual(points["90"][0]["metadata"]["observed_controller_stage_chain"], ["1", "2"])
                 self.assertEqual(report["crosses"][road]["capacity_lane_windows"]["U:90:1"],
                                  {"eligible": 1, "single_tail_only": 1})
-                # 日志跨日写入的下游阻塞证据仍须拒收相应车道，主日期没有 QUEUE 文件。
-                late_queue = json.dumps({"jtll_ddbh": "10", "start_time": base + 598,
-                                         "car_nums": [{"ycsb_cdbh": 1, "queue": 8, "downstream_blocked": True}]})
-                observations, _ = normalize_raw_feedback(
-                    flow, lights, None, config, "2023-11-14", base, base + 599,
-                    late_inputs={"queue": [late_queue]},
-                )
-                self.assertTrue(observations[0]["downstream_blocked"])
-                self.assertFalse(observations[0]["capacity_lane_indexes"])
                 lights.write_text("")
                 observations, _ = normalize_raw_feedback(flow, lights, None, config, "2023-11-14", base, base + 599)
                 self.assertFalse(observations)

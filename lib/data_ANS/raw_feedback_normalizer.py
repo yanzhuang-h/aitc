@@ -14,7 +14,6 @@ import sys
 import tempfile
 from collections import Counter, defaultdict
 from contextlib import nullcontext
-from itertools import chain
 from pathlib import Path
 
 # 支持在仓库内直接执行该脚本，与模块入口使用同一套路口登记。
@@ -499,18 +498,18 @@ def _read_queue_records(
     target_cross_ids,
     start_time,
     end_time,
-    extra_lines=(),
+    rows=None,
 ):
     detector_index, ambiguous = _detector_index(cross_info, target_cross_ids)
     values = defaultdict(lambda: defaultdict(lambda: defaultdict(dict)))
     blocked_lanes = defaultdict(set)
     totals = Counter()
     minimum_time = int(start_time) - QUEUE_LOOKBACK_SECONDS
-    with (open(queue_path, "r", encoding="utf-8") if queue_path else nullcontext(())) as file:
-        for line in chain(file, extra_lines):
+    with (nullcontext(rows) if rows is not None else open(queue_path, encoding="utf-8")) as file:
+        for line in file:
             totals["lines"] += 1
             try:
-                row = json.loads(line)
+                row = line if isinstance(line, dict) else json.loads(line)
                 detector_id = str(row["jtll_ddbh"])
                 timestamp = _timestamp_seconds(row["start_time"])
                 lane_rows = row["car_nums"]
@@ -576,7 +575,7 @@ def normalize_raw_feedback(
     end_time,
     target_cross_ids=None,
     *,
-    late_inputs=None,
+    input_rows=None,
 ):
     """Return conservative feedback observations from one aligned time range."""
     if target_cross_ids is None:
@@ -586,27 +585,23 @@ def normalize_raw_feedback(
     if missing:
         raise ValueError(f"cross_info does not contain target crosses: {missing}")
 
-    # 零点第一窗可能要借前一周期确认阶段，保留原有扩窗，车流仍只归属事件当天。
-    stage_start, _ = centered_observation_bounds(start_time, start_time + WINDOW_SECONDS - 1)
     clean_flow, clean_extend, cleaning_report = clean_training_inputs(
         flow_path,
         extend_path,
         cross_info,
         target_cross_ids=target_cross_ids,
-        flow_bounds=(start_time, end_time) if late_inputs is not None else None,
-        stage_bounds=(stage_start, end_time) if late_inputs is not None else None,
-        late_inputs=late_inputs,
+        input_rows=input_rows,
     )
     blocked_lanes = {}
-    queue_extra = (late_inputs or {}).get("queue")
-    if queue_path or queue_extra:
+    queue_rows = (input_rows or {}).get("queue")
+    if queue_path or queue_rows is not None:
         blocked_lanes, queue_report = _read_queue_records(
             queue_path,
             cross_info,
             target_cross_ids,
             start_time,
             end_time,
-            extra_lines=queue_extra or (),
+            rows=queue_rows,
         )
         queue_report["used_for_saturation"] = False
     else:

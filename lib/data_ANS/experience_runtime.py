@@ -17,7 +17,7 @@ from app.config import ExperienceReleaseSettings
 from app.paths import EXPERIENCE_ARTIFACT_DIR, EXPERIENCE_POOL_DIR, LOGS_DIR
 from lib.intersection_strategy import PLATFORM_PHASE_ROAD_IDS, supports_online_experience_growth
 from lib.data_ANS.cycle_quality import WINDOW_SECONDS
-from lib.data_ANS.raw_data_cleaning import _time_seconds
+from lib.data_ANS.experience_inputs import daily_inputs, changed_archives
 
 from lib.data_ANS.experience_pool import (
     DEFAULT_DENSE_CLUSTER_FRACTION,
@@ -183,6 +183,7 @@ def _run_paths(source_date, *, log_dir=None):
         DEFAULT_ARTIFACT_DIR,
     )
     artifact_dir = artifact_root / source_date_text
+    tomorrow = source_date + dt.timedelta(days=1)
     return {
         "state_dir": state_dir,
         "artifact_dir": artifact_dir,
@@ -190,6 +191,7 @@ def _run_paths(source_date, *, log_dir=None):
         "flow": log_dir / "flow" / f"{source_date_text}_flow.txt",
         "extend": log_dir / "extend" / f"{source_date_text}_extend.txt",
         "queue": log_dir / "queue" / f"{source_date_text}_queue.txt",
+        "next_logs": {kind: log_dir / kind / f"{tomorrow}_{kind}.txt" for kind in ("flow", "extend", "queue")},
         "observations": artifact_dir / "observations.json",
         "normalization_report": artifact_dir / "normalization_report.json",
         "candidates": artifact_dir / "near_capacity_candidates.json",
@@ -206,50 +208,6 @@ def _source_signature(paths):
     except OSError:
         return None
     return [(s.st_dev, s.st_ino, s.st_size, s.st_mtime_ns, s.st_ctime_ns) for s in stats]
-
-
-def _snapshot_lines(path, before, audit):
-    # 次日日志仍在追加，每类只读本轮清洗开始前已存在的字节。
-    with path.open("rb") as stream:
-        if not os.path.samestat(before, os.fstat(stream.fileno())):
-            raise OSError(f"次日记录打开前被替换: {path}")
-        remaining = before.st_size
-        audit.update(status="scanned", bytes=remaining, matched=0, invalid=0)
-        while remaining:
-            line = stream.readline(remaining)
-            if not line:
-                raise OSError(f"次日记录读取时被截断: {path}")
-            remaining -= len(line)
-            yield line
-        after = path.stat()
-        if (not os.path.samestat(before, after) or after.st_size < before.st_size
-                or (after.st_size == before.st_size and after.st_mtime_ns != before.st_mtime_ns)):
-            raise OSError(f"次日记录读取时被替换或改写: {path}")
-
-
-def _late_lines(path, event_key, start, end, audit, before):
-    """只为经验日更补取次日写入的本日事件，和主文件共用下游去重及冲突检查。"""
-    try:
-        for line in _snapshot_lines(path, before, audit):
-            try:
-                row = json.loads(line)
-                event = _time_seconds(row[event_key])
-                if not start <= event <= end:
-                    continue
-                logged = _time_seconds(row["AITC_SYS_TS"])
-                if not end < logged <= end + 86400:
-                    audit["invalid"] += 1
-                    continue
-            except (KeyError, ValueError, TypeError, OverflowError):
-                audit["invalid"] += 1
-                continue
-            audit["matched"] += 1
-            audit["first_log_time"] = min(audit.get("first_log_time", logged), logged)
-            audit["last_log_time"] = max(audit.get("last_log_time", logged), logged)
-            yield line
-    except OSError:
-        audit["status"] = "unreadable"
-        raise
 
 
 def _source_pair_status(paths, source_date):
@@ -282,7 +240,7 @@ def _source_pair_status(paths, source_date):
 
 
 def _existing_terminal_manifest(path, source_paths=(), *, target_road_ids=(),
-                                missing_crosses=None):
+                                missing_crosses=None, next_logs=None):
     manifest = _load_json(str(path), default={})
     if not isinstance(manifest, dict):
         return None
@@ -293,6 +251,9 @@ def _existing_terminal_manifest(path, source_paths=(), *, target_road_ids=(),
         checked_roads = completed_roads | set(manifest.get("rebuild_required_roads", []))
         if (checked_roads.issuperset(target_road_ids)
                 and (missing_crosses is None or missing_crosses == manifest.get("missing_crosses", []))):
+            if next_logs and status.startswith("completed"):
+                if changed_archives(manifest.get("next_day_input", {}), next_logs):
+                    return None
             return manifest
         # 同日其他路口仍可补入；池内继续按日期、路口和样本去重。
         return None
@@ -312,7 +273,7 @@ def _run_experience_pool_day_unlocked(
     source_paths = (paths["flow"], paths["extend"])
     if not recheck:
         terminal = _existing_terminal_manifest(
-            paths["run_manifest"], source_paths, target_road_ids=target_roads,
+            paths["run_manifest"], source_paths, target_road_ids=target_roads, next_logs=paths["next_logs"],
         )
         if terminal is not None:
             return {**terminal, "report_reused": True}
@@ -338,7 +299,7 @@ def _run_experience_pool_day_unlocked(
     target_roads = [road for road in target_roads if road in cross_info]
     if missing_crosses and not recheck:
         terminal = _existing_terminal_manifest(
-            paths["run_manifest"], source_paths, target_road_ids=target_roads,
+            paths["run_manifest"], source_paths, target_road_ids=target_roads, next_logs=paths["next_logs"],
             missing_crosses=missing_crosses,
         )
         if terminal is not None:
@@ -403,22 +364,15 @@ def _run_experience_pool_day_unlocked(
 
     start_time, end_time = _source_day_bounds(source_date)
     queue_path = str(paths["queue"]) if paths["queue"].is_file() else None
-    next_day = source_date + dt.timedelta(days=1)
     next_day_report = {}
-    late_inputs = {}
-    for kind, key in (("flow", "ts"), ("extend", "time"), ("queue", "start_time")):
-        path = paths[kind].with_name(f"{next_day}_{kind}.txt")
-        try:
-            before = path.stat()
-        except FileNotFoundError:
-            next_day_report[kind] = {"status": "missing"}
-            continue
-        except OSError:
-            next_day_report[kind] = {"status": "unreadable"}
-            return {**waiting, "next_day_input": next_day_report}
-        next_day_report[kind] = {"status": "pending"}
-        late_inputs[kind] = _late_lines(path, key, start_time, end_time, next_day_report[kind], before)
+    previous = _load_json(str(paths["run_manifest"]), default={})
+    previous_inputs = previous.get("next_day_input", {}) if isinstance(previous, dict) else {}
+    if previous_inputs:
+        changes = changed_archives(previous_inputs, paths["next_logs"])
+        if changes:
+            base_report["next_day_changed"] = changes
     try:
+        input_rows = daily_inputs(paths, start_time, end_time, next_day_report, previous_inputs)
         observations, normalization_report = normalize_raw_feedback(
             flow_path=str(paths["flow"]),
             extend_path=str(paths["extend"]),
@@ -428,7 +382,7 @@ def _run_experience_pool_day_unlocked(
             start_time=start_time,
             end_time=end_time,
             target_cross_ids=target_roads,
-            late_inputs=late_inputs,
+            input_rows=input_rows,
         )
     except OSError:
         if any(entry["status"] == "unreadable" for entry in next_day_report.values()):
@@ -438,6 +392,12 @@ def _run_experience_pool_day_unlocked(
         raise
     if _source_signature(source_paths) != signature:
         return waiting
+    for kind, item in next_day_report.items():
+        old = previous_inputs.get(kind, {})
+        if (item.get("deferred_tail_bytes") and
+                item["bytes"] - item["deferred_tail_bytes"] < old.get("bytes", 0) - old.get("deferred_tail_bytes", 0)):
+            item.update(status="unreadable", error="此前已读的次日完整记录现已被截断")
+            return {**waiting, "next_day_input": next_day_report}
     base_report["next_day_input"] = next_day_report
     base_report["single_tail_only_lane_windows"] = normalization_report.get("summary", {}).get(
         "single_tail_only_lane_windows", 0
@@ -756,7 +716,7 @@ class ExperiencePoolScheduler:
                     "source_date", "missing_files", "missing_crosses",
                     "triggered_at", "rebuild_required_roads", "observation_count",
                     "candidate_count", "minimum_sample_count", "artifacts",
-                    "next_day_input", "single_tail_only_lane_windows") if key in report},
+                    "next_day_input", "next_day_changed", "single_tail_only_lane_windows") if key in report},
                 "accumulation": pool.get("accumulation", {}),
                 "blend": pool.get("blend", {}),
                 "days": {day: {

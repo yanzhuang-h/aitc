@@ -112,7 +112,7 @@ def main(argv=None) -> int:
         paths = runtime._run_paths(day)
         previous = runtime._existing_terminal_manifest(
             paths["run_manifest"], (Path(paths["flow"]), Path(paths["extend"])),
-            target_road_ids=roads,
+            target_road_ids=roads, next_logs=paths["next_logs"],
         )
         reuse = previous and not args.force and previous["status"] != "skipped_missing_source_data"
         pending = None if reuse else runtime._source_pair_status(paths, day)
@@ -136,7 +136,9 @@ def main(argv=None) -> int:
         if status == "waiting_complete_source_pair":
             skipped = True
             if report.get("next_day_input"):
-                print("  次日日志读取失败或被替换，本日未处理，请核对后重试。")
+                for kind, item in report["next_day_input"].items():
+                    if item["status"] == "unreadable":
+                        print(f"  次日 {kind.upper()} {item['error']}，本日暂缓，核对后重试。")
             else:
                 print("  锁内复查发现日志未收齐，本日未处理。")
             continue
@@ -152,6 +154,8 @@ def main(argv=None) -> int:
         print(f"  status={outcome.get('status', status)} candidates={report.get('candidate_count', 0)} "
               f"table_updated={outcome.get('table_updated', False)}")
         if report.get("next_day_input") and not report.get("report_reused"):
+            if report.get("next_day_changed"):
+                print(f"  次日归档变化，已重新取证: {','.join(report['next_day_changed'])}")
             counts = "，".join(
                 f"{kind.upper()} {item['matched']} 条（异常 {item['invalid']}）"
                 if item["status"] == "scanned" else f"{kind.upper()} 缺档"
@@ -161,6 +165,10 @@ def main(argv=None) -> int:
             if report.get("single_tail_only_lane_windows"):
                 print(f"  仅各次绿末一辆的车道窗口: {report['single_tail_only_lane_windows']}，"
                       "见 normalization_report.json 的 capacity_lane_windows，需核对供数。")
+        for kind, item in report.get("next_day_input", {}).items():
+            if item.get("deferred_tail_bytes"):
+                print(f"  次日 {kind.upper()} 末行未写完，暂缓 {item['deferred_tail_bytes']} 字节，"
+                      "文件变化后下次任务自动复查。")
         if paths["run_manifest"].is_file():
             print(f"  已有日记录: {paths['run_manifest']}")
 

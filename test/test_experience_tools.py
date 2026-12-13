@@ -70,7 +70,7 @@ class ExperienceToolsTests(unittest.TestCase):
             folder.mkdir(parents=True, exist_ok=True)
             last = start + 43200 if partial and kind == "flow" else end
             (folder / f"{day}_{kind}.txt").write_text(
-                "\n".join(json.dumps({"AITC_SYS_TS": t}) for t in (start, last)))
+                "\n".join(json.dumps({"AITC_SYS_TS": t}) for t in (start, last)) + "\n")
 
     def test_midnight_event_day_shared_by_backfill_and_scheduler(self):
         day, tomorrow = "2026-11-16", "2026-11-17"
@@ -97,13 +97,16 @@ class ExperienceToolsTests(unittest.TestCase):
                     "time": event * 1000, "AITC_SYS_TS": recorded}
 
         passages = [passage(first + i, first + i) for i in range(8, 600, 20)]
-        write("flow", day, [{"AITC_SYS_TS": start}] + passages[:-1])
+        # 整秒值与等价毫秒值属于同一记录，同秒的 .999 过车仍要独立计数。
+        same_second = {**passages[0], "ts": first + 8}
+        write("flow", day, [{"AITC_SYS_TS": start}, same_second] + passages[:-1])
         write("extend", day, [{"AITC_SYS_TS": start}] +
               [stage(t, t) for t in range(first, end - 3)])
         # 先来次日正常车，再来前一日迟到和重复报文。日志时间缺失的记录不能作跨日补证。
         next_flow = write("flow", tomorrow, [
             passage(end + 1, end + 1), {**passages[-1], "AITC_SYS_TS": end + 11},
             {**passages[0], "AITC_SYS_TS": end + 12}, passage(end, end + 13),
+            {**same_second, "ts": (first + 8) * 1000, "AITC_SYS_TS": end + 13},
             passage(end - 1, None), {"AITC_SYS_TS": end + 86400},
         ])
         write("extend", tomorrow, [stage(end + 1, end + 1), stage(end - 4, end + 9)] +
@@ -112,19 +115,20 @@ class ExperienceToolsTests(unittest.TestCase):
         args = ["--roads", "1700125", "--min-samples", "1", "--apply", "--days", "1"]
         code, output = self.invoke(backfill, *args)
         self.assertEqual(code, 0)
-        self.assertIn("FLOW 3 条", output)
+        self.assertIn("FLOW 4 条", output)
         daily = self.root / "daily"
         audit = json.loads((daily / day / "normalization_report.json").read_text())
         late = audit["next_day_input"]
         self.assertEqual(late["flow"]["first_log_time"], end + 11)
         self.assertEqual(late["flow"]["last_log_time"], end + 13)
-        self.assertEqual(late["extend"]["matched"], 5)
+        self.assertEqual(late["extend"]["matched"], 6)
+        self.assertEqual(late["extend"]["stage_context"], 1)
         self.assertEqual(late["queue"]["status"], "missing")
-        self.assertEqual(audit["cleaning"]["totals"]["flow"]["duplicate"], 1)
+        self.assertEqual(audit["cleaning"]["totals"]["flow"]["duplicate"], 2)
         self.assertEqual(audit["cleaning"]["totals"]["extend"]["duplicate"], 1)
-        self.assertEqual(audit["cleaning"]["crosses"]["1700125"]["stage_coverage"]["end"], end)
+        self.assertEqual(audit["cleaning"]["crosses"]["1700125"]["stage_coverage"]["end"], end + 1)
         samples = json.loads((daily / day / "near_capacity_candidates.json").read_text())
-        self.assertEqual(samples["roads"]["1700125"]["directions"]["U"]["10"][0]["flow"][1], 31)
+        self.assertEqual(samples["roads"]["1700125"]["directions"]["U"]["10"][0]["flow"][1], 32)
 
         pool, table = self.root / "state/online_experience_samples.json", self.root / "published.json"
         state = json.loads(pool.read_text()), table.read_bytes()
@@ -139,10 +143,92 @@ class ExperienceToolsTests(unittest.TestCase):
 
         with next_flow.open("a") as stream:
             stream.write(json.dumps(passage(end - 2, end + 14)) + "\n")
-        code, output = self.invoke(backfill, *args, "--force")
+        code, output = self.invoke(backfill, *args)
         self.assertEqual(code, 1)
+        self.assertIn("次日归档变化，已重新取证: flow", output)
         self.assertIn("需要顺序重建的路口: 1700125", output)
         self.assertEqual((json.loads(pool.read_text()), table.read_bytes()), state)
+
+    def test_added_next_day_context_and_queue_recheck_completed_day(self):
+        day, tomorrow = "2026-11-16", "2026-11-17"
+        start, end = runtime._source_day_bounds(dt.date.fromisoformat(day))
+        first = end - 599
+        self.root.joinpath("cross.json").write_text(json.dumps({
+            "1700125": {"jtll_ddbh": {"10": "U"}, "LaneNo": {"U": {"1": "1B"}},
+                        "phase": {"1": "U", "2": "D"}, "Cycle": [[1, 2]]},
+        }))
+
+        def write(kind, date, rows):
+            folder = self.root / "logs_data" / kind
+            folder.mkdir(parents=True, exist_ok=True)
+            path = folder / f"{date}_{kind}.txt"
+            path.write_text("".join(json.dumps(r) + "\n" for r in rows))
+            return path
+
+        def stage(event, logged):
+            return {"CrossId": "1700125", "time": event * 1000,
+                    "curStageNo": 1 if (event - first - 74) % 180 < 90 else 2,
+                    "AITC_SYS_TS": logged}
+
+        def queue(event):
+            return {"jtll_ddbh": "10", "start_time": event, "AITC_SYS_TS": end + 11,
+                    "car_nums": [{"ycsb_cdbh": 1, "queue": 8, "downstream_blocked": True}]}
+
+        write("flow", day, [{"AITC_SYS_TS": start}] + [
+            {"jtll_ddbh": "10", "ycsb_cdbh": 1, "ycsb_xsfx": "1B",
+             "ts": first + i, "AITC_SYS_TS": first + i} for i in (163, 343, 523)
+        ])
+        write("extend", day, [{"AITC_SYS_TS": start}] +
+              [stage(t, t) for t in range(first, end + 1)])
+        args = ["--roads", "1700125", "--min-samples", "1", "--apply", "--days", "1"]
+        self.assertEqual(self.invoke(backfill, *args)[0], 0)
+        daily = self.root / "daily" / day
+        self.assertEqual(json.loads((daily / "observations.json").read_text()), [])
+        # 补档后最后一个周期跨过零点，队列有阻塞，灯态完整但不能学习。
+        write("extend", tomorrow, [stage(start - 151, end + 1), stage(start - 150, end + 2)] +
+              [stage(t, t) for t in range(end + 1, end + 152)])
+        path = write("queue", tomorrow, [queue(start - 11), queue(start - 10), queue(end - 1)])
+        result = runtime.ExperiencePoolScheduler().run_for_date(source_date=day)
+        self.assertEqual(result["next_day_changed"], ["extend", "queue"])
+        self.assertEqual(result["next_day_input"]["queue"]["matched"], 2)
+        self.assertEqual(result["next_day_input"]["extend"]["matched"], 151)
+        self.assertEqual(result["next_day_input"]["extend"]["stage_context"], 150)
+        observation = json.loads((daily / "observations.json").read_text())[0]
+        self.assertTrue(observation["cycle_evidence"]["cycle_observation_expanded"])
+        self.assertTrue(observation["downstream_blocked"])
+        self.assertFalse(observation["capacity_lane_indexes"])
+        self.assertEqual(result["candidate_count"], 0)
+        # 末行写到一半时保留原日记录，写完后普通重试即可。
+        manifest = self.root / "state" / "runs" / f"{day}.json"
+        original = manifest.read_bytes()
+        line = json.dumps(queue(start - 10))
+        path.write_text(line[:-1])
+        self.assertEqual(self.invoke(backfill, *args)[0], 1)
+        self.assertEqual(manifest.read_bytes(), original)
+        path.write_text(line + "\n")
+        self.assertEqual(self.invoke(backfill, *args)[0], 0)
+        self.assertEqual(json.loads(manifest.read_text())["candidate_count"], 1)
+        self.assertTrue(runtime.ExperiencePoolScheduler().run_for_date(source_date=day)["report_reused"])
+        # 活跃文件仅在末尾追加了半行，已齐的前缀仍可用，不将半行当坏数据。
+        with path.open("a") as stream:
+            stream.write(line[:-1])
+        code, output = self.invoke(backfill, *args)
+        self.assertEqual(code, 0)
+        self.assertIn("末行未写完", output)
+        item = json.loads(manifest.read_text())["next_day_input"]["queue"]
+        self.assertEqual(item["deferred_tail_bytes"], len(line) - 1)
+        self.assertEqual(item["invalid"], 0)
+        with path.open("a") as stream:
+            stream.write("}\n")
+        result = runtime.ExperiencePoolScheduler().run_for_date(source_date=day)
+        self.assertEqual(result["next_day_input"]["queue"]["matched"], 2)
+        self.assertNotIn("deferred_tail_bytes", result["next_day_input"]["queue"])
+        saved = manifest.read_bytes()
+        path.rename(path.with_suffix(".absent"))
+        code, output = self.invoke(backfill, *args)
+        self.assertEqual(code, 1)
+        self.assertIn("此前已读的次日文件现已缺失", output)
+        self.assertEqual(manifest.read_bytes(), saved)
 
     def test_apply_rechecks_pair_after_lock_and_keeps_previous_run(self):
         self.write_pair("2026-11-16")
@@ -219,10 +305,10 @@ class ExperienceToolsTests(unittest.TestCase):
         delayed = json.dumps({"time": end, "AITC_SYS_TS": end + 1})
 
         def normalize(**kwargs):
-            list(kwargs["late_inputs"]["flow"])
+            list(kwargs["input_rows"]["flow"])
             with path.open("a") as stream:
                 stream.write("\n" + delayed)
-            self.assertEqual(list(kwargs["late_inputs"]["extend"]), [])
+            self.assertEqual(len(list(kwargs["input_rows"]["extend"])), 2)
             return [], {}
 
         with patch.object(runtime, "normalize_raw_feedback", side_effect=normalize) as run:
