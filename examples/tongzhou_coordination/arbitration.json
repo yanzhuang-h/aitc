@@ -1,0 +1,71 @@
+{
+  "normal": {
+    "as_of_ms": 1800000001000,
+    "deadline_ms": 1800000004000,
+    "received_at_ms": {
+      "example-abc": 1800000000050
+    },
+    "decisions": [
+      {
+        "batch_id": "normal",
+        "intersection_id": "A",
+        "status": "published",
+        "flow_dispatch": {"program": "2", "mode": "observed_flow"},
+        "traffic_snapshot": {
+          "overflow_map": {}
+        }
+      },
+      {
+        "batch_id": "normal",
+        "intersection_id": "B",
+        "status": "published",
+        "flow_dispatch": {"program": "2", "mode": "observed_flow"},
+        "traffic_snapshot": {
+          "overflow_map": {}
+        }
+      },
+      {
+        "batch_id": "normal",
+        "intersection_id": "C",
+        "status": "published",
+        "flow_dispatch": {"program": "2", "mode": "observed_flow"},
+        "traffic_snapshot": {
+          "overflow_map": {}
+        }
+      }
+    ],
+    "flow_control_final": [
+      {
+        "batch_id": "normal",
+        "cross_id": "A",
+        "state": "2",
+        "phase_names": ["LR", "UD"],
+        "before_floating": [40, 35, 0, 0, 0, 0, 0, 0, 0, 2],
+        "after_floating_before_bounds": [40, 35, 0, 0, 0, 0, 0, 0, 0, 2]
+      },
+      {
+        "batch_id": "normal",
+        "cross_id": "B",
+        "state": "2",
+        "phase_names": ["LR", "UD"],
+        "before_floating": [41, 35, 0, 0, 0, 0, 0, 0, 0, 2],
+        "after_floating_before_bounds": [41, 35, 0, 0, 0, 0, 0, 0, 0, 2]
+      },
+      {
+        "batch_id": "normal",
+        "cross_id": "C",
+        "state": "2",
+        "phase_names": ["LR", "UD"],
+        "before_floating": [42, 35, 0, 0, 0, 0, 0, 0, 0, 2],
+        "after_floating_before_bounds": [42, 35, 0, 0, 0, 0, 0, 0, 0, 2]
+      }
+    ]
+  },
+  "missing_b": {
+    "as_of_ms": 1800000001000,
+    "deadline_ms": 1800000004000,
+    "received_at_ms": {
+      "example-abc": 1800000000050
+    }
+  }
+}

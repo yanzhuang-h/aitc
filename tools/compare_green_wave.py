@@ -9,6 +9,7 @@ import sys
 if __name__ == "__main__" and not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from control.dispatch.coordination_shadow import arbitrate_shadow
 from control.synergy.green_wave import GreenWaveController, GreenWaveCorridor, GreenWaveRoad
 
 
@@ -33,7 +34,7 @@ def load_batches(paths):
         yield from ([data] if "batch_id" in data else data.values())
 
 
-def compare_batches(batches, corridors):
+def compare_batches(batches, corridors, *, arbitration=None):
     """每次对照只调用一次同一批次、同一走廊的推荐，禁止混合同编号的不同版本。"""
     routes = {}
     for corridor in corridors:
@@ -52,23 +53,36 @@ def compare_batches(batches, corridors):
     if not snapshots or not routes:
         raise ValueError("需要批次快照和走廊配置")
 
+    if arbitration is not None and (
+        not isinstance(arbitration, dict) or arbitration.keys() != snapshots.keys()
+    ):
+        raise ValueError("影子核对材料须与输入批次一一对应")
     strategy = GreenWaveController()
-    results = [
-        strategy.recommend(batch, corridor)
-        for batch in snapshots.values()
-        for corridor in routes.values()
-    ]
-    return {"mode": "offline", "read_only": True, "results": results}
+    results = []
+    for batch_id, batch in snapshots.items():
+        recommendations = {key: strategy.recommend(batch, route) for key, route in routes.items()}
+        if arbitration is None:
+            results.extend(recommendations.values())
+        else:
+            results.append(arbitrate_shadow(batch, routes, recommendations, arbitration[batch_id]))
+    mode = "offline" if arbitration is None else "shadow"
+    return {"mode": mode, "read_only": True, "results": results}
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--corridor", action="append", type=Path, required=True, help="走廊文件，可重复")
+    parser.add_argument("--arbitration", type=Path, help="总控离线核对的同批证据文件")
     parser.add_argument("snapshots", nargs="+", type=Path, help="单批快照或按名称分组的快照文件")
     args = parser.parse_args(argv)
     try:
         corridors = [load_corridor(path) for path in args.corridor]
-        report = compare_batches(load_batches(args.snapshots), corridors)
+        arbitration = None
+        if args.arbitration:
+            arbitration = json.loads(args.arbitration.read_text(encoding="utf-8"))
+            if not isinstance(arbitration, dict):
+                raise ValueError("影子核对材料须按批次编号提供")
+        report = compare_batches(load_batches(args.snapshots), corridors, arbitration=arbitration)
     except (OSError, ValueError, KeyError, TypeError) as error:
         message = str(error)
         parser.error(message if message.isprintable() else repr(message))
