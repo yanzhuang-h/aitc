@@ -31,13 +31,13 @@ class ExperienceRuntimeTests(unittest.TestCase):
             line = json.dumps({"ts": 999_000_999_999, "AITC_SYS_TS": 999_001_000}) + "\n"
             path.write_text(line)
             audit = {}
-            extra = RUNTIME._late_lines(path, "ts", 999_000_000, 999_000_999, audit)
+            extra = RUNTIME._late_lines(path, "ts", 999_000_000, 999_000_999, audit, path.stat())
             self.assertEqual(next(extra), line.encode())
             with path.open("a") as output:
                 output.write(line)
             self.assertEqual(list(extra), [])
             self.assertEqual(audit["matched"], 1)
-            extra = RUNTIME._late_lines(path, "ts", 999_000_000, 999_000_999, audit)
+            extra = RUNTIME._late_lines(path, "ts", 999_000_000, 999_000_999, audit, path.stat())
             next(extra)
             path.rename(path.with_suffix(".previous"))
             path.write_text(line)

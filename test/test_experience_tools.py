@@ -207,6 +207,28 @@ class ExperienceToolsTests(unittest.TestCase):
         self.assertFalse((self.root / "state" / "runs" / f"{day}.json").exists())
         self.assertFalse((self.root / "daily" / day).exists())
 
+    def test_next_day_sources_share_one_snapshot_before_the_first_parser_runs(self):
+        day, tomorrow = "2026-11-16", "2026-11-17"
+        self.write_pair(day)
+        self.write_pair(tomorrow)
+        self.root.joinpath("cross.json").write_text(json.dumps({
+            "1700125": {"LaneNo": {"U": {"1": "1B"}}},
+        }))
+        path = self.root / "logs_data" / "extend" / f"{tomorrow}_extend.txt"
+        _, end = runtime._source_day_bounds(dt.date.fromisoformat(day))
+        delayed = json.dumps({"time": end, "AITC_SYS_TS": end + 1})
+
+        def normalize(**kwargs):
+            list(kwargs["late_inputs"]["flow"])
+            with path.open("a") as stream:
+                stream.write("\n" + delayed)
+            self.assertEqual(list(kwargs["late_inputs"]["extend"]), [])
+            return [], {}
+
+        with patch.object(runtime, "normalize_raw_feedback", side_effect=normalize) as run:
+            self.invoke(single, "--roads", "1700125")
+            run.assert_called_once()
+
     def test_half_day_is_not_committed_and_retry_matches_complete_first_run(self):
         day = "2026-11-16"
         self.root.joinpath("cross.json").write_text(json.dumps({

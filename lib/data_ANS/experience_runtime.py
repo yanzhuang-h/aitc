@@ -208,10 +208,11 @@ def _source_signature(paths):
     return [(s.st_dev, s.st_ino, s.st_size, s.st_mtime_ns, s.st_ctime_ns) for s in stats]
 
 
-def _snapshot_lines(path, audit):
-    # 日更期间次日日志仍在追加。只读打开时已有的字节，不能把持续写入当作源文件损坏。
+def _snapshot_lines(path, before, audit):
+    # 次日日志仍在追加，每类只读本轮清洗开始前已存在的字节。
     with path.open("rb") as stream:
-        before = os.fstat(stream.fileno())
+        if not os.path.samestat(before, os.fstat(stream.fileno())):
+            raise OSError(f"次日记录打开前被替换: {path}")
         remaining = before.st_size
         audit.update(status="scanned", bytes=remaining, matched=0, invalid=0)
         while remaining:
@@ -226,10 +227,10 @@ def _snapshot_lines(path, audit):
             raise OSError(f"次日记录读取时被替换或改写: {path}")
 
 
-def _late_lines(path, event_key, start, end, audit):
+def _late_lines(path, event_key, start, end, audit, before):
     """只为经验日更补取次日写入的本日事件，和主文件共用下游去重及冲突检查。"""
     try:
-        for line in _snapshot_lines(path, audit):
+        for line in _snapshot_lines(path, before, audit):
             try:
                 row = json.loads(line)
                 event = _time_seconds(row[event_key])
@@ -407,9 +408,16 @@ def _run_experience_pool_day_unlocked(
     late_inputs = {}
     for kind, key in (("flow", "ts"), ("extend", "time"), ("queue", "start_time")):
         path = paths[kind].with_name(f"{next_day}_{kind}.txt")
-        next_day_report[kind] = {"status": "missing"}
-        if path.is_file():
-            late_inputs[kind] = _late_lines(path, key, start_time, end_time, next_day_report[kind])
+        try:
+            before = path.stat()
+        except FileNotFoundError:
+            next_day_report[kind] = {"status": "missing"}
+            continue
+        except OSError:
+            next_day_report[kind] = {"status": "unreadable"}
+            return {**waiting, "next_day_input": next_day_report}
+        next_day_report[kind] = {"status": "pending"}
+        late_inputs[kind] = _late_lines(path, key, start_time, end_time, next_day_report[kind], before)
     try:
         observations, normalization_report = normalize_raw_feedback(
             flow_path=str(paths["flow"]),
