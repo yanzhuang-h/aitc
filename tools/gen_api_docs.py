@@ -157,9 +157,9 @@ INTERFACES = [
         "method": "GET",
         "path": "/api/green-wave/plan",
         "params": "无",
-        "desc": "查询最新一轮实际下发的绿波方案",
+        "desc": "查询内存中最近的绿波计算结果，发送与执行需另查",
         "req": "无",
-        "resp": '{"status":"success","corridor_id":"lvbo_01","plan":{}}',
+        "resp": '{"status":"success","corridor_id":"lvbo_01","plan":{},"source":"green_plan_map","delivery_status":"unverified","note":"内存计算结果，发送与执行需另查"}',
     },
     # ---------------- 绿波走廊 CRUD（文档1/文档2） ----------------
     {

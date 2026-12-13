@@ -64,6 +64,7 @@ class ProductionDiagnosticsTests(unittest.TestCase):
             pipeline = fixtures.PeriodicDecisionPipelineTest()._make_pipeline(selector=select)
             pipeline.logger = Mock()
             pipeline.select_data_to_send = lambda road, action, *_: {
+                "modelInfo": {"score": 91},
                 "additional": {"tlLogic": {"id": road, "programID": action[9],
                                            "phase": [{"duration": action[0]}, {"duration": action[1]}]}}}
             results = pipeline.run_once()
@@ -72,6 +73,7 @@ class ProductionDiagnosticsTests(unittest.TestCase):
             record, = [item for item in logs if item["event"] == "aitc.decision"]
             self.assertEqual(record["input_context_batch_id"], batch["batch_id"])
             self.assertEqual(observed, [record["batch_id"]])
+            self.assertEqual(record["model_score_usage"], "display_only")
             self.assertEqual(record["formatted_plan"], results[0]["additional"]["tlLogic"])
             self.assertEqual(record["plan_sha256"], plan_fingerprint(record["formatted_plan"]))
             self.assertEqual(pipeline.result_warehouse.snapshot_with_batch(), (results, record["batch_id"]))

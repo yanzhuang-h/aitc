@@ -202,7 +202,7 @@ def reset_green_wave_state(corridor_id=None):
 
 
 def record_green_wave_final_plan(final_action_map):
-    """记录 phase_check 后各走廊实际下发方案，供下一轮继续修正。"""
+    """记录 phase_check 后各走廊的计算结果，供下一轮继续修正。"""
     global green_plan_map, _GREEN_WAVE_STATE_MAP
     if not isinstance(final_action_map, dict):
         return

@@ -59,7 +59,7 @@ def _reset_green_wave_state():
 
 
 def record_green_wave_final_plan(final_action_map):
-    """记录 phase_check 后实际下发的绿波方案，供下一轮继续修正。"""
+    """记录 phase_check 后的绿波计算结果，供下一轮继续修正。"""
     green_wave_coordination.record_green_wave_final_plan(final_action_map)
 
 def _get_forced_aibi_roads(road_info, current_time=None):

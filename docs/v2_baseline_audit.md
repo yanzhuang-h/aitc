@@ -276,7 +276,7 @@ TcpRuntimeServer.broadcast_forever（默认每 50 秒）
 | `chuli_shuju3` | 3 | 不依赖 extend 的旧经验计算 |
 | `Get_time_map + chuli_shuju + select_pilot_schedule` | 2 | 三层混合 |
 
-这里没有在线 Q-learning、神经网络前向推理、模型权重加载或 reward 最大化选择。`lib/AITC_tool.py::generate_rl_report()` 虽然用“强化学习”措辞生成随机候选报告，但全仓库没有调用它，不属于运行链。
+这里没有在线 Q-learning、神经网络前向推理、模型权重加载或 reward 最大化选择。`lib/AITC_tool.py::generate_rl_report()` 仅生成标注为演示的随机候选报告，业务代码未调用。
 
 ### 6.2 经验方案
 

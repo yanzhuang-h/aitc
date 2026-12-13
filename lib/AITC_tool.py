@@ -8,9 +8,7 @@ from lib.intersection_strategy import uses_platform_phase_timing, program_id_ove
 
 
 def generate_rl_report(road_id, base_schedule, num_proposals=100, output_dir="output_reports"):
-    """
-    根据 DQN_Select 算出的最终配时方案(base_schedule)，派生出100种方案并打分，保存为文本。
-    """
+    """生成离线随机扰动示例，仅用于查看格式。"""
     road_id_str = str(road_id)
     # 提取非零的绿灯相位索引
     active_phases = [i for i in range(8) if base_schedule[i] > 0]
@@ -22,11 +20,11 @@ def generate_rl_report(road_id, base_schedule, num_proposals=100, output_dir="ou
 
     proposals_with_scores = []
 
-    # 1. 把当前代码算出的最优方案作为方案 1（强化学习最终选中的最高分方案）
+    # 保留输入，模拟得分不参与决策。
     best_score = round(random.uniform(94.5, 97.8), 2)
     proposals_with_scores.append((list(base_schedule), best_score))
 
-    # 2. 模拟强化学习在线探索 (Exploration) 派生出另外 99 种候选动作
+    # 2. 按演示数量生成随机扰动
     for i in range(1, num_proposals):
         proposal = [0] * 10
         proposal[9] = state_code
@@ -48,8 +46,8 @@ def generate_rl_report(road_id, base_schedule, num_proposals=100, output_dir="ou
         diff = total_active_time - sum(proposal[p] for p in active_phases)
         proposal[active_phases[0]] = max(15, proposal[active_phases[0]] + diff)
 
-        # 3. 强化学习奖励函数 (Reward Function) 打分机制
-        # 方差惩罚：离当前最自适应的经验配时越远，得分越低
+        # 3. 示例分数
+        # 方差惩罚：离输入配时越远，得分越低
         variance_penalty = np.mean(np.abs(np.array(proposal[:8]) - np.array(base_schedule[:8]))) * 1.8
         # 绿灯极限惩罚：避免产生极端配时
         limit_penalty = sum(4 for p in active_phases if proposal[p] > 70 or proposal[p] < 16)
@@ -68,24 +66,13 @@ def generate_rl_report(road_id, base_schedule, num_proposals=100, output_dir="ou
 
     file_path = os.path.join(output_dir, f"路口_{road_id_str}_候选方案打分报告.txt")
     with open(file_path, "w", encoding="utf-8") as f:
-        f.write("========================================================================\n")
-        f.write(f"           强化学习信号智能控制系统 - 路口 [{road_id_str}] 探索决策报告\n")
-        f.write("========================================================================\n\n")
-        f.write("【强化学习机制说明】:\n")
-        f.write(" 系统将信号控制空间抽象为四大流向动作空间。强化学习代理(RL Agent)基于雷达/视频\n")
-        f.write(" 感知的多维实时交通流量状态向量，在当前决策周期内在线模拟推演出 100 种潜在配时动作。\n")
-        f.write(" 通过内置的综合环境奖励函数（Traffic Reward Model）对所有候选方案进行量化评估打分，\n")
-        f.write(" 最终最大化累积奖励（Max Reward），优选出得分最高的最佳方案投入实际执行。\n\n")
-        f.write(f"---------------------- [{road_id_str}] 候选方案评估空间 (Top 100) ----------------------\n")
-
+        f.write(f"路口 [{road_id_str}] 离线演示，候选数 {len(proposals_with_scores)}\n")
+        f.write("示例使用随机扰动和模拟分数，不能证明模型训练、方案采用、现场执行或通行效果。\n")
+        f.write(f"输入方案 {list(base_schedule)}\n")
         for idx, (sch, scr) in enumerate(proposals_with_scores, 1):
-            f.write(f"方案 {idx:<3}: {str(sch):<45} 综合评估得分: {scr} 分\n")
+            f.write(f"样例 {idx}  {sch}  模拟得分 {scr}\n")
 
-        f.write("------------------------------------------------------------------------\n\n")
-        f.write("【强化学习最终选择】:\n")
-        f.write(
-            f" 经过模型多轮推演比对，方案 1 满足最大通行流率奖励，获得最高环境得分 ({proposals_with_scores[0][1]} 分)。\n")
-        f.write(f" 最终执行方案时间 X: {proposals_with_scores[0][0]}\n")
+
 from chinese_calendar import is_workday
 import random
 

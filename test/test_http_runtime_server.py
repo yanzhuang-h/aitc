@@ -235,6 +235,18 @@ class HttpRuntimeServerTest(unittest.TestCase):
         self.assertEqual(status, 405)
         self.assertIn("autonomous", payload["error"])
 
+    def test_green_wave_plan_is_not_a_send_receipt(self):
+        from unittest.mock import patch
+        from control.synergy.green_wave_service import GreenWaveDataService, green_wave_coordination
+
+        self.server.agent_harness.green_wave_service = GreenWaveDataService()
+        with patch.object(green_wave_coordination, "green_plan_map", {"demo": [30, 50]}):
+            status, data = self._request("GET", "/api/green-wave/plan")
+        self.assertEqual(status, 200)
+        self.assertEqual(data["plan"], {"demo": [30, 50]})
+        self.assertEqual(data["source"], "green_plan_map")
+        self.assertEqual(data["delivery_status"], "unverified")
+
     def test_get_green_wave_status_goes_through_harness(self):
         status, payload = self._request("GET", "/api/green-wave/status")
 

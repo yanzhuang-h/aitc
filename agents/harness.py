@@ -112,7 +112,7 @@ class AgentHarness:
         )
         self.intent_registry.register(
             "green_wave.plan",
-            "最新一轮实际下发的绿波方案",
+            "内存中最近的绿波计算结果，发送与执行需另查",
             self._handle_green_wave_plan,
         )
         self.intent_registry.register(

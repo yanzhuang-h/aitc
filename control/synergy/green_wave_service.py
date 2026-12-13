@@ -23,7 +23,7 @@ from .green_wave_api_adapter import (
 
 
 class GreenWaveDataService:
-    """绿波数据查询：运行状态、走廊配置、最新下发方案。"""
+    """绿波数据查询：运行状态、走廊配置、最近计算方案。"""
 
     def __init__(self, logger: logging.Logger | None = None) -> None:
         self.logger = logger or logging.getLogger("aitc.green_wave")
@@ -41,6 +41,7 @@ class GreenWaveDataService:
                 "round": int(green_wave_coordination.cnt),
                 "direction": str(green_wave_coordination.direction),
                 "corridor_id": str(getattr(green_wave_coordination, "_ACTIVE_CORRIDOR_ID", "") or ""),
+                "last_send_time_source": "coordination_clock",
                 "last_send_time": int(green_wave_coordination.last_green_wave_send_time or 0),
                 "has_fix_plan": green_wave_coordination.fix_plan is not None,
             }
@@ -58,12 +59,15 @@ class GreenWaveDataService:
             return self._error(f"读取绿波走廊配置失败: {error}")
 
     def plan(self) -> dict[str, Any]:
-        """最新一轮实际下发的绿波方案。"""
+        """内存中最近的绿波计算结果，发送与执行需另查。"""
         try:
             return {
                 "status": "success",
                 "corridor_id": str(getattr(green_wave_coordination, "_ACTIVE_CORRIDOR_ID", "") or ""),
                 "plan": dict(green_wave_coordination.green_plan_map or {}),
+                "source": "green_plan_map",
+                "delivery_status": "unverified",
+                "note": "内存计算结果。实际发送请查同批 send，现场执行请查信号机回读。",
             }
         except Exception as error:
             return self._error(f"读取绿波方案失败: {error}")
