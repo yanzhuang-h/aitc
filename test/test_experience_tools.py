@@ -63,6 +63,93 @@ class ExperienceToolsTests(unittest.TestCase):
             code = module.main(["--root", str(self.root), *args])
         return code, output.getvalue()
 
+    def write_pair(self, day, *, partial=False):
+        start, end = runtime._source_day_bounds(dt.date.fromisoformat(day))
+        for kind in ("flow", "extend"):
+            folder = self.root / "logs_data" / kind
+            folder.mkdir(parents=True, exist_ok=True)
+            (folder / f"{day}_{kind}.txt").write_text(json.dumps({
+                "AITC_SYS_TS": start + 43200 if partial and kind == "flow" else end,
+            }))
+
+    def test_apply_rechecks_pair_after_lock_and_keeps_previous_run(self):
+        self.write_pair("2026-11-16")
+        record = self.root / "state" / "runs" / "2026-11-16.json"
+        record.parent.mkdir(parents=True)
+        record.write_text('{"status":"completed","target_road_ids":["1700125"]}')
+        original = record.read_bytes()
+        wait = {"status": "waiting_complete_source_pair", "incomplete": ["extend"]}
+        with patch.object(runtime, "_source_pair_status", side_effect=[None, wait]), \
+                patch.object(runtime, "normalize_raw_feedback") as normalize:
+            code, output = self.invoke(single, "--roads", "1700125", "--force")
+        normalize.assert_not_called()
+        self.assertEqual(code, 1)
+        self.assertIn("锁内复查", output)
+        self.assertEqual(record.read_bytes(), original)
+
+    def test_half_day_is_not_committed_and_retry_matches_complete_first_run(self):
+        day = "2026-11-16"
+        self.root.joinpath("cross.json").write_text(json.dumps({
+            "1700125": {"LaneNo": {"U": {"1": "1B"}}},
+        }))
+        args = ["--roads", "1700125", "--min-samples", "1"]
+        self.write_pair(day, partial=True)
+        with patch.object(runtime, "normalize_raw_feedback") as normalize:
+            code, output = self.invoke(backfill, "--days", "1", "--apply", *args)
+            self.assertEqual(code, 1)
+            self.assertIn("FLOW 未收齐", output)
+            self.assertEqual(self.invoke(single, "--force", *args)[0], 1)
+            normalize.assert_not_called()
+        self.assertFalse((self.root / "state" / "runs" / f"{day}.json").exists())
+        self.assertFalse((self.root / "state" / "online_experience_samples.json").exists())
+
+        self.write_pair(day)
+        sample = {"CrossId": "1700125", "direction": "U", "actual_green_time": 10,
+                  "source_date": day, "source_window_start": 1000,
+                  "quality_gate_passed": True, "capacity_lane_indexes": [1],
+                  "candidate_observed_flow": [0, 50] + [0] * 8}
+        pool = self.root / "state" / "online_experience_samples.json"
+        published = self.root / "published.json"
+        with patch.object(runtime, "normalize_raw_feedback", return_value=([sample], {})):
+            self.assertEqual(self.invoke(single, *args)[0], 0)
+            after = (json.loads(pool.read_text()), published.read_bytes())
+            self.assertEqual(self.invoke(single, *args)[0], 0)
+            self.assertEqual(self.invoke(single, "--force", *args)[0], 0)
+            self.assertEqual((json.loads(pool.read_text()), published.read_bytes()), after)
+
+            fresh = self.root / "fresh"
+            fresh.mkdir()
+            (fresh / "published.json").write_text(json.dumps(self.table))
+            with patch.dict(os.environ, {
+                "AITC_EXPERIENCE_POOL_STATE_DIR": str(fresh),
+                "AITC_EXPERIENCE_RUNTIME_TABLE": str(fresh / "published.json"),
+                "AITC_EXPERIENCE_VERSIONS_DIR": str(fresh / "versions"),
+                "AITC_EXPERIENCE_MANIFEST": str(fresh / "versions" / "active_manifest.json"),
+            }):
+                self.assertEqual(self.invoke(single, *args)[0], 0)
+            self.assertEqual((json.loads((fresh / pool.name).read_text()), (fresh / published.name).read_bytes()), after)
+
+        # 老版本已入池的日期不能通过 --force 补加权，应点名需要按日期重建的路口。
+        late = {**sample, "source_window_start": 1600}
+        with patch.object(runtime, "normalize_raw_feedback", return_value=([sample, late], {})):
+            code, output = self.invoke(single, "--force", *args)
+            self.assertEqual(code, 1)
+            self.assertIn("需要顺序重建的路口: 1700125", output)
+            self.assertEqual((json.loads(pool.read_text()), published.read_bytes()), after)
+
+        # 同一天首次补录的其他路口仍可正常参与。
+        cross = json.loads(self.root.joinpath("cross.json").read_text())
+        cross["1700240"] = cross["1700125"]
+        self.root.joinpath("cross.json").write_text(json.dumps(cross))
+        other = {**sample, "CrossId": "1700240"}
+        with patch.object(runtime, "normalize_raw_feedback", return_value=([sample, late, other], {})):
+            code, output = self.invoke(single, "--roads", "1700125,1700240", "--force")
+            self.assertEqual(code, 1)
+            self.assertIn("需要顺序重建的路口: 1700125", output)
+            roads = json.loads(pool.read_text())["roads"]
+            self.assertIn("1700240", roads)
+            self.assertEqual(roads["1700125"], after[0]["roads"]["1700125"])
+
     def test_default_week_preview_covers_online_roads_without_running_or_writing(self):
         before = {str(path): path.read_bytes() for path in self.root.rglob("*") if path.is_file()}
         with patch.object(runtime, "run_experience_pool_day") as run, \
@@ -105,6 +192,8 @@ class ExperienceToolsTests(unittest.TestCase):
         self.assertIn("[2026-11-16] 自动补跑预检=通过日末检查", output)
 
     def test_explicit_dates_and_road_scope_are_preserved(self):
+        self.write_pair("2026-11-12")
+        self.write_pair("2026-11-13")
         with patch.object(runtime, "run_experience_pool_day", return_value={"status": "completed"}) as run:
             code, _output = self.invoke(
                 backfill, "--start", "2026-11-12", "--end", "2026-11-13",
@@ -116,6 +205,7 @@ class ExperienceToolsTests(unittest.TestCase):
         self.assertEqual(os.environ["AITC_EXPERIENCE_POOL_ROADS"], "1700125,1700240")
 
     def test_force_requests_locked_recheck_without_deleting_day_record(self):
+        self.write_pair("2026-11-16")
         record = self.root / "state" / "runs" / "2026-11-16.json"
         record.parent.mkdir(parents=True)
         record.write_text('{"status":"completed","target_road_ids":["1700125"]}')
@@ -129,6 +219,7 @@ class ExperienceToolsTests(unittest.TestCase):
         self.assertIn("1700125", os.environ["AITC_EXPERIENCE_POOL_ROADS"].split(","))
 
     def test_backfill_reports_reused_day_without_claiming_a_publication(self):
+        self.write_pair("2026-11-16")
         for previous_status, expected_exit in [("completed_table_updated", 0), ("skipped_missing_source_data", 1)]:
             with self.subTest(previous_status=previous_status), patch.object(
                 runtime, "run_experience_pool_day", return_value={

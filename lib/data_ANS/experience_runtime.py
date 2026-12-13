@@ -266,6 +266,11 @@ def _run_experience_pool_day_unlocked(
     target_roads = _configured_roads()
     source_paths = (paths["flow"], paths["extend"])
     missing_files = [str(path) for path in source_paths if not path.is_file()]
+    # 排队等待池锁期间源文件也可能换成了尚未传完的副本。保留已有日记录。
+    if not missing_files:
+        pending = _source_pair_status(paths, source_date)
+        if pending:
+            return {**pending, "pool_committed": False, "table_updated": False}
     cross_info_path = _configured_path(
         "AITC_EXPERIENCE_CROSS_INFO", LIB_DIR / "cross_info.json",
     )
@@ -283,10 +288,13 @@ def _run_experience_pool_day_unlocked(
         return {**terminal, "report_reused": True}
 
     rebuild_required_roads = []
+    processed_sources = {}
     if target_roads and paths["full_pool"].is_file():
-        rebuild_required_roads = ExperiencePool(
-            _load_json(str(paths["full_pool"]), default={})
-        ).roads_requiring_chronological_rebuild(source_date, target_roads)
+        pool = ExperiencePool(_load_json(str(paths["full_pool"]), default={}))
+        rebuild_required_roads = pool.roads_requiring_chronological_rebuild(source_date, target_roads)
+        if recheck:
+            processed_sources = pool.processed_source_ids(source_date, target_roads)
+        del pool
         if rebuild_required_roads:
             late = set(rebuild_required_roads)
             target_roads = [road for road in target_roads if road not in late]
@@ -361,6 +369,22 @@ def _run_experience_pool_day_unlocked(
     candidates, conversion_stats = build_near_capacity_candidate_samples(
         observations
     )
+    if processed_sources:
+        # 旧版手工补录可能只处理半天。不能把另一半当成新一天再混合一次。
+        late = {road for road, known in processed_sources.items()
+                if any(sample["source_id"] not in known
+                       for times in candidates["roads"].get(road, {}).get("directions", {}).values()
+                       for samples in times.values() for sample in samples)}
+        if late:
+            base_report["rebuild_required_roads"] = sorted(late.union(rebuild_required_roads))
+            target_roads = [road for road in target_roads if road not in late]
+            if not target_roads:
+                return {**base_report, "status": "skipped_chronological_rebuild",
+                        "candidate_count": _candidate_sample_count(candidates),
+                        "pool_committed": False, "table_updated": False}
+            update_roads -= late
+            observations = [row for row in observations if row["CrossId"] not in late]
+            candidates, conversion_stats = build_near_capacity_candidate_samples(observations)
     normalization_report["candidate_conversion"] = conversion_stats
     _write_json_atomic(str(paths["observations"]), observations)
     _write_json_atomic(

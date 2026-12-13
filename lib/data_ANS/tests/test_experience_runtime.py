@@ -166,7 +166,8 @@ class ExperienceRuntimeTests(unittest.TestCase):
             cross_info_path = root / "cross_info.json"
             versions_dir = root / "versions"
             source_date = dt.date(2026, 7, 24)
-            start_time, _ = RUNTIME._source_day_bounds(source_date)
+            _, end_time = RUNTIME._source_day_bounds(source_date)
+            start_time = end_time - 599
 
             cross_info = {
                 road_id: {
@@ -196,6 +197,7 @@ class ExperienceRuntimeTests(unittest.TestCase):
                 extend_rows.append({
                     "CrossId": road_id,
                     "time": (start_time + offset) * 1000,
+                    "AITC_SYS_TS": start_time + offset,
                     "curStageNo": stage,
                 })
                 stage_offset = offset % 20
@@ -204,6 +206,7 @@ class ExperienceRuntimeTests(unittest.TestCase):
                     flow_rows.append({
                         "jtll_ddbh": detector,
                         "ts": str((start_time + offset) * 1000),
+                        "AITC_SYS_TS": start_time + offset,
                         "ycsb_cdbh": "1",
                         "ycsb_xsfx": "1B",
                     })
@@ -451,7 +454,8 @@ class ExperienceRuntimeTests(unittest.TestCase):
             for kind in ("flow", "extend"):
                 folder = logs / kind
                 folder.mkdir(parents=True)
-                (folder / f"2026-11-12_{kind}.txt").touch()
+                _, end = RUNTIME._source_day_bounds(dt.date(2026, 11, 12))
+                (folder / f"2026-11-12_{kind}.txt").write_text(json.dumps({"AITC_SYS_TS": end}))
             active, cross = root / "active.json", root / "cross.json"
             active.write_text(json.dumps({"1700125": {"U": {"10": [0, 10] + [0] * 8}}}))
             cross.write_text(json.dumps({
@@ -519,7 +523,8 @@ class ExperienceRuntimeTests(unittest.TestCase):
                 folder = logs / kind
                 folder.mkdir(parents=True)
                 for day in ("2026-11-09", "2026-11-18"):
-                    (folder / f"{day}_{kind}.txt").touch()
+                    _, end = RUNTIME._source_day_bounds(dt.date.fromisoformat(day))
+                    (folder / f"{day}_{kind}.txt").write_text(json.dumps({"AITC_SYS_TS": end}))
             active, cross = root / "active.json", root / "cross.json"
             cross.write_text(json.dumps({
                 road: {"LaneNo": {"U": {"1": "1B"}}, "phase": {"1": "U"}, "Cycle": [[1]]}

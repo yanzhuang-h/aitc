@@ -547,6 +547,18 @@ class ExperiencePool:
                         for records in lanes.values() for record in records)}
         return roads or None
 
+    def processed_source_ids(self, source_date, road_ids):
+        """按日复查只保留该日已入池的样本标识，同一候选可能写入多条车道。"""
+        day = str(source_date)
+        if day not in self.get_processed_source_dates():
+            return {}
+        return {
+            road: {record["source_id"] for times in self._roads.get(road, {}).values()
+                   for lanes in times.values() for records in lanes.values()
+                   for record in records if record["date"] == day}
+            for road in set(road_ids).intersection(self.get_processed_road_ids(day) or ())
+        }
+
     def roads_requiring_chronological_rebuild(self, source_date, road_ids):
         """找出该日尚未处理且已入池更晚记录的路口。"""
         source_date = str(source_date)
