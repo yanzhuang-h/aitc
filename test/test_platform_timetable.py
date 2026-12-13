@@ -94,6 +94,19 @@ class PlatformTimetableTests(TestCase):
         self.assertNotIn(road, snapshot["roads"])
         self.assertIn("schedule 2", snapshot["issues"][road]["schedule"])
 
+    def test_synthesized_slot_never_uses_an_approved_fine_turn_base(self):
+        static = {"4": {"0": [20, 100], "1": [35, 100]}}
+        with patch("lib.platform_timetable.uses_fine_turn", return_value=True), \
+                patch("lib.platform_timetable.approved_slot", return_value={"program": "4"}) as approved:
+            from lib.platform_timetable import resolve_timetable
+
+            matched, slot = resolve_timetable(ROAD, {"1": STATE}, FIXED_TIME, static)
+            self.assertIn("4", matched)
+            self.assertEqual(slot["phase_times"], [61, 42])
+            approved.assert_not_called()
+            resolve_timetable(ROAD, self.states, FIXED_TIME, static)
+            approved.assert_called_once()
+
     def test_missing_flow_uses_same_program_and_final_gate_observes_live_changes(self):
         plan, report = self.decide()
         self.assertEqual(plan, [61, 42, 0, 0, 0, 0, 0, 0, 0, 4])

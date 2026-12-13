@@ -1,6 +1,6 @@
 """时段表核对工具的判定测试。"""
 
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from datetime import date
 import io
 import json
@@ -96,6 +96,15 @@ class NoFlowPreflightTests(unittest.TestCase):
         return audit_no_flow(schedule, plans or plan([60, 50]), cross, roads or road_info(),
                              date(2026, 12, 8), roads=[ROAD], static_rules=static or {})
 
+    def test_repeated_stage_number_requires_review_without_collapsing_order(self):
+        plans = plan([60, 50])
+        plans[ROAD]["2"][1]["stageNo"] = "1"
+        row = self.inspect(plans=plans)["slots"][0]
+        self.assertEqual(row["stage_chain"], ["1", "1"])
+        self.assertIn("阶段号重复", row["warning"])
+        self.assertEqual(row["status"], "blocked")
+        self.assertEqual(row["reason"], "direction_conflict")
+
     def test_cutovers_use_sequence_and_bounds_despite_missing_default(self):
         plans = plan([45, 50])
         plans[ROAD]["2"].reverse()
@@ -129,6 +138,24 @@ class NoFlowPreflightTests(unittest.TestCase):
         self.assertEqual(self.inspect(roads=info)["slots"][0]["bounds_program"], "3")
         conflict = road_info(min_pass_time=[10, 10], platform_max_pass_time=[25, 25])
         self.assertIn("minimum total green", self.inspect(roads=conflict)["slots"][0]["reason"])
+
+    def test_malformed_schedule_is_a_cli_input_error(self):
+        with tempfile.TemporaryDirectory() as folder:
+            args = []
+            for key, value in (("plans", plan([60, 50])), ("cross-info", CROSS), ("road-info", road_info())):
+                path = Path(folder) / key
+                path.write_text(json.dumps(value), encoding="utf-8")
+                args.extend(["--" + key, str(path)])
+            schedule = Path(folder) / "schedule"
+            args.extend(["--schedule", str(schedule)])
+            for bad in ({"1": {"00:00": 2}}, {"1": {"00:00": None}}, {"1": []}, []):
+                schedule.write_text(json.dumps({ROAD: bad}), encoding="utf-8")
+                for mode in ([], ["--no-flow-date", "2026-12-08"]):
+                    err = io.StringIO()
+                    with self.subTest(bad=bad, mode=mode), redirect_stderr(err), self.assertRaises(SystemExit) as failure:
+                        main(args + mode)
+                    self.assertEqual(failure.exception.code, 2)
+                    self.assertIn(ROAD, err.getvalue())
 
     def test_cli_uses_assigned_schedule_and_does_not_mutate_files(self):
         road = "1700269"

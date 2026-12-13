@@ -48,6 +48,18 @@ def load(path):
     return json.loads(Path(path).read_text(encoding="utf-8-sig"))
 
 
+def _validate_schedule(schedule):
+    for road, dispatch in schedule.items():
+        if not isinstance(dispatch, dict):
+            raise ValueError(f"{road} 调度配置必须是对象")
+        for number, table in dispatch.items():
+            if not isinstance(table, dict):
+                raise ValueError(f"{road} 调度 {number} 必须是时段表对象")
+            for start, token in table.items():
+                if not isinstance(token, str) or not token.partition("_")[0].isdigit():
+                    raise ValueError(f"{road} 调度 {number} {start} 必须使用方案号字符串")
+
+
 def _programs(road_info, road):
     config = road_info.get(road) or {}
     return {key: value for key, value in config.items()
@@ -171,6 +183,9 @@ def audit_no_flow(schedule, plans, cross_info, road_info, day, *, roads=None, st
                 row["reason"] = issues.get(start) or issues.get("schedule") or (
                     "missing_schedule" if not table else "no_period_at_midnight")
                 continue
+            # 顺序号必须唯一。重复放行由现场阶段链确认，不能直接删段或推断为错配。
+            if len(set(row["stage_chain"])) != len(row["stage_chain"]):
+                row["warning"] = "阶段号重复，请核对现场放行顺序"
             if not isinstance(programs, dict) or not programs or not all(isinstance(p, dict) for p in programs.values()):
                 row["reason"] = "invalid_road_info" if programs else "missing_road_info"
                 continue
@@ -220,6 +235,7 @@ def main(argv=None):
         data = [load(path) for path in (args.schedule, args.plans, args.cross_info, args.road_info)]
         if not all(isinstance(item, dict) for item in data):
             raise ValueError("所有配置顶层必须是 JSON 对象")
+        _validate_schedule(data[0])
         if args.no_flow_date:
             roads = {s.strip() for s in args.roads.split(",")} if args.roads is not None else None
             report = audit_no_flow(*data, args.no_flow_date, roads=roads)
