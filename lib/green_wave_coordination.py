@@ -4,6 +4,7 @@ from collections import defaultdict
 from copy import deepcopy
 import copy
 import statistics
+import threading
 from typing import Dict, List, Optional, Union
 from datetime import datetime
 import time
@@ -44,6 +45,7 @@ _ACTIVE_CORRIDOR_ID = ""
 _ACTIVE_CORRIDOR_CONFIG = None
 _GREEN_WAVE_STATE_MAP = {}
 _GREEN_WAVE_CONFIG_MAP = {}
+_CORRIDOR_SWITCH = threading.Lock()
 
 
 def _stage_indices(rid):
@@ -72,8 +74,12 @@ def _empty_state():
 
 def corridor_observation():
     """按一次读取的走廊编号取已保存状态，避免在切换中读到另一条走廊的全局量。"""
-    corridor = _ACTIVE_CORRIDOR_ID
-    state = _GREEN_WAVE_STATE_MAP.get(corridor)
+    with _CORRIDOR_SWITCH:
+        corridor = _ACTIVE_CORRIDOR_ID
+        state = _GREEN_WAVE_STATE_MAP.get(corridor)
+        if state is None and corridor not in _GREEN_WAVE_CONFIG_MAP:
+            # 旧入口直接操作活动状态，尚未登记独立走廊。
+            return corridor, _capture_active_state()
     return corridor, copy.deepcopy(state) if state else _empty_state()
 
 
@@ -156,10 +162,11 @@ def _activate_corridor_config(corridor_config):
         str(item["period_id"]): copy.deepcopy(item)
         for item in (config.get("periods") or [])
     }
-    _ACTIVE_CORRIDOR_ID = corridor_id
-    _ACTIVE_CORRIDOR_CONFIG = config
-    _GREEN_WAVE_CONFIG_MAP[corridor_id] = copy.deepcopy(config)
-    _restore_active_state(_GREEN_WAVE_STATE_MAP.get(corridor_id))
+    with _CORRIDOR_SWITCH:
+        _ACTIVE_CORRIDOR_ID = corridor_id
+        _ACTIVE_CORRIDOR_CONFIG = config
+        _GREEN_WAVE_CONFIG_MAP[corridor_id] = copy.deepcopy(config)
+        _restore_active_state(_GREEN_WAVE_STATE_MAP.get(corridor_id))
 
 
 def _reset_active_state_values():
