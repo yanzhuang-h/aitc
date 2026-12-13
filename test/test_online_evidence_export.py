@@ -8,10 +8,22 @@ import unittest
 from unittest.mock import patch
 
 from lib.data_ANS.experience_release import _canonical_hash
-from tools.check_online_learning import _export_evidence
+from tools.check_online_learning import _export_evidence, _changed_experience_targets
 
 
 class OnlineEvidenceExportTest(unittest.TestCase):
+    def test_positive_table_seconds_do_not_prove_an_experience_hit(self):
+        point = {"requested_flow": 3, "table_green_time": 30, "status": "matched_capacity_threshold"}
+        def verify(**changes):
+            candidate = {"status": "ok", "quality_passed": True, "selected_schedule_source": "new",
+                         "decisions": {"L": point}, **changes}
+            return _changed_experience_targets(candidate, {"L": {"30": [4]}}, {})
+        self.assertEqual(verify(), {"L": 30})
+        for attr in ({"quality_passed": False}, {"status": None}, {"selected_schedule_source": "legacy"}):
+            self.assertFalse(verify(**attr))
+        for status in ("fallback_missing_experience_points", "over_capacity_at_max_time", None):
+            self.assertFalse(verify(decisions={"L": dict(point, status=status)}))
+
     def test_links_updated_row_to_adoption_and_keeps_send_frame_counts_separate(self):
         road = "1700124"
         start = dt.datetime.fromisoformat("2026-11-19T16:05:00+08:00")
@@ -43,7 +55,8 @@ class OnlineEvidenceExportTest(unittest.TestCase):
 
             candidate = {"road_id": road, "batch_id": "batch", "runtime_mode": "new",
                          "selected_schedule_source": "new", "experience_road_sha256": _canonical_hash(table[road]),
-                         "decisions": {"U": {"requested_flow": 8, "table_green_time": 30}}}
+                         "quality_passed": True, "status": "ok",
+                         "decisions": {"U": {"requested_flow": 8, "table_green_time": 30, "status": "matched_capacity_threshold"}}}
             (root / "flow_time_allocator_2026-11-19.jsonl").write_text(
                 "\n".join(json.dumps({**candidate, "batch_id": batch, "observed_at": t.isoformat()}) for batch, t in (
                     ("before-release", start), ("batch", start + dt.timedelta(minutes=2)), ("outside", end),
@@ -51,12 +64,13 @@ class OnlineEvidenceExportTest(unittest.TestCase):
                 encoding="utf8",
             )
             unchanged = {**candidate, "batch_id": "unchanged", "observed_at": (start + dt.timedelta(minutes=3)).isoformat(),
-                         "decisions": {"U": {"requested_flow": 10, "table_green_time": 31}}}
+                         "decisions": {"U": {"requested_flow": 10, "table_green_time": 31, "status": "matched_capacity_threshold"}}}
             with (root / "flow_time_allocator_2026-11-19.jsonl").open("a", encoding="utf8") as log:
                 log.write(json.dumps(unchanged) + "\n")
             decision = root / "server.log"
             decision.write_text("INFO " + json.dumps({"event": "aitc.decision", "intersection_id": road,
                 "batch_id": "batch", "status": "published", "plan_sha256": _canonical_hash(plan),
+                "flow_dispatch": {"mode": "reference"},
                 "safety_report": {"safety_status": "valid"}}), encoding="utf8")
             send = {"additional": {"tlLogic": plan}}
             batched = {**send, "AITC_DECISION_BATCH_ID": "batch", "AITC_EXPERIENCE_PROVENANCE": {"release_id": "active"}}
@@ -93,6 +107,8 @@ class OnlineEvidenceExportTest(unittest.TestCase):
         self.assertEqual(batches["candidate_sources"], {"new": 1})
         self.assertEqual(batches["safety_statuses"], {"valid": 1})
         self.assertEqual(batches["changed_experience_candidate_batches"], 1)
+        self.assertEqual(batches["dispatch_modes_after_changed_hit"], {"reference": 1})
+        self.assertEqual(report["latest_send"]["decision"]["changed_experience_targets"], {"U": 30})
 
     def test_joins_latest_send_by_batch_when_different_decisions_share_the_same_plan(self):
         road = "1700311"
