@@ -37,7 +37,7 @@ class ExperiencePublicationConsistencyTests(unittest.TestCase):
             str(self.manifest), require_manifest=True,
         )
 
-    def interrupt_second_publication(self):
+    def interrupt_manifest_write(self, operation):
         original_write = release._write_json_atomic
         def fail_manifest(path, data):
             if str(path) == str(self.manifest):
@@ -45,10 +45,10 @@ class ExperiencePublicationConsistencyTests(unittest.TestCase):
             return original_write(path, data)
         with mock.patch.object(release, "_write_json_atomic", side_effect=fail_manifest):
             with self.assertRaisesRegex(OSError, "interrupted"):
-                self.activate(self.second)
+                operation()
 
     def test_manifest_interruption_is_recovered_with_original_rollback_snapshot(self):
-        self.interrupt_second_publication()
+        self.interrupt_manifest_write(lambda: self.activate(self.second))
         self.assertEqual(json.loads(self.active.read_text()), self.second)
         self.assertNotEqual(json.loads(self.manifest.read_text())["active_sha256"],
                             release._canonical_hash(self.second))
@@ -62,8 +62,98 @@ class ExperiencePublicationConsistencyTests(unittest.TestCase):
         release.rollback_experience_table(str(self.active), str(self.manifest), str(self.cross))
         self.assertEqual(json.loads(self.active.read_text()), self.first)
 
+    def rollback(self):
+        return release.rollback_experience_table(
+            str(self.active), str(self.manifest), str(self.cross),
+        )
+
+    def test_rollback_removes_new_road_from_online_cache_and_restores_provenance(self):
+        from lib.data_ANS.experience_reader import load_experience_table
+
+        first_manifest = json.loads(self.manifest.read_text())
+        cross = json.loads(self.cross.read_text())
+        cross["1700087"] = cross["1700240"]
+        self.cross.write_text(json.dumps(cross))
+        second = {**self.second, "1700087": self.second["1700240"]}
+        release.activate_validated_experience_table(
+            second, str(self.active), str(self.cross), str(self.versions),
+            required_road_ids=sorted(second), release_kind="daily_experience_pool",
+            allow_legacy_records=True,
+        )
+        before = json.loads(self.manifest.read_text())
+        # 线上旧清单只有前表的指纹，没有独立保存前表的校验选项。
+        before.pop("rollback_validation_options", None)
+        self.manifest.write_text(json.dumps(before))
+        self.assertIn("1700087", load_experience_table(online_path=self.active))
+
+        result = self.rollback()
+
+        self.assertEqual(result["removed_online_road_ids"], ["1700087"])
+        self.assertEqual(load_experience_table(online_path=self.active), self.first)
+        self.assertEqual(load_experience_table(online_path=self.active, road_id="1700087"), {})
+        restored = json.loads(self.manifest.read_text())
+        self.assertEqual(restored["release_id"], first_manifest["release_id"])
+        self.assertEqual(restored["active_sha256"], first_manifest["active_sha256"])
+        self.assertEqual(json.loads(Path(restored["version_path"]).read_text()), self.first)
+        self.assertEqual(restored["previous_release_id"], before["release_id"])
+        self.assertEqual(restored["previous_sha256"], before["active_sha256"])
+        self.assertEqual(json.loads(Path(restored["rollback_version_path"]).read_text()), second)
+        self.assertEqual(restored["validation_options"]["required_road_ids"], ["1700240"])
+        self.assertTrue(self.rollback()["unchanged"])
+        self.assertEqual(json.loads(self.manifest.read_text()), restored)
+
+    def test_rollback_rejects_bad_digest_stale_manifest_or_missing_config_before_writing(self):
+        self.activate(self.second)
+        original = json.loads(self.manifest.read_text())
+        backup = Path(original["rollback_version_path"])
+        original_cross = self.cross.read_bytes()
+        for fault in ("swapped", "stale", "unverified", "missing_cross", "bad_structure", "bad_json"):
+            with self.subTest(fault=fault):
+                manifest = original.copy()
+                self.cross.write_bytes(original_cross)
+                self.active.write_text(json.dumps(self.second))
+                backup.write_text(json.dumps(self.first))
+                if fault == "swapped":
+                    backup.write_text(json.dumps(self.second))
+                elif fault == "stale":
+                    self.active.write_text(json.dumps(self.first))
+                elif fault == "unverified":
+                    manifest.pop("previous_sha256")
+                elif fault == "missing_cross":
+                    self.cross.unlink()
+                elif fault == "bad_json":
+                    backup.write_text("{")
+                else:
+                    broken = {"1700240": {"U": {"60": [0, 3]}}}
+                    backup.write_text(json.dumps(broken))
+                    manifest["previous_sha256"] = release._canonical_hash(broken)
+                self.manifest.write_text(json.dumps(manifest))
+                before = self.active.read_bytes(), self.manifest.read_bytes()
+                with self.assertRaises(release.ExperienceReleaseError):
+                    self.rollback()
+                self.assertEqual((self.active.read_bytes(), self.manifest.read_bytes()), before)
+
+    def test_rollback_keeps_previous_strict_lane_validation(self):
+        release.activate_validated_experience_table(
+            self.second, str(self.active), str(self.cross), str(self.versions),
+            allow_legacy_records=True,
+        )
+        self.cross.write_text(json.dumps({"1700240": {"LaneNo": {"U": {"2": "1B"}}}}))
+        with self.assertRaisesRegex(release.ExperienceReleaseError, "configured lanes"):
+            self.rollback()
+        self.assertEqual(json.loads(self.active.read_text()), self.second)
+
+    def test_interrupted_rollback_recovers_once_without_reactivating_withdrawn_table(self):
+        self.activate(self.second)
+        self.interrupt_manifest_write(self.rollback)
+        self.assertTrue(self.rollback()["unchanged"])
+        self.assertEqual(json.loads(self.active.read_text()), self.first)
+        self.assertEqual(json.loads(self.manifest.read_text())["active_sha256"],
+                         release._canonical_hash(self.first))
+        self.assertFalse(Path(str(self.manifest) + ".pending").exists())
+
     def test_release_preview_does_not_repair_or_modify_pending_metadata(self):
-        self.interrupt_second_publication()
+        self.interrupt_manifest_write(lambda: self.activate(self.second))
         pending = Path(str(self.manifest) + ".pending")
         before = (self.active.read_bytes(), self.manifest.read_bytes(), pending.read_bytes())
         candidate, selection, completion = [self.root / name for name in
