@@ -3,12 +3,15 @@ import os
 import tempfile
 
 
-def read_json_object(path):
-    if not os.path.exists(path):
+def read_json_object(path, *, object_pairs_hook=None):
+    # exists() 也会在无权限或软链接断开时返回 False，不能据此新建空表。
+    try:
+        os.lstat(path)
+    except FileNotFoundError:
         return {}
 
     with open(path, "r", encoding="utf-8-sig") as file:
-        data = json.load(file)
+        data = json.load(file, object_pairs_hook=object_pairs_hook)
 
     if not isinstance(data, dict):
         raise ValueError(f"{os.path.basename(path)} must contain a JSON object")

@@ -218,6 +218,65 @@ class ConfigApiTestCase(unittest.TestCase):
         )
         self.assertEqual(len(body["rid_list"]), 1)
 
+    def test_online_config_add_and_delete_preserve_other_roads(self):
+        first = {"1100308": [{"rid": "original", "direction": "R", "note": "keep"}]}
+        payload = {"Cross_id": "1100309", "rid_list": [{"rid": "second", "direction": "L"}]}
+        self.online_path.write_text(json.dumps(first), encoding="utf-8-sig")
+        status, result = self._post("/online_intersection_config/update", payload)
+        self.assertEqual(status, 200)
+        self.assertTrue(result["saved"])
+        self.assertEqual(json.loads(self.online_path.read_text(encoding="utf-8")),
+                         {**first, "1100309": payload["rid_list"]})
+        status, result = config_api.handle_config_request("DELETE", "/online_intersection_config/1100309")
+        self.assertEqual(status, 200)
+        self.assertTrue(result["deleted"])
+        self.assertEqual(json.loads(self.online_path.read_text(encoding="utf-8")), first)
+
+    def _assert_online_unreadable(self):
+        route = "/online_intersection_config"
+        payload = {"Cross_id": "1100308", "rid_list": [{"rid": "new", "direction": "R"}]}
+        requests = [
+            ("POST", route + "/update", payload),
+            ("POST", route + "/update", dict(payload, dry_run=True)),
+            ("DELETE", route + "/1100308", None),
+            ("GET", route, None),
+            ("GET", route + "?Cross_id=1100308", None),
+        ]
+        with mock.patch.object(online_intersection_config, "write_json_object") as writer:
+            for method, path, body in requests:
+                with self.subTest(method=method, path=path):
+                    status, result = config_api.handle_config_request(method, path, body)
+                    self.assertGreaterEqual(status, 400)
+                    self.assertEqual(result["status"], "error")
+                    self.assertFalse(result["saved"])
+                    self.assertIn("RID", result["reason"])
+            writer.assert_not_called()
+
+    def test_online_config_corruption_cannot_be_silently_replaced(self):
+        for raw in (
+            b'{"1100308":', b'\xff', b'[]', b'{"bad": []}',
+            b'{"1100308":[],"1100309":null}',
+            b'{"1100308":[{"rid":"x"}]}',
+            b'{"1100308":[{"rid":"x","direction":["L"]}]}',
+            b'{"1100308":[],"1100308":[]}',
+            b'{"1100308":[{"rid":"x","direction":"L"},{"rid":"x","direction":"R"}]}',
+        ):
+            with self.subTest(raw=raw):
+                self.online_path.write_bytes(raw)
+                self._assert_online_unreadable()
+                self.assertEqual(self.online_path.read_bytes(), raw)
+
+    def test_online_config_io_errors_are_not_a_missing_file(self):
+        self.online_path.write_bytes(b'{"1100308":[]}')
+        with mock.patch("builtins.open", side_effect=PermissionError("denied")):
+            self._assert_online_unreadable()
+        self.assertEqual(self.online_path.read_bytes(), b'{"1100308":[]}')
+
+    def test_online_config_broken_link_is_not_a_first_install(self):
+        self.online_path.symlink_to(self.online_path.with_suffix(".missing"))
+        self._assert_online_unreadable()
+        self.assertTrue(self.online_path.is_symlink())
+
     def test_online_config_rejects_empty_direction(self):
         payload = {"Cross_id": "1100308", "rid_list": [{"rid": "x", "direction": ""}]}
         status, body = self._post("/online_intersection_config/update", payload)

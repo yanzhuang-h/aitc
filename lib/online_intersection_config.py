@@ -10,15 +10,19 @@
 """
 
 import copy
-import json
 import os
-import tempfile
+import threading
 
 from lib._local_json_store import read_json_object, write_json_object
 
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 ONLINE_CONFIG_PATH = os.path.join(BASE_DIR, "online_intersection_config.json")
+_write_lock = threading.Lock()
+
+
+class OnlineConfigReadError(ValueError):
+    """现有 RID 配置不可读，不能按空表处理。"""
 
 
 def _normalize_cross_id(value):
@@ -39,6 +43,8 @@ def _normalize_rid_list(value):
     for index, item in enumerate(value):
         if not isinstance(item, dict):
             raise ValueError(f"rid_list[{index}] must be a JSON object")
+        if any(isinstance(item.get(key), (dict, list, bool)) for key in ("rid", "direction")):
+            raise ValueError(f"rid_list[{index}] invalid rid or direction")
         rid = str(item.get("rid", "") or "").strip()
         direction = str(item.get("direction", "") or "").strip()
         if not rid:
@@ -57,11 +63,33 @@ def _file_label():
 
 
 def load_online_overrides():
-    """读取 online 覆盖配置；文件不存在时返回空表。"""
+    """供 Lambdas 运行时读取，异常时沿用内置映射。"""
     try:
         return read_json_object(ONLINE_CONFIG_PATH)
     except (OSError, ValueError):
         return {}
+
+
+def _unique_keys(pairs):
+    data = dict(pairs)
+    if len(data) != len(pairs):
+        raise ValueError("duplicate JSON key")
+    return data
+
+
+def _read_for_api():
+    # 更新和删除都会重写全表。逐口校验但保留原字段，避免覆盖其他路口的配置。
+    try:
+        data = read_json_object(ONLINE_CONFIG_PATH, object_pairs_hook=_unique_keys)
+        for cross_id, rows in data.items():
+            if _normalize_cross_id(cross_id) != cross_id:
+                raise ValueError("invalid Cross_id")
+            _normalize_rid_list(rows)
+        return data
+    except OSError as error:
+        raise OnlineConfigReadError(f"RID 配置读取失败 ({type(error).__name__})") from error
+    except ValueError as error:
+        raise OnlineConfigReadError(f"RID 配置格式错误，{error}") from error
 
 
 def _default_rows(cross_id):
@@ -78,7 +106,7 @@ def _default_rows(cross_id):
 
 def get_online_config(cross_id):
     cross_id = _normalize_cross_id(cross_id)
-    data = load_online_overrides()
+    data = _read_for_api()
     rows = data.get(cross_id)
     if rows is None:
         rows = _default_rows(cross_id)
@@ -91,7 +119,7 @@ def get_online_config(cross_id):
 
 
 def list_online_configs():
-    data = load_online_overrides()
+    data = _read_for_api()
     cross_ids = set(data)
     try:
         from Lambdas import intersection_to_rid_lambda
@@ -120,10 +148,11 @@ def validate_and_save_online_config(payload, dry_run=False):
         cross_id = _normalize_cross_id(payload.get("Cross_id"))
         rid_list = _normalize_rid_list(payload.get("rid_list"))
 
-        if not dry_run:
-            data = load_online_overrides()
-            data[cross_id] = rid_list
-            write_json_object(ONLINE_CONFIG_PATH, data)
+        with _write_lock:
+            data = _read_for_api()
+            if not dry_run:
+                data[cross_id] = rid_list
+                write_json_object(ONLINE_CONFIG_PATH, data)
 
         return {
             "code": 0,
@@ -138,7 +167,7 @@ def validate_and_save_online_config(payload, dry_run=False):
                 "frontend_target": "refresh detail table from response.rid_list",
             },
         }
-    except Exception as error:
+    except (OSError, ValueError) as error:
         return {
             "code": 1,
             "status": "error",
@@ -150,11 +179,12 @@ def validate_and_save_online_config(payload, dry_run=False):
 def delete_online_config(cross_id, dry_run=False):
     try:
         cross_id = _normalize_cross_id(cross_id)
-        data = load_online_overrides()
-        existed = cross_id in data
-        if existed and not dry_run:
-            del data[cross_id]
-            write_json_object(ONLINE_CONFIG_PATH, data)
+        with _write_lock:
+            data = _read_for_api()
+            existed = cross_id in data
+            if existed and not dry_run:
+                del data[cross_id]
+                write_json_object(ONLINE_CONFIG_PATH, data)
 
         return {
             "code": 0,
@@ -164,7 +194,7 @@ def delete_online_config(cross_id, dry_run=False):
             "Cross_id": cross_id,
             "file": _file_label(),
         }
-    except Exception as error:
+    except (OSError, ValueError) as error:
         return {
             "code": 1,
             "status": "error",

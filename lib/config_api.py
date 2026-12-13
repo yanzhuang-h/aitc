@@ -105,7 +105,12 @@ def _handle_get(segments, query):
     if resource == "intersection_schedule":
         return _schedule_get(segments, query)
     if resource == "online_intersection_config":
-        return _online_get(segments, query)
+        try:
+            return _online_get(segments, query)
+        except online_config.OnlineConfigReadError as error:
+            return 500, _error(error)
+        except ValueError as error:
+            return 400, _error(error)
     if resource == "floating_value":
         return 404, _error("floating_value only supports POST validate/update")
     return 404, _error("unknown config resource")
