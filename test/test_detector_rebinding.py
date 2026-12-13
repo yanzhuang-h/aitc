@@ -179,3 +179,70 @@ class DetectorRebindingTests(unittest.TestCase):
         self.pipeline._current_cross_info()
         self.assertIsNone(warehouse.flow_permission(ROAD, batch))
         self.assertFalse(PeriodDispatchGuard(warehouse.flow_permission).allows(frame, batch))
+
+    def test_foreign_cross_id_cannot_keep_invalidated_events_and_new_overflow_is_recorded(self):
+        for payload in (passage("110310"), {"jtll_ddbh": "110310", "start_time": FIXED_TIME * 1000,
+                                           "car_nums": []}):
+            self.ingest({**payload, "Cross_id": NEIGHBOR})
+        self.ingest(passage("110030"))
+        self.assertEqual(len(self.hub.query(NEIGHBOR, kind=DataKind.FLOW).events), 2)
+        self.assertEqual(len(self.hub.query(NEIGHBOR, kind=DataKind.QUEUE).events), 1)
+        self.data[ROAD]["jtll_ddbh"] = {"990310": "U", "110309": "L"}
+        write_json_object(self.cross, self.data)
+        self.pipeline._current_cross_info()
+        events = self.hub.query(NEIGHBOR, kind=DataKind.FLOW).events
+        self.assertEqual([e.payload["jtll_ddbh"] for e in events], ["110030"])
+        self.assertFalse(self.hub.query(NEIGHBOR, kind=DataKind.QUEUE).events)
+        self.assertEqual(self.hub.overflow_warning_map[ROAD], {})
+        alert = {"jtll_ddbh": "990310", "distance": 17, "ts": FIXED_TIME * 1000}
+        self.ingest(alert)
+        self.assertEqual(self.hub.overflow_warning_map[ROAD], {"U": alert})
+        self.assertEqual(len(self.hub.query(ROAD, kind=DataKind.OVERFLOW_WARNING).events), 1)
+
+    def test_bad_first_layout_drops_preexisting_coordinate_state(self):
+        del self.data[ROAD]["jtll_ddbh"]
+        write_json_object(self.cross, self.data)
+        seed = {"flow_dispatch": {"mode": "observed_flow"}}
+        with patch.dict(Lambdas.map_lambda, {ROAD: seed}), acceptance_application() as (app, _):
+            self.assertEqual(app.datahub.detector_status["issues"][ROAD], "invalid_cross_info")
+            self.assertEqual(app.decision_pipeline.last_coordinate_set[ROAD], {})
+
+    def test_pending_publication_cannot_restore_permission_after_rebind(self):
+        warehouse = self.pipeline.result_warehouse
+        ready, release, switching = Event(), Event(), Event()
+        original = warehouse.replace
+
+        def publish(*args, **kwargs):
+            ready.set()
+            if not release.wait(5):
+                raise TimeoutError("publish was never released")
+            original(*args, **kwargs)
+
+        def refresh():
+            switching.set()
+            self.pipeline._current_cross_info()
+
+        for detector in ("110310", "110309"):
+            self.ingest(passage(detector))
+        with patch.object(warehouse, "replace", side_effect=publish), ThreadPoolExecutor(2) as executor:
+            batch = executor.submit(self.pipeline.run_once)
+            try:
+                self.assertTrue(ready.wait(10))
+                old = self.data[ROAD]["jtll_ddbh"]
+                self.data[ROAD]["jtll_ddbh"] = {"990310": "U", "110309": "L"}
+                write_json_object(self.cross, self.data)
+                switch = executor.submit(refresh)
+                self.assertTrue(switching.wait(5))
+                with self.assertRaises(TimeoutError):
+                    switch.result(timeout=0.15)
+            finally:
+                release.set()
+            frames = batch.result(timeout=5)
+            switch.result(timeout=5)
+        frame = next(p for p in frames if p["additional"]["tlLogic"]["id"] == ROAD)
+        _, batch_id = warehouse.snapshot_with_batch()
+        self.assertIsNone(warehouse.flow_permission(ROAD, batch_id))
+        self.data[ROAD]["jtll_ddbh"] = old
+        write_json_object(self.cross, self.data)
+        self.pipeline._current_cross_info()
+        self.assertFalse(PeriodDispatchGuard(warehouse.flow_permission).allows(frame, batch_id))

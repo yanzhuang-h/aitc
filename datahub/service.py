@@ -19,7 +19,7 @@ from .classifier import ClassifiedData, DataKind, DataSource, classify_data
 from .coordination_input import CorridorInputs
 from .contracts import CONTRACTS, validate_contract
 from .controller_heartbeat import ControllerHeartbeatMonitor
-from .memory.short_term import ShortTermMemory
+from .memory.short_term import ShortTermMemory, detector_id
 from .traffic_adapters import snapshot_from_legacy
 from .traffic_schemas import RawTrafficEvent, TrafficDataView, TrafficSnapshot, TrafficSource
 
@@ -109,7 +109,8 @@ class TrafficDataHub(LoggingMixin):
         routes, issues = platform_detectors(roads, source or {}, current, self.lambdas.aibi_to_xinkongji)
         active = {road: source[road] for road in roads - issues.keys()}
         hashes = {road: sensor_layout_digest(config) for road, config in active.items()}
-        changed = {road for road in roads if hashes.get(road) != self._layout_hashes.get(road)}
+        changed = {road for road in roads if not self.detector_status
+                   or hashes.get(road) != self._layout_hashes.get(road)}
         invalidated = {key for mapping in (current, routes) for key, (road, _) in mapping.items()
                        if road in changed}
         # 首次装配发生在开放接收入口之前。后续只重置受影响的活动窗口，保留历史记录。
@@ -119,10 +120,12 @@ class TrafficDataHub(LoggingMixin):
                 for road in changed:
                     if self.overflow_warning_map is not None:
                         self.overflow_warning_map[road] = {}
-                    if road in self._events:
-                        keep = (event for event in self._events[road] if event.kind not in
-                                (DataKind.FLOW, DataKind.QUEUE, DataKind.OVERFLOW_WARNING))
-                        self._events[road] = deque(keep, maxlen=self.event_limit)
+                # 显式 Cross_id 优先于设备归属，旧设备事件也可能位于其他路口或未解析队列。
+                kinds = (DataKind.FLOW, DataKind.QUEUE, DataKind.OVERFLOW_WARNING)
+                for road, events in self._events.items():
+                    keep = (event for event in events if event.kind not in kinds or
+                            (road not in changed and detector_id(event.payload) not in invalidated))
+                    self._events[road] = deque(keep, maxlen=self.event_limit)
             # 只为变化的设备换代。即使落盘期间发生 A → B → A，旧记录也不能重入活动窗口。
             self._detector_revisions = {
                 key: object() if key in invalidated else self._detector_revisions.get(key)
@@ -179,9 +182,8 @@ class TrafficDataHub(LoggingMixin):
 
     def detector_at_receipt(self, data) -> DetectorBinding | None:
         """落盘前记录归属和代数。写文件、存仓均在锁外执行。"""
-        try:
-            detector = int(data.get("jtll_ddbh"))
-        except (TypeError, ValueError, OverflowError):
+        detector = detector_id(data)
+        if detector is None:
             return None
         with self._ingest_lock:
             location = self._get_lambdas_attr("location_to_intersection_lambda", {}).get(detector)
@@ -415,11 +417,7 @@ class TrafficDataHub(LoggingMixin):
         elif event.kind == DataKind.BOYAN:
             location = self._lookup(self._get_lambdas_attr("boyan_device_to_location", {}), data.get("deviceId"))
         else:
-            try:
-                detector_id = int(data.get("jtll_ddbh"))
-            except (TypeError, ValueError, OverflowError):
-                return []
-            location = self._get_lambdas_attr("location_to_intersection_lambda", {}).get(detector_id)
+            location = self._get_lambdas_attr("location_to_intersection_lambda", {}).get(detector_id(data))
         return [self._canonical_id(location[0])] if location else []
 
     @staticmethod

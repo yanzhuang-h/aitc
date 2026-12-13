@@ -9,6 +9,7 @@ import copy
 import json
 import logging
 import os
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from contextvars import copy_context
@@ -93,11 +94,17 @@ class PeriodicDecisionPipeline(LoggingMixin):
         self.logger = logger
         self.control_snapshot_enabled = control_snapshot_enabled
         self.control_snapshot_dir = os.fspath(control_snapshot_dir)
+        # 映射切换、上批许可撤回和本批发布须按同一顺序完成。收数、发送与查询不取此锁。
+        self._batch_lock = threading.RLock()
         self.last_coordinate_set = copy.deepcopy(self.lambdas.map_lambda)
         if self.datahub is not None and self.datahub.refresh_platform_detectors:
             self._current_cross_info()
 
     def _current_cross_info(self):
+        with self._batch_lock:
+            return self._refresh_cross_info()
+
+    def _refresh_cross_info(self):
         try:
             source = load_json_cached(CROSS_INFO_PATH)
         except (OSError, ValueError, TypeError) as error:
@@ -119,6 +126,10 @@ class PeriodicDecisionPipeline(LoggingMixin):
 
     def run_once(self) -> list[dict[str, Any]]:
         """聚合当前窗口数据，执行路口决策并更新结果仓库。"""
+        with self._batch_lock:
+            return self._run_locked()
+
+    def _run_locked(self):
         batch_id = uuid4().hex
         traces = {
             road: DecisionTrace(batch_id=batch_id, intersection_id=road,

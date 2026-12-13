@@ -55,8 +55,6 @@ def platform_detectors(roads, cross_info, current, aliases):
         try:
             cross = _normalize_cross_info({"cross_info": cross_info.get(road)})
             detectors = cross["jtll_ddbh"]
-            if any(str(int(key)) != key for key in detectors):
-                raise ValueError("检测器编号须使用规范数字")
         except (ValueError, TypeError, OverflowError):
             issues[road] = "invalid_cross_info"
             continue

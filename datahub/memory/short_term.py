@@ -27,6 +27,14 @@ DEFAULT_WINDOW_SECONDS: dict[DataKind, int] = {
 }
 
 
+def detector_id(data):
+    """与运行时的设备映射键一致，缺失或非法编号不匹配任何设备。"""
+    try:
+        return int(data.get("jtll_ddbh"))
+    except (TypeError, ValueError, OverflowError):
+        return None
+
+
 @dataclass(slots=True)
 class WindowItem:
     """短期记忆中的一条带时间数据。"""
@@ -66,15 +74,11 @@ class ShortTermMemory:
 
     def discard_detectors(self, detectors: set[int]) -> None:
         """映射切换时，旧窗口中相关的过车和排队都不得重归属。"""
-        def keep(item):
-            try:
-                return int(item.data["jtll_ddbh"]) not in detectors
-            except (KeyError, TypeError, ValueError, OverflowError):
-                return True
-
         with self._lock:
             for kind in (DataKind.FLOW, DataKind.QUEUE):
-                self._items[kind] = deque(filter(keep, self._items[kind]))
+                self._items[kind] = deque(
+                    item for item in self._items[kind] if detector_id(item.data) not in detectors
+                )
 
     def clear_expired(self, kind: DataKind | None = None) -> None:
         """清理指定类型或全部类型的过期数据。"""

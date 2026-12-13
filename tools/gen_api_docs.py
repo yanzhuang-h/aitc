@@ -37,9 +37,14 @@ INTERFACES = [
         "method": "GET",
         "path": "/health",
         "params": "无",
-        "desc": "检查服务运行状态与数据质量",
+        "desc": "检查服务运行状态与数据质量。启用检测器热更新时，data_quality.platform_detectors "
+                "提供有效映射摘要、异常路口和未登记路口。映射状态可为 active、partial、read_error。"
+                "registration_requires_restart 表示变更路口登记范围需要重启。",
         "req": "无",
-        "resp": '{"status":"running","service":"aitc_runtime_http","radar_cache_size":0,"data_quality":{"total_issues":0,"issues_by_kind":{},"recent_issues":[]}}',
+        "resp": '{"status":"running","service":"aitc_runtime_http","radar_cache_size":0,'
+                '"data_quality":{"total_issues":0,"issues_by_kind":{},"recent_issues":[],'
+                '"platform_detectors":{"status":"active","active_roads":99,"active_layout_sha256":"<SHA-256>",'
+                '"issues":{},"unregistered_roads":[],"registration_requires_restart":true}}}',
     },
     {
         "name": "前端页面",

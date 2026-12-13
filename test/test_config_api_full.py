@@ -144,6 +144,17 @@ class ConfigApiTestCase(unittest.TestCase):
         self.assertTrue(body["deleted"])
         self.assertEqual(json.loads(self.road_path.read_text(encoding="utf-8")), {})
 
+    def test_noncanonical_detector_ids_rejected_before_save(self):
+        for mapping in ({"00123": "U"}, {"123": "U", " 123 ": "D"}):
+            payload = {"Cross_id": "1700344", "cross_info": {**_cross_info(), "jtll_ddbh": mapping}}
+            for action in ("validate", "update"):
+                with self.subTest(mapping=mapping, action=action):
+                    status, body = self._post(f"/cross_info_config/{action}", payload)
+                    self.assertEqual(status, 400)
+                    self.assertIn("jtll_ddbh", body["reason"])
+                    self.assertFalse(body["saved"])
+                    self.assertFalse(self.cross_path.exists())
+
     def test_cross_info_validate_update_and_code_config(self):
         payload = {
             "Cross_id": "1300229",

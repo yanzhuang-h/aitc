@@ -72,10 +72,12 @@ def _normalize_jtll(value):
     normalized = {}
     for detector_id, direction in value.items():
         detector_key = _normalize_key(detector_id, "cross_info.jtll_ddbh")
-        if not detector_key.isdigit():
+        if not detector_key.isdecimal() or str(int(detector_key)) != detector_key:
             raise ValueError(
-                f"jtll_ddbh detector id must be numeric: {detector_key}"
+                f"jtll_ddbh detector id must be numeric without leading zeroes: {detector_key}"
             )
+        if detector_key in normalized:
+            raise ValueError(f"duplicate jtll_ddbh detector id: {detector_key}")
         direction_key = str(direction).upper()
         if direction_key not in _DIRECTIONS:
             raise ValueError(
