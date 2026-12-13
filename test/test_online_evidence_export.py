@@ -163,6 +163,19 @@ class OnlineEvidenceExportTest(unittest.TestCase):
 
 
 class ConnectionEvidenceTest(unittest.TestCase):
+    def test_midnight_log_delay_keeps_socket_day_and_separate_log_clock(self):
+        from datahub.output_store import FileRuntimeOutputStore
+        from infra.send_evidence import sent_timestamp
+
+        at = dt.datetime.fromisoformat("2026-12-09T23:59:59.500+08:00").timestamp()
+        with TemporaryDirectory() as folder, patch("datahub.output_store.time.time", return_value=at + 2):
+            path = FileRuntimeOutputStore(folder).write("send", {"AITC_SOCKET_SENT_AT_MS": int(at * 1000)})
+            row = json.loads(path.read_text())
+        self.assertEqual(path.name, "2026-12-09_send.txt")
+        self.assertEqual(row["AITC_SYS_TS"], int(at + 2))
+        self.assertEqual(sent_timestamp(row), at)
+        self.assertEqual(sent_timestamp({"AITC_SYS_TS": 10}), 10)
+
     def test_same_second_multiple_connections_or_repeated_log_is_not_rebroadcast(self):
         from infra.send_evidence import SendEvidence
 

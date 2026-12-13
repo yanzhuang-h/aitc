@@ -11,6 +11,8 @@ import time
 from typing import Any
 
 from app.paths import LOGS_DIR
+from infra.send_evidence import socket_timestamp
+from zoneinfo import ZoneInfo
 
 
 class FileRuntimeOutputStore:
@@ -24,7 +26,9 @@ class FileRuntimeOutputStore:
 
     def write(self, category: str, data: dict[str, Any] | str, *, timestamp_line: bool = False) -> Path:
         text = self._serialize(data)
-        path = self._path_for(category)
+        # 即使写日志跨了午夜，新 send 仍归到实际 socket 写入日。
+        stamp = socket_timestamp(data) if category == "send" and isinstance(data, dict) else None
+        path = self._path_for(category, stamp)
         if category == "send" and not timestamp_line:
             self._append_send(path, (text + "\n").encode("utf-8"))
             return path
@@ -55,10 +59,11 @@ class FileRuntimeOutputStore:
             json.dump({"EXP": exp_list}, file, ensure_ascii=False, indent=4)
         return path
 
-    def _path_for(self, category: str) -> Path:
+    def _path_for(self, category: str, stamp=None) -> Path:
         directory = self.root / category
         directory.mkdir(parents=True, exist_ok=True)
-        return directory / f"{datetime.now().strftime('%Y-%m-%d')}_{category}.txt"
+        day = datetime.fromtimestamp(stamp, ZoneInfo("Asia/Shanghai")) if stamp is not None else datetime.now()
+        return directory / f"{day:%Y-%m-%d}_{category}.txt"
 
     @staticmethod
     def _serialize(data: dict[str, Any] | str) -> str:

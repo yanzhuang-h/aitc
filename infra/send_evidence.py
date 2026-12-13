@@ -3,6 +3,18 @@
 from collections import defaultdict
 
 
+def socket_timestamp(row):
+    """发送时刻优先使用成功写入 socket 后的时钟。旧日志仅有记录时间。"""
+    ms = row.get("AITC_SOCKET_SENT_AT_MS")
+    if type(ms) is int and 0 < ms < 253402214400000:
+        return ms / 1000
+    return None
+
+
+def sent_timestamp(row):
+    return socket_timestamp(row) or row.get("AITC_SYS_TS")
+
+
 class SendEvidence:
     """同一批次、同一帧，区分多订阅者和同连接跨广播重发。"""
 

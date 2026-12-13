@@ -83,7 +83,9 @@ class ResultSenderTest(unittest.TestCase):
     def test_send_batch_marks_disconnected_client(self) -> None:
         sock = _BrokenSocket()
         sender = ResultSender(writer=_Writer())
-        disconnected = sender.send_batch([sock], [{"cross_id": "1300068"}])
+        with self.assertLogs("datahub.result_sender", level="WARNING") as logs:
+            disconnected = sender.send_batch([sock], [{"cross_id": "1300068"}])
+        self.assertIn("cross_id=1300068 status=unknown_partial_write", logs.output[0])
         self.assertEqual(disconnected, [sock])
 
     def test_audit_failure_handles_missing_logic_once_per_batch(self):

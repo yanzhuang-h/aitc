@@ -14,6 +14,8 @@ from typing import Any
 class ResultSender:
     """只负责把结果发给客户端并记录发送日志。"""
 
+    supports_connection_ids = True
+
     def __init__(self, writer: Any | None = None, logger: Any | None = None,
                  *, frame_allowed: Callable[[dict, str | None], bool] | None = None,
                  select_frame: Callable[[dict, str | None], dict | None] | None = None) -> None:
@@ -56,8 +58,13 @@ class ResultSender:
                     client_socket.sendall(data)
                 except OSError as error:
                     disconnected.append(client_socket)
-                    logger.warning("客户端发送失败，已标记移除 batch_id=%s broadcast_id=%s connection_id=%s error=%s",
-                                   batch_id, broadcast_id, connection, error)
+                    # sendall 抛错时无法判断对端已收多少字节，不能计入成功发送日志。
+                    additional = selected.get("additional")
+                    logic = additional.get("tlLogic") if isinstance(additional, Mapping) else None
+                    road = logic.get("id") if isinstance(logic, Mapping) else selected.get("cross_id")
+                    logger.warning("客户端发送失败，已标记移除 batch_id=%s broadcast_id=%s connection_id=%s "
+                                   "cross_id=%s status=unknown_partial_write error=%s",
+                                   batch_id, broadcast_id, connection, road, error)
                     break
                 sent_frames += 1
                 replaced += int(selected is not result)

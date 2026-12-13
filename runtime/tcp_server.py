@@ -105,9 +105,11 @@ class TcpRuntimeServer(LoggingMixin):
 
         # ponytail: 逐个阻塞发送，单个慢客户端会拖住整轮广播；
         # 当前客户端为少量局域网信控平台，暂不设发送超时。
-        disconnected = self.result_sender.send_batch(
-            clients, results, batch_id=batch_id, connection_ids=connection_ids,
-        )
+        # 旧发送器不支持连接元数据。不能在 TypeError 后重试，否则可能重复写入。
+        options = {}
+        if getattr(self.result_sender, "supports_connection_ids", False) is True:
+            options["connection_ids"] = connection_ids
+        disconnected = self.result_sender.send_batch(clients, results, batch_id=batch_id, **options)
         for client_socket in disconnected:
             self._remove_client(client_socket)
             client_socket.close()

@@ -155,7 +155,7 @@ def _daily_evidence(day, roads, runtime, log_dir, *, copied=False):
 def _export_evidence(
     args, log_dir, directory, log_path, runtime, shadow, release, road_group, *, copied=False,
 ):
-    from infra.send_evidence import SendEvidence
+    from infra.send_evidence import SendEvidence, sent_timestamp
     from lib.data_ANS.experience_reader import runtime_experience_path
     from lib.data_ANS.experience_release import _canonical_hash
 
@@ -193,7 +193,7 @@ def _export_evidence(
         if path.is_file():
             sources["send_dates_found"].append(str(day))
         for item in _records(path, "id", roads):
-            stamp = _in_window(item.get("AITC_SYS_TS"), start, end)
+            stamp = _in_window(sent_timestamp(item), start, end)
             plan = item.get("additional", {}).get("tlLogic", {})
             road = plan.get("id")
             if stamp is None or road not in road_reports:

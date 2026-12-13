@@ -2,7 +2,7 @@ import json
 import socket
 import threading
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from datahub import ResultSender
 
@@ -26,7 +26,7 @@ class _Sender:
     def __init__(self):
         self.calls = []
 
-    def send_batch(self, clients, results, *, batch_id=None, connection_ids=None):
+    def send_batch(self, clients, results, *, batch_id=None):
         self.calls.append((clients, results, batch_id))
         return []
 
@@ -121,6 +121,7 @@ class TcpRuntimeServerTest(unittest.TestCase):
         writer = Mock()
         server = self._build_server(sender=ResultSender(writer=writer))
         # 第一次两个订阅者，第二次重连。阻塞 recv 前能确定订阅已登记。
+        clock = Mock(return_value=0)
         class Subscriber(_Socket):
             def __init__(self):
                 self.ready, self.closed_by_test = threading.Event(), threading.Event()
@@ -131,6 +132,7 @@ class TcpRuntimeServerTest(unittest.TestCase):
                 return b""
             def sendall(self, data):
                 self.sent.append(json.loads(data))
+                clock.return_value += 1_000_000
 
         for n in (2, 1):
             clients = [Subscriber() for _ in range(n)]
@@ -141,8 +143,9 @@ class TcpRuntimeServerTest(unittest.TestCase):
             try:
                 for c in clients:
                     self.assertTrue(c.ready.wait(1))
-                for _ in range(n):
-                    server.broadcast_once()
+                with patch("datahub.result_sender.time.time_ns", clock):
+                    for _ in range(n):
+                        server.broadcast_once()
                 for c in clients:
                     self.assertEqual(c.sent, [{"id": "100"}] * n)
             finally:
@@ -158,7 +161,7 @@ class TcpRuntimeServerTest(unittest.TestCase):
         self.assertEqual(ids[:2], ids[2:4])
         self.assertEqual(rows[0]["AITC_BROADCAST_ID"], rows[1]["AITC_BROADCAST_ID"])
         self.assertEqual(len({r["AITC_BROADCAST_ID"] for r in rows}), 3)
-        self.assertTrue(all(r["AITC_SOCKET_SENT_AT_MS"] > 0 for r in rows))
+        self.assertEqual([r["AITC_SOCKET_SENT_AT_MS"] for r in rows], [1, 2, 3, 4, 5])
 
     def test_broadcast_once_uses_result_sender(self):
         sender = _Sender()
