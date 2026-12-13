@@ -1,5 +1,9 @@
 import json
+import socket
 import unittest
+from unittest.mock import Mock
+
+from datahub import ResultSender
 
 from runtime import TcpRuntimeServer
 
@@ -75,6 +79,42 @@ class TcpRuntimeServerTest(unittest.TestCase):
 
         self.assertEqual(ingestor.payloads, [{"路口": "测试"}])
         self.assertTrue(client_socket.closed)
+
+    def test_audit_disk_failure_keeps_live_subscription_and_subsequent_frames(self):
+        writer = Mock()
+        writer.write_send_result.side_effect = [OSError(28, "disk full"), None, None]
+        server = self._build_server(sender=ResultSender(writer=writer))
+        frames = [{"additional": {"tlLogic": {"id": "1700125"}}}, {"id": "1700344"}]
+        server.result_warehouse.snapshot_with_batch = Mock(side_effect=[
+            (frames, "batch-1"), ([frames[1]], "batch-2"),
+        ])
+        tx, rx = socket.socketpair()
+        with tx, rx, rx.makefile("rb") as stream:
+            rx.settimeout(1)
+            server._clients.append(tx)
+            with self.assertLogs("datahub.result_sender", level="WARNING") as logs:
+                server.broadcast_once()
+                self.assertEqual(server._clients, [tx])
+                server.broadcast_once()
+            self.assertEqual([json.loads(stream.readline()) for _ in range(3)], frames + frames[1:])
+            self.assertEqual(writer.write_send_result.call_count, 3)
+            self.assertEqual(len(logs.output), 1)
+            for value in ("batch-1", "1700125", "28"):
+                self.assertIn(value, logs.output[0])
+
+    def test_real_disconnect_only_removes_broken_client_and_never_logs_failed_send(self):
+        writer = Mock()
+        server = self._build_server(sender=ResultSender(writer=writer))
+        broken, peer = socket.socketpair()
+        live, rx = socket.socketpair()
+        with broken, peer, live, rx:
+            peer.close()
+            rx.settimeout(1)
+            server._clients.extend([broken, live])
+            server.broadcast_once()
+            self.assertEqual(server._clients, [live])
+            self.assertEqual(json.loads(rx.recv(128)), {"id": "100"})
+            writer.write_send_result.assert_called_once_with({"id": "100", "AITC_DECISION_BATCH_ID": "batch"})
 
     def test_broadcast_once_uses_result_sender(self):
         sender = _Sender()

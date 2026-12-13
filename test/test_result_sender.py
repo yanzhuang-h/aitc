@@ -86,6 +86,17 @@ class ResultSenderTest(unittest.TestCase):
         disconnected = sender.send_batch([sock], [{"cross_id": "1300068"}])
         self.assertEqual(disconnected, [sock])
 
+    def test_guard_io_error_skips_only_unverified_frame(self):
+        sock = _FakeSocket()
+        writer = _Writer()
+        frames = [{"cross_id": "A"}, {"cross_id": "B"}]
+        with patch("phase_check.PeriodDispatchGuard.allows", side_effect=[OSError("read"), True]) as guard:
+            sender = ResultSender(writer=writer, frame_allowed=guard)
+            with self.assertLogs("datahub.result_sender", level="ERROR"):
+                self.assertEqual(sender.send_batch([sock], frames), [])
+        self.assertEqual([json.loads(line) for line in sock.sent], [frames[1]])
+        self.assertEqual(writer.records, [frames[1]])
+
     def test_send_batch_without_writer(self) -> None:
         sock = _FakeSocket()
         sender = ResultSender(writer=None)
