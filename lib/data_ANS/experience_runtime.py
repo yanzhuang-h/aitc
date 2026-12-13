@@ -17,6 +17,7 @@ from app.config import ExperienceReleaseSettings
 from app.paths import EXPERIENCE_ARTIFACT_DIR, EXPERIENCE_POOL_DIR, LOGS_DIR
 from lib.intersection_strategy import PLATFORM_PHASE_ROAD_IDS, supports_online_experience_growth
 from lib.data_ANS.cycle_quality import WINDOW_SECONDS
+from lib.data_ANS.experience_inputs import daily_inputs, changed_archives
 
 from lib.data_ANS.experience_pool import (
     DEFAULT_DENSE_CLUSTER_FRACTION,
@@ -182,6 +183,7 @@ def _run_paths(source_date, *, log_dir=None):
         DEFAULT_ARTIFACT_DIR,
     )
     artifact_dir = artifact_root / source_date_text
+    tomorrow = source_date + dt.timedelta(days=1)
     return {
         "state_dir": state_dir,
         "artifact_dir": artifact_dir,
@@ -189,6 +191,7 @@ def _run_paths(source_date, *, log_dir=None):
         "flow": log_dir / "flow" / f"{source_date_text}_flow.txt",
         "extend": log_dir / "extend" / f"{source_date_text}_extend.txt",
         "queue": log_dir / "queue" / f"{source_date_text}_queue.txt",
+        "next_logs": {kind: log_dir / kind / f"{tomorrow}_{kind}.txt" for kind in ("flow", "extend", "queue")},
         "observations": artifact_dir / "observations.json",
         "normalization_report": artifact_dir / "normalization_report.json",
         "candidates": artifact_dir / "near_capacity_candidates.json",
@@ -237,7 +240,7 @@ def _source_pair_status(paths, source_date):
 
 
 def _existing_terminal_manifest(path, source_paths=(), *, target_road_ids=(),
-                                missing_crosses=None):
+                                missing_crosses=None, next_logs=None):
     manifest = _load_json(str(path), default={})
     if not isinstance(manifest, dict):
         return None
@@ -248,6 +251,9 @@ def _existing_terminal_manifest(path, source_paths=(), *, target_road_ids=(),
         checked_roads = completed_roads | set(manifest.get("rebuild_required_roads", []))
         if (checked_roads.issuperset(target_road_ids)
                 and (missing_crosses is None or missing_crosses == manifest.get("missing_crosses", []))):
+            if next_logs and status.startswith("completed"):
+                if changed_archives(manifest.get("next_day_input", {}), next_logs):
+                    return None
             return manifest
         # 同日其他路口仍可补入；池内继续按日期、路口和样本去重。
         return None
@@ -267,7 +273,7 @@ def _run_experience_pool_day_unlocked(
     source_paths = (paths["flow"], paths["extend"])
     if not recheck:
         terminal = _existing_terminal_manifest(
-            paths["run_manifest"], source_paths, target_road_ids=target_roads,
+            paths["run_manifest"], source_paths, target_road_ids=target_roads, next_logs=paths["next_logs"],
         )
         if terminal is not None:
             return {**terminal, "report_reused": True}
@@ -293,7 +299,7 @@ def _run_experience_pool_day_unlocked(
     target_roads = [road for road in target_roads if road in cross_info]
     if missing_crosses and not recheck:
         terminal = _existing_terminal_manifest(
-            paths["run_manifest"], source_paths, target_road_ids=target_roads,
+            paths["run_manifest"], source_paths, target_road_ids=target_roads, next_logs=paths["next_logs"],
             missing_crosses=missing_crosses,
         )
         if terminal is not None:
@@ -358,7 +364,15 @@ def _run_experience_pool_day_unlocked(
 
     start_time, end_time = _source_day_bounds(source_date)
     queue_path = str(paths["queue"]) if paths["queue"].is_file() else None
+    next_day_report = {}
+    previous = _load_json(str(paths["run_manifest"]), default={})
+    previous_inputs = previous.get("next_day_input", {}) if isinstance(previous, dict) else {}
+    if previous_inputs:
+        changes = changed_archives(previous_inputs, paths["next_logs"])
+        if changes:
+            base_report["next_day_changed"] = changes
     try:
+        input_rows = daily_inputs(paths, start_time, end_time, next_day_report, previous_inputs)
         observations, normalization_report = normalize_raw_feedback(
             flow_path=str(paths["flow"]),
             extend_path=str(paths["extend"]),
@@ -368,13 +382,27 @@ def _run_experience_pool_day_unlocked(
             start_time=start_time,
             end_time=end_time,
             target_cross_ids=target_roads,
+            input_rows=input_rows,
         )
     except OSError:
+        if any(entry["status"] == "unreadable" for entry in next_day_report.values()):
+            return {**waiting, "next_day_input": next_day_report}
         if _source_signature(source_paths) != signature:
             return waiting
         raise
     if _source_signature(source_paths) != signature:
         return waiting
+    for kind, item in next_day_report.items():
+        old = previous_inputs.get(kind, {})
+        if (item.get("deferred_tail_bytes") and
+                item["bytes"] - item["deferred_tail_bytes"] < old.get("bytes", 0) - old.get("deferred_tail_bytes", 0)):
+            item.update(status="unreadable", error="此前已读的次日完整记录现已被截断")
+            return {**waiting, "next_day_input": next_day_report}
+    base_report["next_day_input"] = next_day_report
+    base_report["single_tail_only_lane_windows"] = normalization_report.get("summary", {}).get(
+        "single_tail_only_lane_windows", 0
+    )
+    normalization_report["next_day_input"] = next_day_report
     candidates, conversion_stats = build_near_capacity_candidate_samples(
         observations
     )
@@ -687,7 +715,8 @@ class ExperiencePoolScheduler:
                 **{key: report[key] for key in (
                     "source_date", "missing_files", "missing_crosses",
                     "triggered_at", "rebuild_required_roads", "observation_count",
-                    "candidate_count", "minimum_sample_count", "artifacts") if key in report},
+                    "candidate_count", "minimum_sample_count", "artifacts",
+                    "next_day_input", "next_day_changed", "single_tail_only_lane_windows") if key in report},
                 "accumulation": pool.get("accumulation", {}),
                 "blend": pool.get("blend", {}),
                 "days": {day: {

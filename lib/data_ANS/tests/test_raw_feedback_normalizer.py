@@ -123,9 +123,10 @@ class RawFeedbackNormalizerTests(unittest.TestCase):
             with patch.object(paths, "CONTROLLER_TIMETABLE_PATH", snapshot):
                 for rows, expected in (([], 0), (passages, 1)):
                     flow.write_text("\n".join(rows))
-                    observations, _ = normalize_raw_feedback(
+                    observations, report = normalize_raw_feedback(
                         flow, lights, None, config, "2023-11-14", base, base + 599,
                     )
+                    self.assertEqual(report["summary"].get("single_tail_only_lane_windows", 0), expected)
                     self.assertEqual(observations[0]["cycle_evidence"]["pattern_source"], "controller_timetable")
                     candidates, stats = build_near_capacity_candidate_samples(observations)
                     self.assertEqual(stats.get("accepted_samples", 0), expected)
@@ -134,6 +135,8 @@ class RawFeedbackNormalizerTests(unittest.TestCase):
                         points = candidates["roads"][road]["directions"]["U"]
                         self.assertEqual(list(points), ["90"])
                         self.assertEqual(points["90"][0]["metadata"]["observed_controller_stage_chain"], ["1", "2"])
+                self.assertEqual(report["crosses"][road]["capacity_lane_windows"]["U:90:1"],
+                                 {"eligible": 1, "single_tail_only": 1})
                 lights.write_text("")
                 observations, _ = normalize_raw_feedback(flow, lights, None, config, "2023-11-14", base, base + 599)
                 self.assertFalse(observations)

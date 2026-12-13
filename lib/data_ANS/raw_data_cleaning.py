@@ -2,6 +2,7 @@ import json
 import os
 import tempfile
 from collections import Counter, defaultdict
+from contextlib import nullcontext
 
 try:
     from lib.data_ANS.lane_policy import (
@@ -147,16 +148,17 @@ def _clean_flow(
     ambiguous,
     known_detector_ids,
     cross_reports,
+    rows=None,
 ):
     clean_flow = defaultdict(list)
     seen = set()
     totals = Counter()
 
-    with open(flow_path, "r", encoding="utf-8") as file:
-        for line_number, line in enumerate(file, start=1):
+    with (nullcontext(rows) if rows is not None else open(flow_path, encoding="utf-8")) as file:
+        for line in file:
             totals["lines"] += 1
             try:
-                row = json.loads(line)
+                row = line if isinstance(line, dict) else json.loads(line)
             except (TypeError, json.JSONDecodeError):
                 totals["invalid_json"] += 1
                 continue
@@ -166,7 +168,7 @@ def _clean_flow(
                 raw_timestamp = int(row["ts"])
                 timestamp = _time_seconds(raw_timestamp)
                 lane = int(row["ycsb_cdbh"])
-            except (KeyError, TypeError, ValueError):
+            except (KeyError, TypeError, ValueError, OverflowError):
                 totals["invalid_required_fields"] += 1
                 continue
 
@@ -242,17 +244,18 @@ def _clean_extend(
     target_cross_ids,
     cross_reports,
     max_stage_gap_seconds,
+    rows=None,
 ):
     observed = defaultdict(dict)
     conflicts = defaultdict(set)
     invalid_stages = defaultdict(set)
     totals = Counter()
 
-    with open(extend_path, "r", encoding="utf-8") as file:
-        for line_number, line in enumerate(file, start=1):
+    with (nullcontext(rows) if rows is not None else open(extend_path, encoding="utf-8")) as file:
+        for line in file:
             totals["lines"] += 1
             try:
-                row = json.loads(line)
+                row = line if isinstance(line, dict) else json.loads(line)
             except (TypeError, json.JSONDecodeError):
                 totals["invalid_json"] += 1
                 continue
@@ -261,7 +264,7 @@ def _clean_extend(
                 cross_id = str(row["CrossId"])
                 timestamp = _time_seconds(row["time"])
                 stage = str(row["curStageNo"])
-            except (KeyError, TypeError, ValueError):
+            except (KeyError, TypeError, ValueError, OverflowError):
                 totals["invalid_required_fields"] += 1
                 continue
 
@@ -379,7 +382,10 @@ def clean_training_inputs(
     target_cross_ids=None,
     max_stage_gap_seconds=DEFAULT_MAX_STAGE_GAP_SECONDS,
     report_path=None,
+    *,
+    input_rows=None,
 ):
+    input_rows = input_rows or {}
     if target_cross_ids is None:
         target_cross_ids = set(cross_info)
     else:
@@ -400,6 +406,7 @@ def clean_training_inputs(
         ambiguous,
         known_detector_ids,
         cross_reports,
+        rows=input_rows.get("flow"),
     )
     clean_extend, extend_totals = _clean_extend(
         extend_path,
@@ -407,6 +414,7 @@ def clean_training_inputs(
         target_cross_ids,
         cross_reports,
         max_stage_gap_seconds,
+        rows=input_rows.get("extend"),
     )
 
     report = {

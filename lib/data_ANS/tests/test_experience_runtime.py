@@ -7,6 +7,7 @@ import unittest
 from unittest import mock
 
 from lib.data_ANS import experience_runtime as RUNTIME
+from lib.data_ANS.experience_inputs import _snapshot_lines
 from lib.data_ANS.experience_runtime import (
     ExperiencePoolScheduler,
     run_experience_pool_day,
@@ -24,6 +25,28 @@ class ExperienceRuntimeTests(unittest.TestCase):
         self.assertTrue(update_roads.issubset(set(collection_roads)))
         from lib.road_groups import TONGZHOU
         self.assertTrue(TONGZHOU.issubset(update_roads))
+
+    def test_next_day_snapshot_ignores_appends_and_rejects_replacement(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "flow.txt"
+            line = json.dumps({"ts": 999_000_999_999, "AITC_SYS_TS": 999_001_000}) + "\n"
+            path.write_text(line)
+            extra = _snapshot_lines(path, path.stat(), {})
+            self.assertEqual(next(extra), line.encode())
+            with path.open("a") as output:
+                output.write(line)
+            self.assertEqual(list(extra), [])
+            extra = _snapshot_lines(path, path.stat(), {})
+            next(extra)
+            path.rename(path.with_suffix(".previous"))
+            path.write_text(line)
+            with self.assertRaisesRegex(OSError, "替换"):
+                list(extra)
+            extra = _snapshot_lines(path, path.stat(), {})
+            next(extra)
+            path.write_text(line.replace("999", "998") + line)
+            with self.assertRaisesRegex(OSError, "改写"):
+                list(extra)
 
     def test_scheduler_latest_source_is_yesterday(self):
         self.assertEqual(
