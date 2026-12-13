@@ -94,6 +94,28 @@ class PeriodicDecisionPipeline(LoggingMixin):
         self.control_snapshot_enabled = control_snapshot_enabled
         self.control_snapshot_dir = os.fspath(control_snapshot_dir)
         self.last_coordinate_set = copy.deepcopy(self.lambdas.map_lambda)
+        if self.datahub is not None and self.datahub.refresh_platform_detectors:
+            self._current_cross_info()
+
+    def _current_cross_info(self):
+        try:
+            source = load_json_cached(CROSS_INFO_PATH)
+        except (OSError, ValueError, TypeError) as error:
+            self._warning("flow_coverage_config_unavailable %s", error)
+            source = None
+        if self.datahub is None or not self.datahub.refresh_platform_detectors:
+            return source or {}
+        roads = {r for r in self.lambdas.intersection_list if uses_platform_phase_timing(r)}
+        before = self.datahub.detector_status
+        active, changed = self.datahub.apply_detector_layout(source, roads)
+        if before and changed:
+            self.result_warehouse.withdraw_changed_layouts(changed)
+        if before != self.datahub.detector_status:
+            self._info("platform_detector_layout batch_id=%s status=%s changed_roads=%s",
+                       decision_batch_id.get(), self.datahub.detector_status, sorted(changed) if before else [])
+        for road in changed:
+            self.last_coordinate_set[road] = {}
+        return active
 
     def run_once(self) -> list[dict[str, Any]]:
         """聚合当前窗口数据，执行路口决策并更新结果仓库。"""
@@ -256,6 +278,8 @@ class PeriodicDecisionPipeline(LoggingMixin):
             self.datahub.clear_expired()
         else:
             self.cache.clear_expired()
+        observed_lanes = {road: {} for road in self.lambdas.intersection_list if uses_platform_phase_timing(road)}
+        cross_info = self._current_cross_info() if observed_lanes else {}
         recent_data = self.data_processor.snapshot()
         recent_flow_data = recent_data["flow"]
         recent_queue_data = recent_data["queue"]
@@ -265,15 +289,9 @@ class PeriodicDecisionPipeline(LoggingMixin):
         recent_boyan_data = recent_data["boyan"]
 
         self._info("extend_data_cache size: %s", self.cache.size(DataKind.EXTEND))
-        observed_lanes = {road: {} for road in self.lambdas.intersection_list if uses_platform_phase_timing(road)}
         intersection_flow, flow_map, intersection_flow_duration2 = self._build_flow_data(recent_flow_data, observed_lanes)
         observations, movement_times = {}, {}
         if observed_lanes:
-            try:
-                cross_info = load_json_cached(CROSS_INFO_PATH)
-            except (OSError, ValueError, TypeError) as error:
-                self._warning("flow_coverage_config_unavailable %s", error)
-                cross_info = {}
             lane_count = len(self.lambdas.flow_map_single_intersection_lambda["pass"]["L"])
             window = self.cache.windows[DataKind.FLOW]
             for road, passages in observed_lanes.items():

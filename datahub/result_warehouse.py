@@ -56,11 +56,20 @@ class ResultWarehouse:
                         revoked.add(road)
                 elif missing_flow(permit["phases"], observations[road], now)[0]:
                     revoked.add(road)
-            if revoked:
-                self._results = [frame for frame in self._results if str(
-                    frame.get("additional", {}).get("tlLogic", {}).get("id")) not in revoked]
-                for road in revoked:
-                    del self._flow_permissions[road]
+            self._withdraw_locked(revoked)
+
+    def withdraw_changed_layouts(self, changed):
+        """涉及旧观测的许可永久失效，切回原映射也不得复活。纯时段参考仍由原规则校验。"""
+        with self._lock:
+            self._withdraw_locked({road for road in changed if road in self._flow_permissions
+                                   and self._flow_permissions[road]["mode"] != "reference"})
+
+    def _withdraw_locked(self, revoked):
+        if revoked:
+            self._results = [frame for frame in self._results if str(
+                frame.get("additional", {}).get("tlLogic", {}).get("id")) not in revoked]
+            for road in revoked:
+                del self._flow_permissions[road]
 
     def snapshot(self) -> list[dict[str, Any]]:
         return self.snapshot_with_batch()[0]

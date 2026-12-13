@@ -41,3 +41,33 @@ def platform_additions(programs, existing, cross_info, road_info, detectors, ali
         additions[road] = mapping
         resolved_detectors.update(mapping)
     return additions, issues
+
+
+def platform_detectors(roads, cross_info, current, aliases):
+    """只替换已接入平台口的检测器。冲突不能按遍历顺序决定归属。"""
+    from lib.cross_info_functions import _normalize_cross_info
+
+    retained = {detector: location for detector, location in current.items()
+                if str(aliases.get(location[0], location[0])) not in roads}
+    owners = {}
+    issues = {}
+    for road in sorted(roads):
+        try:
+            cross = _normalize_cross_info({"cross_info": cross_info.get(road)})
+            detectors = cross["jtll_ddbh"]
+            if any(str(int(key)) != key for key in detectors):
+                raise ValueError("检测器编号须使用规范数字")
+        except (ValueError, TypeError, OverflowError):
+            issues[road] = "invalid_cross_info"
+            continue
+        for detector, direction in detectors.items():
+            key = int(detector)
+            if key in retained:
+                issues[road] = "detector_conflict"
+                continue
+            if key in owners:
+                issues[owners[key][0]] = issues[road] = "detector_conflict"
+                continue
+            owners[key] = (road, direction)
+    retained.update((key, value) for key, value in owners.items() if value[0] not in issues)
+    return retained, issues

@@ -64,6 +64,18 @@ class ShortTermMemory:
             self._items[kind].append(WindowItem(now, data))
             self._clear_expired_locked(kind, now)
 
+    def discard_detectors(self, detectors: set[int]) -> None:
+        """映射切换时，旧窗口中相关的过车和排队都不得重归属。"""
+        def keep(item):
+            try:
+                return int(item.data["jtll_ddbh"]) not in detectors
+            except (KeyError, TypeError, ValueError, OverflowError):
+                return True
+
+        with self._lock:
+            for kind in (DataKind.FLOW, DataKind.QUEUE):
+                self._items[kind] = deque(filter(keep, self._items[kind]))
+
     def clear_expired(self, kind: DataKind | None = None) -> None:
         """清理指定类型或全部类型的过期数据。"""
         now = time.time()

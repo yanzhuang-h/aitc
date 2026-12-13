@@ -229,6 +229,23 @@ def _period_phase_rules(states, plan_id, rules, timestamp):
     return effective, period, len(phases)
 
 
+_conflict_cache = (None, frozenset())
+
+
+def _conflicting_detectors(cross_info):
+    """相邻路口也能抢占本口设备。每份只读配置快照统一检查一次，不在每帧全表扫描。"""
+    global _conflict_cache
+    from Lambdas import aibi_to_xinkongji, location_to_intersection_lambda
+    from lib.platform_registration import platform_detectors
+
+    with _config_lock:
+        if _conflict_cache[0] is not cross_info:
+            roads = {road for road in intersection_list if uses_platform_phase_timing(road)}
+            _, issues = platform_detectors(roads, cross_info, location_to_intersection_lambda, aibi_to_xinkongji)
+            _conflict_cache = (cross_info, frozenset(road for road in issues if issues[road] == "detector_conflict"))
+        return _conflict_cache[1]
+
+
 class PhaseServiceExpired(ValueError):
     """本批微调过期；同批原方案仍须独立验证。"""
 
@@ -264,9 +281,12 @@ def verify_flow_frame(road, plan, permission, now, *, states=None, static=None):
             if period != permission["period"] or traffic_period_at(period, now) != permission["traffic_period"]:
                 raise ValueError("phase_service_period_changed")
         try:
-            live_layout = load_json_cached(CROSS_INFO_PATH).get(road, {})
+            cross_info = load_json_cached(CROSS_INFO_PATH)
+            live_layout = cross_info.get(road, {})
         except (OSError, ValueError, TypeError) as error:
             raise ValueError("flow_sensor_layout_unavailable") from error
+        if road in _conflicting_detectors(cross_info):
+            raise ValueError("flow_detector_conflict")
         if sensor_layout_digest(live_layout) != permission["flow_layout_sha256"]:
             raise ValueError("flow_sensor_layout_changed")
         if greens != permission["checked_greens"]:

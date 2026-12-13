@@ -43,11 +43,14 @@ class MemoryQueryLayer:
         return self.datahub.controller_heartbeats.snapshot() if self.datahub is not None else {}
 
     def get_data_quality_snapshot(self) -> dict[str, Any]:
-        return self._quality_monitor.snapshot() if self._quality_monitor is not None else {
+        snapshot = self._quality_monitor.snapshot() if self._quality_monitor is not None else {
             "total_issues": 0,
             "issues_by_kind": {},
             "recent_issues": [],
         }
+        if self.datahub is not None and self.datahub.detector_status:
+            snapshot["platform_detectors"] = copy.deepcopy(self.datahub.detector_status)
+        return snapshot
 
     def get_runtime_data(self, kind: DataKind | str, limit: int | None = None) -> list[dict[str, Any]]:
         data_kind = self._data_kind(kind)

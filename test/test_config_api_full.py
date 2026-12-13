@@ -60,6 +60,26 @@ class ConfigApiTestCase(unittest.TestCase):
     def _post(self, path, body):
         return config_api.handle_config_request("POST", path, body)
 
+    def test_get_distinguishes_unreadable_table_from_absent_road(self):
+        for route, path in (("road_info", self.road_path), ("cross_info", self.cross_path),
+                            ("cross_info_config", self.cross_path)):
+            for payload in (None, "{", "[]", "{}"):
+                if payload is None:
+                    path.unlink(missing_ok=True)
+                else:
+                    path.write_text(payload, encoding="utf-8")
+                for suffix in ("", "/1700344"):
+                    with self.subTest(route=route, payload=payload, suffix=suffix):
+                        code, body = config_api.handle_config_request("GET", f"/{route}{suffix}")
+                        if payload == "{}":
+                            self.assertEqual(code, 200)
+                            if suffix:
+                                self.assertEqual(body, {})
+                        else:
+                            self.assertEqual(code, 500)
+                            self.assertIn("读取失败", body["reason"])
+            self.assertEqual(config_api.handle_config_request("GET", f"/{route}/x")[0], 400)
+
     def test_road_info_validate_then_update(self):
         payload = {"Cross_id": "1300229", "road_info": {"0": _road_state()}}
 
