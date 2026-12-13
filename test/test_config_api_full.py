@@ -1,5 +1,7 @@
 import json
 import os
+import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -246,7 +248,7 @@ class ConfigApiTestCase(unittest.TestCase):
             for method, path, body in requests:
                 with self.subTest(method=method, path=path):
                     status, result = config_api.handle_config_request(method, path, body)
-                    self.assertGreaterEqual(status, 400)
+                    self.assertEqual(status, 500)
                     self.assertEqual(result["status"], "error")
                     self.assertFalse(result["saved"])
                     self.assertIn("RID", result["reason"])
@@ -276,6 +278,63 @@ class ConfigApiTestCase(unittest.TestCase):
         self.online_path.symlink_to(self.online_path.with_suffix(".missing"))
         self._assert_online_unreadable()
         self.assertTrue(self.online_path.is_symlink())
+
+    def test_online_config_write_failure_is_a_server_error(self):
+        original = b'{"1100308":[]}'
+        self.online_path.write_bytes(original)
+        route = "/online_intersection_config"
+        with mock.patch.object(online_intersection_config, "write_json_object",
+                               side_effect=OSError("private path")):
+            for method, path, payload in [
+                ("POST", route + "/update", {"Cross_id": "1100309", "rid_list": []}),
+                ("DELETE", route + "/1100308", None),
+            ]:
+                status, body = config_api.handle_config_request(method, path, payload)
+                self.assertEqual(status, 500)
+                self.assertFalse(body["saved"])
+                self.assertNotIn("private path", body["reason"])
+                self.assertEqual(self.online_path.read_bytes(), original)
+
+    def test_online_config_preserves_existing_unknown_direction_only(self):
+        stored = {"1100308": [{"rid": "old", "direction": None}]}
+        route = "/online_intersection_config"
+        self.online_path.write_text(json.dumps(stored))
+        status, body = config_api.handle_config_request("GET", route + "/1100308")
+        self.assertEqual(status, 200)
+        self.assertEqual(body["rid_list"], stored["1100308"])
+        payload = {"Cross_id": "1100309", "rid_list": stored["1100308"]}
+        self.assertEqual(self._post(route + "/update", payload)[0], 400)
+        payload["rid_list"] = []
+        self.assertEqual(self._post(route + "/update", payload)[0], 200)
+        self.assertEqual(config_api.handle_config_request("DELETE", route + "/1100309")[0], 200)
+        self.assertEqual(json.loads(self.online_path.read_text()), stored)
+
+    def test_online_config_holds_process_lock_during_read_and_write(self):
+        probe = """
+import fcntl, sys
+with open(sys.argv[1], 'a+') as handle:
+    try:
+        fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        sys.exit(0)
+    sys.exit(1)
+"""
+        def verify_locked(operation):
+            def checked(*args, **kwargs):
+                subprocess.run([sys.executable, "-c", probe, str(self.online_path) + ".lock"],
+                               check=True, timeout=5)
+                return operation(*args, **kwargs)
+            return checked
+
+        config = online_intersection_config
+        route = "/online_intersection_config"
+        payload = {"Cross_id": "1100308", "rid_list": []}
+        self.assertEqual(self._post(route + "/update", dict(payload, dry_run=True))[0], 200)
+        self.assertFalse(Path(str(self.online_path) + ".lock").exists())
+        with mock.patch.object(config, "_read_for_api", verify_locked(config._read_for_api)), \
+                mock.patch.object(config, "write_json_object", verify_locked(config.write_json_object)):
+            self.assertEqual(self._post(route + "/update", payload)[0], 200)
+            self.assertEqual(config_api.handle_config_request("DELETE", route + "/1100308")[0], 200)
 
     def test_online_config_rejects_empty_direction(self):
         payload = {"Cross_id": "1100308", "rid_list": [{"rid": "x", "direction": ""}]}
