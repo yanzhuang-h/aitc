@@ -105,7 +105,12 @@ def _handle_get(segments, query):
     if resource == "intersection_schedule":
         return _schedule_get(segments, query)
     if resource == "online_intersection_config":
-        return _online_get(segments, query)
+        try:
+            return _online_get(segments, query)
+        except online_config.OnlineConfigReadError as error:
+            return 500, _error(error)
+        except ValueError as error:
+            return 400, _error(error)
     if resource == "floating_value":
         return 404, _error("floating_value only supports POST validate/update")
     return 404, _error("unknown config resource")
@@ -184,6 +189,12 @@ def _post_floating(segments, body):
     )
 
 
+def _mutation_response(result):
+    if result.get("status") != "error":
+        return 200, result
+    return (500 if result.get("error_type") == "storage" else 400), result
+
+
 def _handle_post(segments, body):
     if len(segments) != 2:
         return 404, _error("unknown config endpoint")
@@ -204,8 +215,7 @@ def _handle_post(segments, body):
     result = handler(segments, body)
     if result is None:
         return 404, _error("unknown config endpoint")
-    status_code = 200 if result.get("status") != "error" else 400
-    return status_code, result
+    return _mutation_response(result)
 
 
 def _handle_delete(segments, query):
@@ -233,8 +243,7 @@ def _handle_delete(segments, query):
     else:
         return 404, _error("unknown config resource")
 
-    status_code = 200 if result.get("status") != "error" else 400
-    return status_code, result
+    return _mutation_response(result)
 
 
 def handle_config_request(method, path, body=None):
