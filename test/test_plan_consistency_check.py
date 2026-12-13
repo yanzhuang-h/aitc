@@ -1,5 +1,8 @@
 """时段表核对工具的判定测试。"""
 
+from contextlib import redirect_stderr, redirect_stdout
+from datetime import date
+import io
 import json
 import sys
 import tempfile
@@ -8,7 +11,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from tools.plan_consistency_check import audit, main, summarize  # noqa: E402
+from tools.plan_consistency_check import audit, audit_no_flow, main, summarize  # noqa: E402
 
 ROAD = "1700125"
 CROSS = {ROAD: {"phase": {"1": "LR", "2": "UD"}}}
@@ -86,6 +89,92 @@ class PlanConsistencyCheckTest(unittest.TestCase):
                                    "--plans", paths["plans"],
                                    "--cross-info", paths["cross"],
                                    "--road-info", paths["roads"]]), 0)
+
+
+class NoFlowPreflightTests(unittest.TestCase):
+    def inspect(self, *, schedule=SCHEDULE, plans=None, cross=CROSS, roads=None, static=None):
+        return audit_no_flow(schedule, plans or plan([60, 50]), cross, roads or road_info(),
+                             date(2026, 12, 8), roads=[ROAD], static_rules=static or {})
+
+    def test_repeated_stage_number_requires_review_without_collapsing_order(self):
+        plans = plan([60, 50])
+        plans[ROAD]["2"][1]["stageNo"] = "1"
+        row = self.inspect(plans=plans)["slots"][0]
+        self.assertEqual(row["stage_chain"], ["1", "1"])
+        self.assertIn("阶段号重复", row["warning"])
+        self.assertEqual(row["status"], "blocked")
+        self.assertEqual(row["reason"], "direction_conflict")
+
+    def test_cutovers_use_sequence_and_bounds_despite_missing_default(self):
+        plans = plan([45, 50])
+        plans[ROAD]["2"].reverse()
+        report = self.inspect(plans=plans)
+        self.assertEqual(report["summary"]["missing_default_roads"], [ROAD])
+        first, second = report["slots"]
+        self.assertEqual((first["end"], first["stage_chain"], first["raw_green"]),
+                         ("07:00", ["1", "2"], [45, 50]))
+        self.assertEqual((first["status"], first["checked_green"]), ("adjusted", [50, 50]))
+        self.assertEqual((second["status"], second["checked_green"]), ("same", [45, 40]))
+        changed = self.inspect(plans=plans, static={ROAD: {"2": {"0": [55, 85]}}})["slots"][0]
+        self.assertEqual(changed["checked_green"], [55, 50])
+        self.assertNotEqual(first["config_sha256"], changed["config_sha256"])
+
+    def test_incomplete_schedule_does_not_extend_prior_slot(self):
+        schedule = {ROAD: {"1": {"05:00": "2", "07:30": "255", "16:30": "3"}}}
+        missing, first, invalid, last = self.inspect(schedule=schedule)["slots"]
+        self.assertEqual((missing["reason"], missing["end"]), ("no_period_at_midnight", "05:00"))
+        self.assertEqual((first["end"], invalid["reason"]), ("07:30", "missing plan 255"))
+        self.assertEqual((last["start"], last["status"]), ("16:30", "same"))
+        self.assertEqual(self.inspect(schedule={})["summary"]["blocked"], 1)
+
+    def test_blockers_are_distinct_and_missing_templates_can_be_completed(self):
+        self.assertEqual(self.inspect(plans=plan([0, 60]))["slots"][0]["reason"], "zero stageTime")
+        for stages, reason in [({"1": "LR"}, "missing_stage_mapping"),
+                               ({"1": "UD", "2": "LR"}, "direction_conflict")]:
+            result = self.inspect(cross={ROAD: {"phase": stages}})
+            self.assertEqual(result["summary"]["reasons"], {reason: 2})
+        info = road_info()
+        del info[ROAD]["2"]
+        self.assertEqual(self.inspect(roads=info)["slots"][0]["bounds_program"], "3")
+        conflict = road_info(min_pass_time=[10, 10], platform_max_pass_time=[25, 25])
+        self.assertIn("minimum total green", self.inspect(roads=conflict)["slots"][0]["reason"])
+
+    def test_malformed_schedule_is_a_cli_input_error(self):
+        with tempfile.TemporaryDirectory() as folder:
+            args = []
+            for key, value in (("plans", plan([60, 50])), ("cross-info", CROSS), ("road-info", road_info())):
+                path = Path(folder) / key
+                path.write_text(json.dumps(value), encoding="utf-8")
+                args.extend(["--" + key, str(path)])
+            schedule = Path(folder) / "schedule"
+            args.extend(["--schedule", str(schedule)])
+            for bad in ({"1": {"00:00": 2}}, {"1": {"00:00": None}}, {"1": []}, []):
+                schedule.write_text(json.dumps({ROAD: bad}), encoding="utf-8")
+                for mode in ([], ["--no-flow-date", "2026-12-08"]):
+                    err = io.StringIO()
+                    with self.subTest(bad=bad, mode=mode), redirect_stderr(err), self.assertRaises(SystemExit) as failure:
+                        main(args + mode)
+                    self.assertEqual(failure.exception.code, 2)
+                    self.assertIn(ROAD, err.getvalue())
+
+    def test_cli_uses_assigned_schedule_and_does_not_mutate_files(self):
+        road = "1700269"
+        inputs = {"schedule": {"1": {"00:00": "4"}, "2": {"00:00": "2", "09:30": "255"}},
+                  "plans": plan([55, 45])[ROAD], "cross-info": CROSS[ROAD], "road-info": road_info()[ROAD]}
+        with tempfile.TemporaryDirectory() as folder:
+            args = ["--no-flow-date", "2026-12-08", "--roads", road, "--json"]
+            for key, value in inputs.items():
+                path = Path(folder) / key
+                path.write_text(json.dumps({road: value}), encoding="utf-8")
+                args.extend(["--" + key, str(path)])
+            out = io.StringIO()
+            with redirect_stdout(out):
+                self.assertEqual(main(args), 1)
+            first, blocked = json.loads(out.getvalue())["slots"]
+            self.assertEqual((first["schedule"], first["program"], first["status"]), ("2", "2", "same"))
+            self.assertEqual(blocked["reason"], "missing plan 255")
+            for key, value in inputs.items():
+                self.assertEqual((Path(folder) / key).read_text(encoding="utf-8"), json.dumps({road: value}))
 
 
 if __name__ == "__main__":

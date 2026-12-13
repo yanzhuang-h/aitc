@@ -20,14 +20,23 @@
 3. 真实绿时低于平台方案的 `min_pass_time`；
 4. 真实绿时高于 `platform_max_pass_time`。
 
+加 --no-flow-date YYYY-MM-DD 时，按所选调度的每个切换点查验平台缺流参考。
 只读，不修改配置；输出 JSON 便于贴进排查记录。
 """
 
 from __future__ import annotations
 
 import argparse
+from collections import Counter
+from datetime import date, datetime
 import json
 from pathlib import Path
+import sys
+from zoneinfo import ZoneInfo
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
 
 SAMPLE_LIMIT = 20
 RULES = [("aligned", "已对齐"), ("missing_program", "方案缺失"),
@@ -36,7 +45,19 @@ RULES = [("aligned", "已对齐"), ("missing_program", "方案缺失"),
 
 
 def load(path):
-    return json.loads(Path(path).read_text(encoding="utf-8"))
+    return json.loads(Path(path).read_text(encoding="utf-8-sig"))
+
+
+def _validate_schedule(schedule):
+    for road, dispatch in schedule.items():
+        if not isinstance(dispatch, dict):
+            raise ValueError(f"{road} 调度配置必须是对象")
+        for number, table in dispatch.items():
+            if not isinstance(table, dict):
+                raise ValueError(f"{road} 调度 {number} 必须是时段表对象")
+            for start, token in table.items():
+                if not isinstance(token, str) or not token.partition("_")[0].isdigit():
+                    raise ValueError(f"{road} 调度 {number} {start} 必须使用方案号字符串")
 
 
 def _programs(road_info, road):
@@ -118,6 +139,86 @@ def summarize(report):
     return "\n".join(lines)
 
 
+def audit_no_flow(schedule, plans, cross_info, road_info, day, *, roads=None, static_rules=None):
+    """按平台实际切换点预检整口缺流的参考基准，不接入服务或执行发送。"""
+    from lib.fine_turn_reference import reference_signature
+    from lib.intersection_strategy import CONTROLLER_SCHEDULE_IDS, PLATFORM_PHASE_ROAD_IDS, program_id_override
+    from lib.platform_flow_coverage import flow_dispatch_permission
+    from lib.platform_timetable import compile_timetable, match_timetable_slot
+
+    if static_rules is None:
+        from phase_check import get_intersection_result_config
+        static_rules = get_intersection_result_config()
+    selected = PLATFORM_PHASE_ROAD_IDS if roads is None else set(roads)
+    if not selected or not selected <= PLATFORM_PHASE_ROAD_IDS:
+        raise ValueError("仅支持已登记的平台路口")
+    snapshot = compile_timetable(plans, schedule)
+    rows, missing = [], []
+    for road in sorted(selected):
+        schedule_id = CONTROLLER_SCHEDULE_IDS.get(road, "1")
+        programs, cross = road_info.get(road), cross_info.get(road)
+        static = static_rules.get(road, {})
+        default = str(program_id_override(road))
+        if not isinstance(programs, dict) or default not in programs:
+            missing.append(road)
+        dispatch = schedule.get(road)
+        table = dispatch.get(schedule_id) if isinstance(dispatch, dict) else None
+        signature = reference_signature([road, schedule_id, table, plans.get(road),
+                                         cross, programs, default, static])
+        issues = snapshot["issues"].get(road, {})
+        compiled = {s["start"]: s for s in snapshot["roads"].get(road, [])}
+        # 未配置或无效的调度也须报告。首个切换点晚于零点时，不借用前一天的方案。
+        if not table or "schedule" in issues:
+            table = {}
+        starts = sorted(set(table) | {"00:00"})
+        for start, end in zip(starts, starts[1:] + ["24:00"]):
+            program = str(table[start]).partition("_")[0] if start in table else None
+            slot = compiled.get(start)
+            row = {"road": road, "schedule": schedule_id, "start": start, "end": end,
+                   "program": program, "default_program": default, "config_sha256": signature,
+                   "stage_chain": slot["stage_numbers"] if slot else None,
+                   "raw_green": slot["phase_times"] if slot else None, "status": "blocked"}
+            rows.append(row)
+            if not slot:
+                row["reason"] = issues.get(start) or issues.get("schedule") or (
+                    "missing_schedule" if not table else "no_period_at_midnight")
+                continue
+            # 顺序号必须唯一。重复放行由现场阶段链确认，不能直接删段或推断为错配。
+            if len(set(row["stage_chain"])) != len(row["stage_chain"]):
+                row["warning"] = "阶段号重复，请核对现场放行顺序"
+            if not isinstance(programs, dict) or not programs or not all(isinstance(p, dict) for p in programs.values()):
+                row["reason"] = "invalid_road_info" if programs else "missing_road_info"
+                continue
+            if not isinstance(cross, dict) or not isinstance(cross.get("phase"), dict):
+                row["reason"] = "missing_stage_mapping"
+                continue
+            row["platform_directions"] = [cross["phase"].get(n) for n in row["stage_chain"]]
+            local = programs.get(program, {}).get("phase")
+            row["local_directions"] = _non_zero(local) if isinstance(local, list) else None
+            now = datetime.fromisoformat(f"{day}T{start}").replace(tzinfo=ZoneInfo("Asia/Shanghai")).timestamp()
+            try:
+                states, active = match_timetable_slot(road, programs, now, snapshot, slot, cross, static)
+                proof = flow_dispatch_permission(program, states[program], {}, now,
+                                                 schedule=active, static=static.get(program))
+            except (KeyError, IndexError, TypeError, ValueError, NotImplementedError) as error:
+                row["reason"] = str(error)
+                continue
+            if proof["mode"] != "reference":
+                row["reason"] = proof.get("detail") or proof.get("reason", proof["mode"])
+                continue
+            row["checked_green"] = proof["period"]["phase_times"]
+            row["status"] = "same" if row["checked_green"] == row["raw_green"] else "adjusted"
+            row["bounds_program"] = active.get("bounds_program")
+            row["fixed_only"] = active.get("fixed_only", False)
+    counts = Counter(row["status"] for row in rows)
+    return {"date": str(day), "scope": "平台切换点整口缺流基准预检，不代表已发送或执行",
+            "summary": {"roads": len(selected), "slots": len(rows), "same": counts["same"],
+                        "adjusted": counts["adjusted"], "blocked": counts["blocked"],
+                        "missing_default_roads": missing,
+                        "reasons": dict(Counter(r["reason"] for r in rows if r["status"] == "blocked"))},
+            "slots": rows}
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description="核对 Nacos 时段表与本地配置")
     parser.add_argument("--schedule", required=True, help="crossScheduleConfig.json")
@@ -125,9 +226,24 @@ def main(argv=None):
     parser.add_argument("--cross-info", default="lib/cross_info.json")
     parser.add_argument("--road-info", default="lib/road_info.json")
     parser.add_argument("--json", action="store_true", help="输出完整 JSON")
+    parser.add_argument("--no-flow-date", type=date.fromisoformat, help="按北京时间 YYYY-MM-DD 预检缺流参考")
+    parser.add_argument("--roads", help="仅用于缺流预检，逗号分隔，默认所有平台路口")
     args = parser.parse_args(argv)
-    report = audit(load(args.schedule), load(args.plans),
-                   load(args.cross_info), load(args.road_info))
+    if args.roads is not None and not args.no_flow_date:
+        parser.error("--roads 必须与 --no-flow-date 同用")
+    try:
+        data = [load(path) for path in (args.schedule, args.plans, args.cross_info, args.road_info)]
+        if not all(isinstance(item, dict) for item in data):
+            raise ValueError("所有配置顶层必须是 JSON 对象")
+        _validate_schedule(data[0])
+        if args.no_flow_date:
+            roads = {s.strip() for s in args.roads.split(",")} if args.roads is not None else None
+            report = audit_no_flow(*data, args.no_flow_date, roads=roads)
+            print(json.dumps(report if args.json else report["summary"], ensure_ascii=False, indent=2))
+            return int(bool(report["summary"]["blocked"]))
+    except (OSError, ValueError) as error:
+        parser.error(str(error))
+    report = audit(*data)
     print(json.dumps(report, ensure_ascii=False, indent=2) if args.json
           else summarize(report))
     return 0
