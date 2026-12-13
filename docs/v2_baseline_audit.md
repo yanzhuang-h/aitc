@@ -194,12 +194,13 @@ Server_AITC.main
   -> create_application
   -> AITCApplication.run
      -> start
-        -> _check_llm_ready（失败默认只告警）
+        -> _check_llm_ready（仅启用模型且显式要求就绪时同步执行）
         -> HttpRuntimeServer.start
         -> thread: AITCApplication._run_decision_loop
         -> TcpRuntimeServer.start_broadcast_thread
         -> PredictionScheduler.start
         -> ExperiencePoolScheduler.start
+        -> thread: _check_llm_ready（仅启用可选模型时）
      -> TcpRuntimeServer.serve_forever
 
 TCP: handle_client -> _ingest_line -> RuntimeDataIngestor.ingest_tcp
@@ -403,9 +404,8 @@ Agent 有三种与控制相关的旁路能力：
 
 可以，前提是使用默认 `AITC_LLM_REQUIRED=false`：
 
-- 应用仍创建 LLM client；
-- `start()` 调用 `list_models()` 健康检查；
-- 不可达时记录 warning 后继续启动 TCP、HTTP、周期决策和广播；
+- 关闭模型时跳过探测。启用可选模型时，HTTP、周期决策和广播先启动。
+- 后台探测失败会记录告警，TCP 监听无需等待探测完成。
 - 只有实际调用依赖 LLM 的 HTTP Agent 路由时会失败/降级。
 
 若显式配置 `AITC_LLM_REQUIRED=true`，LLM 不可达会使应用启动失败；这是部署开关，不是控制算法依赖。

@@ -45,21 +45,24 @@ class TcpRuntimeServer(LoggingMixin):
 
     def serve_forever(self) -> None:
         """阻塞监听 TCP 连接，直到调用 stop。"""
+        stop_event = self._stop_event
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as server_socket:
-            self._server_socket = server_socket
             server_socket.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)  # 重启后端口可立即复用
             server_socket.bind((self.host, self.port))
             server_socket.listen()
             server_socket.settimeout(1.0)  # 让 accept 每秒醒来一次，以便检查停止事件
+            if stop_event.is_set():
+                return
+            self._server_socket = server_socket
             self._info("Main server started on %s:%s", self.host, self.port)
 
-            while not self._stop_event.is_set():
+            while not stop_event.is_set():
                 try:
                     client_socket, address = server_socket.accept()
                 except socket.timeout:
                     continue
                 except OSError:
-                    if not self._stop_event.is_set():
+                    if not stop_event.is_set():
                         self._error("TCP server accept failed", exc_info=True)
                     break
 
@@ -68,21 +71,26 @@ class TcpRuntimeServer(LoggingMixin):
                 # 若接入海量终端，需改为线程池 + accept 限流。
                 threading.Thread(
                     target=self.handle_client,
-                    args=(client_socket, address),
+                    args=(client_socket, address, stop_event),
                     daemon=True,
                 ).start()
-        self._server_socket = None
+        if self._server_socket is server_socket:
+            self._server_socket = None
 
     def start_broadcast_thread(self) -> threading.Thread:
         """启动独立的结果广播线程。"""
-        thread = threading.Thread(target=self.broadcast_forever, daemon=True)
+        # 应用先启动广播再监听。新一轮使用新事件，避免唤醒上轮仍在退出的线程。
+        if self._stop_event.is_set():
+            self._stop_event = threading.Event()
+        thread = threading.Thread(target=self.broadcast_forever, args=(self._stop_event,), daemon=True)
         thread.start()
         return thread
 
-    def broadcast_forever(self) -> None:
-        while not self._stop_event.is_set():
+    def broadcast_forever(self, stop_event=None) -> None:
+        stop_event = stop_event or self._stop_event
+        while not stop_event.is_set():
             self.broadcast_once()
-            self._stop_event.wait(self.send_interval)
+            stop_event.wait(self.send_interval)
 
     def broadcast_once(self) -> None:
         """发送当前结果快照，并移除已断开的客户端。"""
@@ -100,16 +108,20 @@ class TcpRuntimeServer(LoggingMixin):
             client_socket.close()
         # 发送器汇总实际sendall帧数，避免零客户端时误报“结果已发送”。
 
-    def handle_client(self, client_socket: socket.socket, address: Any) -> None:
+    def handle_client(self, client_socket: socket.socket, address: Any, stop_event=None) -> None:
+        stop_event = stop_event or self._stop_event
         self._info("Connection from %s established.", address)
         with self._clients_lock:
+            if stop_event.is_set():
+                client_socket.close()
+                return
             # 一建立就加入名单：这条连接既是数据源，也是结果订阅者
             self._clients.append(client_socket)
 
         # 先按字节收齐再分帧：避免多字节字符被 TCP 切分导致整条连接断开
         buffer = b""
         try:
-            while not self._stop_event.is_set():
+            while not stop_event.is_set():
                 chunk = client_socket.recv(self.buffer_size)
                 if not chunk:
                     break
@@ -128,8 +140,9 @@ class TcpRuntimeServer(LoggingMixin):
         """停止监听并关闭所有已连接的客户端。"""
         self._stop_event.set()
         # 关闭监听 socket：打断阻塞中的 accept
-        if self._server_socket is not None:
-            self._server_socket.close()
+        listener = self._server_socket
+        if listener is not None:
+            listener.close()
         with self._clients_lock:
             clients = list(self._clients)
             self._clients.clear()
