@@ -47,3 +47,19 @@ snapshot = inputs.read(batch_id)
 - `missing_b` 返回 `skipped`，原因是 B 缺少灯态。样例设置 30 秒有效期，采集时恰好满 30 秒即过期。
 - 可用 `inputs.read(batch_id)` 导出的单个 JSON 快照替换样例，也可传入多个文件。重复指定 `--corridor` 可对照多条走廊。同次运行中，每个批次编号和走廊编号的组合只算一次。同编号快照或配置有冲突时分开复核。
 - 工具按快照采集时刻计算，仅向标准输出打印只读结果。它不向结果仓写入方案，也不调用发送服务。
+
+## 总控按批核对绿波建议
+
+```bash
+.venv/bin/python -m tools.compare_green_wave --corridor examples/tongzhou_coordination/corridor.json --arbitration examples/tongzhou_coordination/arbitration.json examples/tongzhou_coordination/input.json
+```
+
+加上 `--arbitration` 后，工具给每个路口一个离线结果。样例 `normal` 的 B 口保留单口 41/35 和建议 41/37 供比较。样例 `missing_b` 的整条走廊保留原链。结果不授予发送许可。未带参数时仍只看策略的原始输出。
+
+核对文件按 `batch_id` 提供以下材料。随附文件由虚构数据组成，时间和截止点只用于模拟。
+
+- `as_of_ms` 是本次核对时刻，`deadline_ms` 是该批截止时刻，`received_at_ms` 按走廊记录建议到达时刻，均为 Unix 毫秒。没有到达记录时，截止前仅在建议仍有效时标为等待。建议先过期标为过期，整批截止后标为超时。恰好在截止时到达也算迟到。建议还须在原有的候选、灯态和启用时段有效期内。
+- `decisions` 取同批 `aitc.decision` 的路口、发布状态、`formatted_plan`、`flow_dispatch` 与 `traffic_snapshot.overflow_map`（或 `input_request.overflow_map`）。核对最终入仓的方案号、阶段秒数和许可中的放行方向及秒数与候选一致。告警可以是本路口切片或按路口编号分组的映射。仅有汇总、日志省略标记或缺少本口分组时无法复核。空对象只表示该批未记录告警，不代表下游确认畅通。溢出事件按现有单口策略的时效核对，标明需区域复核的路口。仅凭告警不能推断对应的上下游链路或调整秒数。
+- `flow_control_final` 取同批路口号、方案、阶段方向和浮动值调整前后向量。证据缺失、出现人工调整、单口候选已被其他环节修改、原决策未发布或受缺流保护时，保留原链。发布状态只证明入仓，现场执行仍看设备回读。
+
+`roads` 列出参与的走廊，`corridors` 的 `issues` 列出阻塞原因及对应路口。生成的策略建议保留在 `corridors` 下的 `recommendation` 中，包括被阻塞的建议。是否进入对照以逐口 `choice` 为准。若两条有效走廊共用路口且未指定取舍规则，两条都退出比较，独立走廊仍可比较。工具不执行实时协调，不变更配置，不写结果仓。
