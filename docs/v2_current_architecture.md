@@ -13,7 +13,7 @@
 DeepSeek API。周期认知增强默认关闭。确定性 Safety Gate 和逐决策追踪已接入，仓库内最终验收已完成。
 
 当前基础控制链独立于模型调用。关闭 LLM 时仍按原算法产生配时；Qwen 或 DeepSeek 不可达时默认
-告警后继续启动，只有显式配置 `AITC_LLM_REQUIRED=true` 才要求模型就绪。
+在后台告警，启动不等待探测。只有显式配置 `AITC_LLM_REQUIRED=true` 才要求模型就绪。
 
 ```mermaid
 flowchart TD

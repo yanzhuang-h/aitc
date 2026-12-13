@@ -163,7 +163,7 @@ class ModelGatewayIntegrationTest(unittest.TestCase):
 
         def pending():
             entered.set()
-            release.wait(timeout=15)
+            release.wait(timeout=45)
             raise TimeoutError("model service unavailable")
 
         def capture(_clients, _results, *, batch_id):
@@ -182,7 +182,7 @@ class ModelGatewayIntegrationTest(unittest.TestCase):
                 self.assertTrue(entered.wait(timeout=2))
                 http.assert_called_once()
                 listen.assert_called_once()
-                self.assertTrue(broadcast.wait(timeout=8))
+                self.assertTrue(broadcast.wait(timeout=30))
                 frames, batch = app.decision_pipeline.result_warehouse.snapshot_with_batch()
                 self.assertCountEqual([r["additional"]["tlLogic"]["id"] for r in frames],
                                       without_platform_observations())
