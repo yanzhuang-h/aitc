@@ -54,7 +54,8 @@ class RuntimeDataWriter:
     def write_send_result(self, data: dict[str, Any]) -> None:
         # 仅给本地日志副本补元数据，不能污染结果仓库或 TCP 报文。
         record = dict(data)
-        tl_logic = data.get("additional", {}).get("tlLogic")
+        additional = data.get("additional")
+        tl_logic = additional.get("tlLogic") if isinstance(additional, dict) else None
         if isinstance(tl_logic, dict):
             record["AITC_PLAN_SHA256"] = plan_fingerprint(tl_logic)
         provenance = self.get_active_experience_provenance()

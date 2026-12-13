@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from datetime import datetime
 import json
+import os
 from pathlib import Path
 import threading
 import time
@@ -24,12 +25,27 @@ class FileRuntimeOutputStore:
     def write(self, category: str, data: dict[str, Any] | str, *, timestamp_line: bool = False) -> Path:
         text = self._serialize(data)
         path = self._path_for(category)
+        if category == "send" and not timestamp_line:
+            self._append_send(path, (text + "\n").encode("utf-8"))
+            return path
         with self._lock, path.open("a", encoding="utf-8") as file:
             if timestamp_line:
                 file.write(datetime.now().strftime("%Y-%m-%d %H:%M:%S") + "\n")
             file.write(text + "\n")
             file.flush()
         return path
+
+    def _append_send(self, path: Path, line: bytes) -> None:
+        # 单条发送记录短写时只撤回本次追加的残片，避免下一帧拼进坏行。
+        import fcntl
+
+        with self._lock, path.open("ab", buffering=0) as file:
+            fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            start = file.seek(0, os.SEEK_END)
+            written = os.write(file.fileno(), line)
+            if written != len(line):
+                file.truncate(start)
+                raise OSError(f"发送日志短写 {written}/{len(line)}")
 
     def write_experience(self, exp_list: dict[str, Any], intersection_id: str) -> Path:
         directory = self.root / "EXP" / str(intersection_id)

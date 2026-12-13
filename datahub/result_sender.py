@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import logging
 import socket
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from typing import Any
 
 
@@ -59,7 +59,9 @@ class ResultSender:
                         self.writer.write_send_result(record)
                     except OSError as error:
                         if not audit_failures:
-                            first_road = selected.get("additional", {}).get("tlLogic", {}).get("id", selected.get("cross_id"))
+                            additional = selected.get("additional")
+                            logic = additional.get("tlLogic") if isinstance(additional, Mapping) else None
+                            first_road = logic.get("id") if isinstance(logic, Mapping) else selected.get("cross_id")
                             first_error = error
                         audit_failures += 1
         if audit_failures:

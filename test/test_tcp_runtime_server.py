@@ -107,13 +107,13 @@ class TcpRuntimeServerTest(unittest.TestCase):
         server = self._build_server(sender=ResultSender(writer=writer))
         broken, peer = socket.socketpair()
         live, rx = socket.socketpair()
-        with broken, peer, live, rx:
+        with broken, peer, live, rx, rx.makefile("rb") as stream:
             peer.close()
             rx.settimeout(1)
             server._clients.extend([broken, live])
             server.broadcast_once()
             self.assertEqual(server._clients, [live])
-            self.assertEqual(json.loads(rx.recv(128)), {"id": "100"})
+            self.assertEqual(json.loads(stream.readline()), {"id": "100"})
             writer.write_send_result.assert_called_once_with({"id": "100", "AITC_DECISION_BATCH_ID": "batch"})
 
     def test_broadcast_once_uses_result_sender(self):
