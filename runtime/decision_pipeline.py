@@ -216,6 +216,9 @@ class PeriodicDecisionPipeline(LoggingMixin):
                         del flow_permissions[intersection_id]
                         continue
                 results_to_send.append(payload)
+                model_info = payload.get("modelInfo") if isinstance(payload, dict) else None
+                if isinstance(model_info, dict) and "score" in model_info:
+                    trace.model_score_usage = "display_only"
                 if isinstance(tl_logic, dict):
                     traces[intersection_id].formatted_plan = trace_value(tl_logic)
                     traces[intersection_id].plan_sha256 = plan_fingerprint(tl_logic)

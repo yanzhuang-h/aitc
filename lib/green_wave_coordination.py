@@ -4,6 +4,7 @@ from collections import defaultdict
 from copy import deepcopy
 import copy
 import statistics
+import threading
 from typing import Dict, List, Optional, Union
 from datetime import datetime
 import time
@@ -44,6 +45,7 @@ _ACTIVE_CORRIDOR_ID = ""
 _ACTIVE_CORRIDOR_CONFIG = None
 _GREEN_WAVE_STATE_MAP = {}
 _GREEN_WAVE_CONFIG_MAP = {}
+_CORRIDOR_SWITCH = threading.Lock()
 
 
 def _stage_indices(rid):
@@ -68,6 +70,17 @@ def _empty_state():
         "simulation_offset_map": {},
         "simulation_target_start_map": {},
     }
+
+
+def corridor_observation():
+    """按一次读取的走廊编号取已保存状态，避免在切换中读到另一条走廊的全局量。"""
+    with _CORRIDOR_SWITCH:
+        corridor = _ACTIVE_CORRIDOR_ID
+        state = _GREEN_WAVE_STATE_MAP.get(corridor)
+        if state is None and corridor not in _GREEN_WAVE_CONFIG_MAP:
+            # 旧入口直接操作活动状态，尚未登记独立走廊。
+            return corridor, _capture_active_state()
+    return corridor, copy.deepcopy(state) if state else _empty_state()
 
 
 def _capture_active_state():
@@ -149,10 +162,11 @@ def _activate_corridor_config(corridor_config):
         str(item["period_id"]): copy.deepcopy(item)
         for item in (config.get("periods") or [])
     }
-    _ACTIVE_CORRIDOR_ID = corridor_id
-    _ACTIVE_CORRIDOR_CONFIG = config
-    _GREEN_WAVE_CONFIG_MAP[corridor_id] = copy.deepcopy(config)
-    _restore_active_state(_GREEN_WAVE_STATE_MAP.get(corridor_id))
+    with _CORRIDOR_SWITCH:
+        _ACTIVE_CORRIDOR_ID = corridor_id
+        _ACTIVE_CORRIDOR_CONFIG = config
+        _GREEN_WAVE_CONFIG_MAP[corridor_id] = copy.deepcopy(config)
+        _restore_active_state(_GREEN_WAVE_STATE_MAP.get(corridor_id))
 
 
 def _reset_active_state_values():
@@ -202,7 +216,7 @@ def reset_green_wave_state(corridor_id=None):
 
 
 def record_green_wave_final_plan(final_action_map):
-    """记录 phase_check 后各走廊实际下发方案，供下一轮继续修正。"""
+    """记录 phase_check 后各走廊的计算结果，供下一轮继续修正。"""
     global green_plan_map, _GREEN_WAVE_STATE_MAP
     if not isinstance(final_action_map, dict):
         return
@@ -1143,10 +1157,10 @@ def _apply_green_wave_coordination_active(
         )
 
         if not cooldown_passed:
-            print(f"绿波冷却中（距离上次调整不足 {COOLDOWN_SECONDS} 秒），保持当前已下发周期方案。")
+            print(f"绿波冷却中（距离上次调整不足 {COOLDOWN_SECONDS} 秒），沿用上轮协调结果。")
             report["cycle_aligned"] = bool(cycle_done)
             report["green_band_aligned"] = bool(offset_done)
-            report["message"] = "绿波冷却中，保持当前已下发方案"
+            report["message"] = "绿波冷却中，沿用上轮协调结果"
             for item in ORDER:
                 if item in result_action_map and item in working_plan:
                     result_action_map[item] = working_plan[item][:]
@@ -1240,7 +1254,7 @@ def _apply_green_wave_coordination_active(
 
                 if not current_offset_map or not target_offset_map or cycle_seconds <= 0:
                     if simulation_mode:
-                        print("绿波模拟数据不完整，保持当前已下发周期方案。")
+                        print("绿波模拟数据不完整，沿用上轮协调结果。")
                         report["message"] = "绿波模拟数据不完整"
                     else:
                         print("绿波相位差等待完整 extend 阶段反馈。")

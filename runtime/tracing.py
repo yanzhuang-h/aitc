@@ -118,6 +118,8 @@ class DecisionTrace(BaseModel):
     final_legacy: Any = None
     formatted_plan: dict[str, Any] | None = None
     plan_sha256: str | None = None
+    # 兼容旧协议的 score 含随机值，禁止作为评测结果。
+    model_score_usage: Literal["display_only"] | None = None
     safety_report: dict[str, Any] | None = None
     fallback_reason: list[str] = Field(default_factory=list)
     quality_issues: list[str] = Field(default_factory=list)

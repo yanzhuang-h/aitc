@@ -23,7 +23,7 @@ from .green_wave_api_adapter import (
 
 
 class GreenWaveDataService:
-    """绿波数据查询：运行状态、走廊配置、最新下发方案。"""
+    """绿波数据查询：运行状态、走廊配置、最近计算方案。"""
 
     def __init__(self, logger: logging.Logger | None = None) -> None:
         self.logger = logger or logging.getLogger("aitc.green_wave")
@@ -31,18 +31,21 @@ class GreenWaveDataService:
     def status(self) -> dict[str, Any]:
         """绿波协调当前运行状态。"""
         try:
+            corridor, state = green_wave_coordination.corridor_observation()
             return {
                 "status": "success",
-                "running": bool(green_wave_coordination.start),
-                "cycle_green": bool(green_wave_coordination.cycle_green),
-                "offset_green": bool(green_wave_coordination.offset_green),
-                "cycle_done": bool(green_wave_coordination.cycle_done),
-                "offset_done": bool(green_wave_coordination.offset_done),
-                "round": int(green_wave_coordination.cnt),
-                "direction": str(green_wave_coordination.direction),
-                "corridor_id": str(getattr(green_wave_coordination, "_ACTIVE_CORRIDOR_ID", "") or ""),
-                "last_send_time": int(green_wave_coordination.last_green_wave_send_time or 0),
-                "has_fix_plan": green_wave_coordination.fix_plan is not None,
+                "running": state["start"],
+                "cycle_green": state["cycle_green"],
+                "offset_green": state["offset_green"],
+                "cycle_done": state["cycle_done"],
+                "offset_done": state["offset_done"],
+                "round": state["cnt"],
+                "direction": state["direction"],
+                "corridor_id": corridor,
+                "last_coordination_time": int(state["last_green_wave_send_time"] or 0),
+                "last_send_time": None,
+                "delivery_status": "unverified",
+                "has_fix_plan": state["fix_plan"] is not None,
             }
         except Exception as error:
             return self._error(f"读取绿波运行状态失败: {error}")
@@ -58,12 +61,16 @@ class GreenWaveDataService:
             return self._error(f"读取绿波走廊配置失败: {error}")
 
     def plan(self) -> dict[str, Any]:
-        """最新一轮实际下发的绿波方案。"""
+        """内存中最近的绿波计算结果，发送与执行需另查。"""
         try:
+            corridor, state = green_wave_coordination.corridor_observation()
             return {
                 "status": "success",
-                "corridor_id": str(getattr(green_wave_coordination, "_ACTIVE_CORRIDOR_ID", "") or ""),
-                "plan": dict(green_wave_coordination.green_plan_map or {}),
+                "corridor_id": corridor,
+                "plan": state["green_plan_map"],
+                "source": "green_plan_map",
+                "delivery_status": "unverified",
+                "note": "内存计算结果。实际发送请查同批 send，现场执行请查信号机回读。",
             }
         except Exception as error:
             return self._error(f"读取绿波方案失败: {error}")
