@@ -17,6 +17,7 @@ from app.config import ExperienceReleaseSettings
 from app.paths import EXPERIENCE_ARTIFACT_DIR, EXPERIENCE_POOL_DIR, LOGS_DIR
 from lib.intersection_strategy import PLATFORM_PHASE_ROAD_IDS, supports_online_experience_growth
 from lib.data_ANS.cycle_quality import WINDOW_SECONDS
+from lib.data_ANS.raw_data_cleaning import _time_seconds
 
 from lib.data_ANS.experience_pool import (
     DEFAULT_DENSE_CLUSTER_FRACTION,
@@ -207,6 +208,49 @@ def _source_signature(paths):
     return [(s.st_dev, s.st_ino, s.st_size, s.st_mtime_ns, s.st_ctime_ns) for s in stats]
 
 
+def _snapshot_lines(path, audit):
+    # 日更期间次日日志仍在追加。只读打开时已有的字节，不能把持续写入当作源文件损坏。
+    with path.open("rb") as stream:
+        before = os.fstat(stream.fileno())
+        remaining = before.st_size
+        audit.update(status="scanned", bytes=remaining, matched=0, invalid=0)
+        while remaining:
+            line = stream.readline(remaining)
+            if not line:
+                raise OSError(f"次日记录读取时被截断: {path}")
+            remaining -= len(line)
+            yield line
+        after = path.stat()
+        if (not os.path.samestat(before, after) or after.st_size < before.st_size
+                or (after.st_size == before.st_size and after.st_mtime_ns != before.st_mtime_ns)):
+            raise OSError(f"次日记录读取时被替换或改写: {path}")
+
+
+def _late_lines(path, event_key, start, end, audit):
+    """只为经验日更补取次日写入的本日事件，和主文件共用下游去重及冲突检查。"""
+    try:
+        for line in _snapshot_lines(path, audit):
+            try:
+                row = json.loads(line)
+                event = _time_seconds(row[event_key])
+                if not start <= event <= end:
+                    continue
+                logged = _time_seconds(row["AITC_SYS_TS"])
+                if not end < logged <= end + 86400:
+                    audit["invalid"] += 1
+                    continue
+            except (KeyError, ValueError, TypeError, OverflowError):
+                audit["invalid"] += 1
+                continue
+            audit["matched"] += 1
+            audit["first_log_time"] = min(audit.get("first_log_time", logged), logged)
+            audit["last_log_time"] = max(audit.get("last_log_time", logged), logged)
+            yield line
+    except OSError:
+        audit["status"] = "unreadable"
+        raise
+
+
 def _source_pair_status(paths, source_date):
     """检查两个日文件首尾的接收时间，不要求每个路口持续有车流。"""
     start_time, end_time = _source_day_bounds(source_date)
@@ -358,6 +402,14 @@ def _run_experience_pool_day_unlocked(
 
     start_time, end_time = _source_day_bounds(source_date)
     queue_path = str(paths["queue"]) if paths["queue"].is_file() else None
+    next_day = source_date + dt.timedelta(days=1)
+    next_day_report = {}
+    late_inputs = {}
+    for kind, key in (("flow", "ts"), ("extend", "time"), ("queue", "start_time")):
+        path = paths[kind].with_name(f"{next_day}_{kind}.txt")
+        next_day_report[kind] = {"status": "missing"}
+        if path.is_file():
+            late_inputs[kind] = _late_lines(path, key, start_time, end_time, next_day_report[kind])
     try:
         observations, normalization_report = normalize_raw_feedback(
             flow_path=str(paths["flow"]),
@@ -368,13 +420,21 @@ def _run_experience_pool_day_unlocked(
             start_time=start_time,
             end_time=end_time,
             target_cross_ids=target_roads,
+            late_inputs=late_inputs,
         )
     except OSError:
+        if any(entry["status"] == "unreadable" for entry in next_day_report.values()):
+            return {**waiting, "next_day_input": next_day_report}
         if _source_signature(source_paths) != signature:
             return waiting
         raise
     if _source_signature(source_paths) != signature:
         return waiting
+    base_report["next_day_input"] = next_day_report
+    base_report["single_tail_only_lane_windows"] = normalization_report.get("summary", {}).get(
+        "single_tail_only_lane_windows", 0
+    )
+    normalization_report["next_day_input"] = next_day_report
     candidates, conversion_stats = build_near_capacity_candidate_samples(
         observations
     )
@@ -687,7 +747,8 @@ class ExperiencePoolScheduler:
                 **{key: report[key] for key in (
                     "source_date", "missing_files", "missing_crosses",
                     "triggered_at", "rebuild_required_roads", "observation_count",
-                    "candidate_count", "minimum_sample_count", "artifacts") if key in report},
+                    "candidate_count", "minimum_sample_count", "artifacts",
+                    "next_day_input", "single_tail_only_lane_windows") if key in report},
                 "accumulation": pool.get("accumulation", {}),
                 "blend": pool.get("blend", {}),
                 "days": {day: {

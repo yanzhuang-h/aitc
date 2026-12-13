@@ -25,6 +25,26 @@ class ExperienceRuntimeTests(unittest.TestCase):
         from lib.road_groups import TONGZHOU
         self.assertTrue(TONGZHOU.issubset(update_roads))
 
+    def test_next_day_snapshot_ignores_appends_and_rejects_replacement(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "flow.txt"
+            line = json.dumps({"ts": 999_000_999_999, "AITC_SYS_TS": 999_001_000}) + "\n"
+            path.write_text(line)
+            audit = {}
+            extra = RUNTIME._late_lines(path, "ts", 999_000_000, 999_000_999, audit)
+            self.assertEqual(next(extra), line.encode())
+            with path.open("a") as output:
+                output.write(line)
+            self.assertEqual(list(extra), [])
+            self.assertEqual(audit["matched"], 1)
+            extra = RUNTIME._late_lines(path, "ts", 999_000_000, 999_000_999, audit)
+            next(extra)
+            path.rename(path.with_suffix(".previous"))
+            path.write_text(line)
+            with self.assertRaisesRegex(OSError, "替换"):
+                list(extra)
+            self.assertEqual(audit["status"], "unreadable")
+
     def test_scheduler_latest_source_is_yesterday(self):
         self.assertEqual(
             ExperiencePoolScheduler.source_date_for_run(

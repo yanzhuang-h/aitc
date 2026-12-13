@@ -72,6 +72,78 @@ class ExperienceToolsTests(unittest.TestCase):
             (folder / f"{day}_{kind}.txt").write_text(
                 "\n".join(json.dumps({"AITC_SYS_TS": t}) for t in (start, last)))
 
+    def test_midnight_event_day_shared_by_backfill_and_scheduler(self):
+        day, tomorrow = "2026-11-16", "2026-11-17"
+        start, end = runtime._source_day_bounds(dt.date.fromisoformat(day))
+        first = end - 599
+        self.root.joinpath("cross.json").write_text(json.dumps({
+            "1700125": {"jtll_ddbh": {"10": "U"}, "LaneNo": {"U": {"1": "1B"}},
+                        "phase": {"1": "U", "2": "D"}, "Cycle": [[1, 2]]},
+        }))
+
+        def write(kind, date, rows):
+            folder = self.root / "logs_data" / kind
+            folder.mkdir(parents=True, exist_ok=True)
+            path = folder / f"{date}_{kind}.txt"
+            path.write_text("".join(json.dumps(r) + "\n" for r in rows))
+            return path
+
+        def passage(event, recorded):
+            return {"jtll_ddbh": "10", "ycsb_cdbh": 1, "ycsb_xsfx": "1B",
+                    "ts": event * 1000 + 999, "AITC_SYS_TS": recorded}
+
+        def stage(event, recorded):
+            return {"CrossId": "1700125", "curStageNo": 1 if (event - first) % 20 < 10 else 2,
+                    "time": event * 1000, "AITC_SYS_TS": recorded}
+
+        passages = [passage(first + i, first + i) for i in range(8, 600, 20)]
+        write("flow", day, [{"AITC_SYS_TS": start}] + passages[:-1])
+        write("extend", day, [{"AITC_SYS_TS": start}] +
+              [stage(t, t) for t in range(first, end - 3)])
+        # 先来次日正常车，再来前一日迟到和重复报文。日志时间缺失的记录不能作跨日补证。
+        next_flow = write("flow", tomorrow, [
+            passage(end + 1, end + 1), {**passages[-1], "AITC_SYS_TS": end + 11},
+            {**passages[0], "AITC_SYS_TS": end + 12}, passage(end, end + 13),
+            passage(end - 1, None), {"AITC_SYS_TS": end + 86400},
+        ])
+        write("extend", tomorrow, [stage(end + 1, end + 1), stage(end - 4, end + 9)] +
+              [stage(t, end + 11) for t in range(end - 3, end + 1)] + [{"AITC_SYS_TS": end + 86400}])
+
+        args = ["--roads", "1700125", "--min-samples", "1", "--apply", "--days", "1"]
+        code, output = self.invoke(backfill, *args)
+        self.assertEqual(code, 0)
+        self.assertIn("FLOW 3 条", output)
+        daily = self.root / "daily"
+        audit = json.loads((daily / day / "normalization_report.json").read_text())
+        late = audit["next_day_input"]
+        self.assertEqual(late["flow"]["first_log_time"], end + 11)
+        self.assertEqual(late["flow"]["last_log_time"], end + 13)
+        self.assertEqual(late["extend"]["matched"], 5)
+        self.assertEqual(late["queue"]["status"], "missing")
+        self.assertEqual(audit["cleaning"]["totals"]["flow"]["duplicate"], 1)
+        self.assertEqual(audit["cleaning"]["totals"]["extend"]["duplicate"], 1)
+        self.assertEqual(audit["cleaning"]["crosses"]["1700125"]["stage_coverage"]["end"], end)
+        samples = json.loads((daily / day / "near_capacity_candidates.json").read_text())
+        self.assertEqual(samples["roads"]["1700125"]["directions"]["U"]["10"][0]["flow"][1], 31)
+
+        pool, table = self.root / "state/online_experience_samples.json", self.root / "published.json"
+        state = json.loads(pool.read_text()), table.read_bytes()
+        scheduler = runtime.ExperiencePoolScheduler()
+        self.assertTrue(scheduler.run_for_date(run_date=dt.date.fromisoformat(tomorrow))["report_reused"])
+        self.assertEqual(self.invoke(backfill, *args, "--force")[0], 0)
+        # 次日首窗可参考先前灯态，但只计入次日过车。
+        scheduler.run_for_date(source_date=tomorrow)
+        second = json.loads((daily / tomorrow / "normalization_report.json").read_text())
+        self.assertEqual(second["cleaning"]["totals"]["flow"]["accepted"], 1)
+        self.assertEqual((json.loads(pool.read_text()), table.read_bytes()), state)
+
+        with next_flow.open("a") as stream:
+            stream.write(json.dumps(passage(end - 2, end + 14)) + "\n")
+        code, output = self.invoke(backfill, *args, "--force")
+        self.assertEqual(code, 1)
+        self.assertIn("需要顺序重建的路口: 1700125", output)
+        self.assertEqual((json.loads(pool.read_text()), table.read_bytes()), state)
+
     def test_apply_rechecks_pair_after_lock_and_keeps_previous_run(self):
         self.write_pair("2026-11-16")
         record = self.root / "state" / "runs" / "2026-11-16.json"

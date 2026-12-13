@@ -13,6 +13,8 @@ import os
 import sys
 import tempfile
 from collections import Counter, defaultdict
+from contextlib import nullcontext
+from itertools import chain
 from pathlib import Path
 
 # 支持在仓库内直接执行该脚本，与模块入口使用同一套路口登记。
@@ -497,14 +499,15 @@ def _read_queue_records(
     target_cross_ids,
     start_time,
     end_time,
+    extra_lines=(),
 ):
     detector_index, ambiguous = _detector_index(cross_info, target_cross_ids)
     values = defaultdict(lambda: defaultdict(lambda: defaultdict(dict)))
     blocked_lanes = defaultdict(set)
     totals = Counter()
     minimum_time = int(start_time) - QUEUE_LOOKBACK_SECONDS
-    with open(queue_path, "r", encoding="utf-8") as file:
-        for line_number, line in enumerate(file, 1):
+    with (open(queue_path, "r", encoding="utf-8") if queue_path else nullcontext(())) as file:
+        for line in chain(file, extra_lines):
             totals["lines"] += 1
             try:
                 row = json.loads(line)
@@ -572,6 +575,8 @@ def normalize_raw_feedback(
     start_time,
     end_time,
     target_cross_ids=None,
+    *,
+    late_inputs=None,
 ):
     """Return conservative feedback observations from one aligned time range."""
     if target_cross_ids is None:
@@ -581,20 +586,27 @@ def normalize_raw_feedback(
     if missing:
         raise ValueError(f"cross_info does not contain target crosses: {missing}")
 
+    # 零点第一窗可能要借前一周期确认阶段，保留原有扩窗，车流仍只归属事件当天。
+    stage_start, _ = centered_observation_bounds(start_time, start_time + WINDOW_SECONDS - 1)
     clean_flow, clean_extend, cleaning_report = clean_training_inputs(
         flow_path,
         extend_path,
         cross_info,
         target_cross_ids=target_cross_ids,
+        flow_bounds=(start_time, end_time) if late_inputs is not None else None,
+        stage_bounds=(stage_start, end_time) if late_inputs is not None else None,
+        late_inputs=late_inputs,
     )
     blocked_lanes = {}
-    if queue_path:
+    queue_extra = (late_inputs or {}).get("queue")
+    if queue_path or queue_extra:
         blocked_lanes, queue_report = _read_queue_records(
             queue_path,
             cross_info,
             target_cross_ids,
             start_time,
             end_time,
+            extra_lines=queue_extra or (),
         )
         queue_report["used_for_saturation"] = False
     else:
@@ -706,6 +718,17 @@ def normalize_raw_feedback(
                     if blocked:
                         evidence["excluded_blocked_lane_indexes"] = sorted(blocked)
                     candidate_lanes = set(evidence["near_capacity_lane_indexes"]) - blocked
+                    # 车道仅留下每段绿末一条时仍可能通过近容量筛选。统计可疑形态，不把低流判成掉线。
+                    for lane in sorted(candidate_lanes):
+                        cell = cross_report.setdefault("capacity_lane_windows", {}).setdefault(
+                            f"{direction}:{green_time}:{lane}", {"eligible": 0, "single_tail_only": 0}
+                        )
+                        cell["eligible"] += 1
+                        runs = evidence["lanes"][str(lane)]
+                        if (len(movement_events[direction][lane]) == len(runs)
+                                and all(run["flow_count"] == 1 for run in runs)):
+                            cell["single_tail_only"] += 1
+                            cross_summary["single_tail_only_lane_windows"] += 1
                     observations.append({
                         "CrossId": cross_id,
                         "direction": direction,

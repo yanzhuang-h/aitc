@@ -2,6 +2,7 @@ import json
 import os
 import tempfile
 from collections import Counter, defaultdict
+from itertools import chain
 
 try:
     from lib.data_ANS.lane_policy import (
@@ -147,13 +148,15 @@ def _clean_flow(
     ambiguous,
     known_detector_ids,
     cross_reports,
+    extra_lines=(),
+    day_bounds=None,
 ):
     clean_flow = defaultdict(list)
     seen = set()
     totals = Counter()
 
     with open(flow_path, "r", encoding="utf-8") as file:
-        for line_number, line in enumerate(file, start=1):
+        for line in chain(file, extra_lines):
             totals["lines"] += 1
             try:
                 row = json.loads(line)
@@ -166,8 +169,11 @@ def _clean_flow(
                 raw_timestamp = int(row["ts"])
                 timestamp = _time_seconds(raw_timestamp)
                 lane = int(row["ycsb_cdbh"])
-            except (KeyError, TypeError, ValueError):
+            except (KeyError, TypeError, ValueError, OverflowError):
                 totals["invalid_required_fields"] += 1
+                continue
+            if day_bounds and not day_bounds[0] <= timestamp <= day_bounds[1]:
+                totals["outside_source_day"] += 1
                 continue
 
             if detector_id in ambiguous:
@@ -242,6 +248,8 @@ def _clean_extend(
     target_cross_ids,
     cross_reports,
     max_stage_gap_seconds,
+    extra_lines=(),
+    day_bounds=None,
 ):
     observed = defaultdict(dict)
     conflicts = defaultdict(set)
@@ -249,7 +257,7 @@ def _clean_extend(
     totals = Counter()
 
     with open(extend_path, "r", encoding="utf-8") as file:
-        for line_number, line in enumerate(file, start=1):
+        for line in chain(file, extra_lines):
             totals["lines"] += 1
             try:
                 row = json.loads(line)
@@ -261,8 +269,11 @@ def _clean_extend(
                 cross_id = str(row["CrossId"])
                 timestamp = _time_seconds(row["time"])
                 stage = str(row["curStageNo"])
-            except (KeyError, TypeError, ValueError):
+            except (KeyError, TypeError, ValueError, OverflowError):
                 totals["invalid_required_fields"] += 1
+                continue
+            if day_bounds and not day_bounds[0] <= timestamp <= day_bounds[1]:
+                totals["outside_source_day"] += 1
                 continue
 
             if cross_id not in target_cross_ids:
@@ -379,7 +390,12 @@ def clean_training_inputs(
     target_cross_ids=None,
     max_stage_gap_seconds=DEFAULT_MAX_STAGE_GAP_SECONDS,
     report_path=None,
+    *,
+    flow_bounds=None,
+    stage_bounds=None,
+    late_inputs=None,
 ):
+    late_inputs = late_inputs or {}
     if target_cross_ids is None:
         target_cross_ids = set(cross_info)
     else:
@@ -400,6 +416,8 @@ def clean_training_inputs(
         ambiguous,
         known_detector_ids,
         cross_reports,
+        extra_lines=late_inputs.get("flow", ()),
+        day_bounds=flow_bounds,
     )
     clean_extend, extend_totals = _clean_extend(
         extend_path,
@@ -407,6 +425,8 @@ def clean_training_inputs(
         target_cross_ids,
         cross_reports,
         max_stage_gap_seconds,
+        extra_lines=late_inputs.get("extend", ()),
+        day_bounds=stage_bounds,
     )
 
     report = {
