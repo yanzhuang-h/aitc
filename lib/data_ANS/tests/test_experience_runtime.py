@@ -80,7 +80,8 @@ class ExperienceRuntimeTests(unittest.TestCase):
                         continue
                     timestamp = end - 18_000 if day == 17 else end - 2
                     (logs / kind / f"{source}_{kind}.txt").write_text(
-                        json.dumps({"AITC_SYS_TS": timestamp}) + "\n", encoding="utf-8",
+                        json.dumps({"AITC_SYS_TS": end - 86399}) + "\n"
+                        + json.dumps({"AITC_SYS_TS": timestamp}) + "\n", encoding="utf-8",
                     )
             scheduler = ExperiencePoolScheduler(log_dir=logs)
             with (
@@ -190,8 +191,9 @@ class ExperienceRuntimeTests(unittest.TestCase):
                 encoding="utf-8",
             )
 
-            extend_rows = []
-            flow_rows = []
+            # 单独模拟日初有其他路口报文。本路口只在日末一个窗口有样本。
+            extend_rows = [{"AITC_SYS_TS": end_time - 86399, "CrossId": "other"}]
+            flow_rows = [{"AITC_SYS_TS": end_time - 86399, "jtll_ddbh": "other"}]
             for offset in range(600):
                 stage = "1" if offset % 20 < 10 else "2"
                 extend_rows.append({
@@ -312,7 +314,7 @@ class ExperienceRuntimeTests(unittest.TestCase):
                         duplicated = [
                             {**row, "jtll_ddbh": str(int(row["jtll_ddbh"]) + 2)}
                             if name == "flow" else {**row, "CrossId": missing_road}
-                            for row in rows
+                            for row in rows[1:]
                         ]
                         with path.open("a") as stream:
                             stream.write("\n" + "\n".join(json.dumps(row) for row in duplicated))
@@ -454,8 +456,9 @@ class ExperienceRuntimeTests(unittest.TestCase):
             for kind in ("flow", "extend"):
                 folder = logs / kind
                 folder.mkdir(parents=True)
-                _, end = RUNTIME._source_day_bounds(dt.date(2026, 11, 12))
-                (folder / f"2026-11-12_{kind}.txt").write_text(json.dumps({"AITC_SYS_TS": end}))
+                bounds = RUNTIME._source_day_bounds(dt.date(2026, 11, 12))
+                (folder / f"2026-11-12_{kind}.txt").write_text(
+                    "\n".join(json.dumps({"AITC_SYS_TS": t}) for t in bounds))
             active, cross = root / "active.json", root / "cross.json"
             active.write_text(json.dumps({"1700125": {"U": {"10": [0, 10] + [0] * 8}}}))
             cross.write_text(json.dumps({
@@ -523,8 +526,9 @@ class ExperienceRuntimeTests(unittest.TestCase):
                 folder = logs / kind
                 folder.mkdir(parents=True)
                 for day in ("2026-11-09", "2026-11-18"):
-                    _, end = RUNTIME._source_day_bounds(dt.date.fromisoformat(day))
-                    (folder / f"{day}_{kind}.txt").write_text(json.dumps({"AITC_SYS_TS": end}))
+                    bounds = RUNTIME._source_day_bounds(dt.date.fromisoformat(day))
+                    (folder / f"{day}_{kind}.txt").write_text(
+                        "\n".join(json.dumps({"AITC_SYS_TS": t}) for t in bounds))
             active, cross = root / "active.json", root / "cross.json"
             cross.write_text(json.dumps({
                 road: {"LaneNo": {"U": {"1": "1B"}}, "phase": {"1": "U"}, "Cycle": [[1]]}

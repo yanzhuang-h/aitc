@@ -5,7 +5,7 @@
   python tools/backfill_experience.py --apply
   python tools/backfill_experience.py --start 2026-11-09 --end 2026-11-15 --roads 19 --apply
 
-默认只预览。--apply 沿用自动日更的日末检查，缺件、未收齐或读取失败时跳过该日。
+默认只预览。--apply 沿用自动日更的首尾检查，缺件、未收齐或读取失败时跳过该日。
 --force 仅复查日记录。已入池后才补齐的样本须从保留基表按日期顺序重建。
 """
 
@@ -109,18 +109,19 @@ def main(argv=None) -> int:
     source_issue_labels = {"missing": "缺文件", "incomplete": "未收齐", "unreadable": "无法读取"}
     for day in _dates(start, end):
         paths = runtime._run_paths(day)
-        pending = runtime._source_pair_status(paths, day)
-        input_check = "通过日末检查"
+        previous = runtime._existing_terminal_manifest(
+            paths["run_manifest"], (Path(paths["flow"]), Path(paths["extend"])),
+            target_road_ids=roads,
+        )
+        reuse = previous and not args.force and previous["status"] != "skipped_missing_source_data"
+        pending = None if reuse else runtime._source_pair_status(paths, day)
+        input_check = "复用已有日记录" if reuse else "通过首尾检查"
         if pending:
             details = "、".join(
                 f"{'/'.join(pending[key]).upper()} {label}"
                 for key, label in source_issue_labels.items() if key in pending
             )
             input_check = f"待收齐（{details}）"
-        previous = runtime._existing_terminal_manifest(
-            paths["run_manifest"], (Path(paths["flow"]), Path(paths["extend"])),
-            target_road_ids=roads,
-        )
         print(f"[{day}] 自动补跑预检={input_check} "
               f"记录={previous.get('status') if previous else '待检查'}")
         if not args.apply:
