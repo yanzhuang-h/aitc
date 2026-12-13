@@ -1150,10 +1150,10 @@ def _apply_green_wave_coordination_active(
         )
 
         if not cooldown_passed:
-            print(f"绿波冷却中（距离上次调整不足 {COOLDOWN_SECONDS} 秒），保持当前已下发周期方案。")
+            print(f"绿波冷却中（距离上次调整不足 {COOLDOWN_SECONDS} 秒），沿用上轮协调结果。")
             report["cycle_aligned"] = bool(cycle_done)
             report["green_band_aligned"] = bool(offset_done)
-            report["message"] = "绿波冷却中，保持当前已下发方案"
+            report["message"] = "绿波冷却中，沿用上轮协调结果"
             for item in ORDER:
                 if item in result_action_map and item in working_plan:
                     result_action_map[item] = working_plan[item][:]
@@ -1247,7 +1247,7 @@ def _apply_green_wave_coordination_active(
 
                 if not current_offset_map or not target_offset_map or cycle_seconds <= 0:
                     if simulation_mode:
-                        print("绿波模拟数据不完整，保持当前已下发周期方案。")
+                        print("绿波模拟数据不完整，沿用上轮协调结果。")
                         report["message"] = "绿波模拟数据不完整"
                     else:
                         print("绿波相位差等待完整 extend 阶段反馈。")

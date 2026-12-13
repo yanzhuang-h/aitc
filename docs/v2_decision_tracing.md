@@ -105,3 +105,7 @@ rg '具体的trace_id' server.log
 正常溢出告警接入的逐报文日志、重复路口结果改为DEBUG；异常警告、状态更新及最终方案记录保留。
 证据：aitc-shared/verification/production-1117.0-20261117/logging_benchmark.json。
 【生产验收】下次部署核对日志体积、接收延迟、batch_id与发送指纹；无需新增协议或额外运维配置。
+
+## 分数与协调结果的解释
+
+当决策日志记录 `model_score_usage=display_only` 时，旧协议的 `modelInfo.score` 仅供展示，不能作为配时效果证据。绿波接口的 `last_coordination_time` 表示协调时钟，`last_send_time` 在无发送证据时为 `null`。请按批次查 send 和平台回执。
