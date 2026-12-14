@@ -84,6 +84,9 @@ class GreenWaveStrategyTest(unittest.TestCase):
         self.assertEqual(result["common_cycle_seconds"], 90)
         self.assertEqual(result["reference_road_id"], "A")
         self.assertEqual(result["departure_windows_seconds"], [(0, 20)])
+        self.assertEqual(result["bandwidth_seconds"], 20)
+        self.assertEqual(result["before_departure_windows_seconds"], [])
+        self.assertEqual(result["before_bandwidth_seconds"], 0)
         expected = {
             "A": (90, 0, (0, 35), "green"),
             "B": (86, 20, (20, 50), "outside_green"),
@@ -105,11 +108,16 @@ class GreenWaveStrategyTest(unittest.TestCase):
                 self.assertLessEqual(value, stage["max_green_s"])
 
     def test_recent_stage_samples_keep_baseline_start_unknown(self):
-        result = self.strategy.recommend(_normal_batch(), self.corridor)
-        self.assertEqual(result["status"], "recommended")
-        for road in result["roads"].values():
-            self.assertIsNone(road["before"]["green_start_seconds"])
-            self.assertEqual(road["before"]["arrival_light"], "unknown")
+        for starts in (None, {"B": 45, "C": 20}):
+            with self.subTest(replay_starts=starts):
+                result = self.strategy.recommend(
+                    _normal_batch(), self.corridor, replay_start_seconds=starts,
+                )
+                self.assertEqual(result["status"], "recommended")
+                self.assertIsNone(result["before_bandwidth_seconds"])
+                for road in result["roads"].values():
+                    self.assertIsNone(road["before"]["green_start_seconds"])
+                    self.assertEqual(road["before"]["arrival_light"], "unknown")
 
     def test_missing_b_feedback_skips_even_with_available_candidate(self):
         batch = _missing_b_batch()
@@ -147,6 +155,52 @@ class GreenWaveStrategyTest(unittest.TestCase):
         del batch["roads"]["B"]["candidate"]
         result = self.strategy.recommend(batch, self.corridor)
         self.assertEqual((result["reason"], result["road_id"]), ("candidate_missing", "B"))
+
+    def test_latest_feedback_stage_must_belong_to_candidate(self):
+        batch = _normal_batch()
+        road = batch["roads"]["B"]
+        latest = road["feedback"]["history"][-1]
+        latest["stage_no"] = "99"
+        result = self.strategy.recommend(batch, self.corridor)
+        self.assertEqual((result["status"], result["road_id"], result["reason"]),
+                         ("skipped", "B", "feedback_stage_mismatch"))
+        self.assertNotIn("roads", result)
+
+        # 现场可以处于当前方案的非协调阶段，之前的上报不阻塞本批。
+        road["feedback"]["history"][0]["stage_no"] = "99"
+        latest["stage_no"] = 6
+        self.assertEqual(self.strategy.recommend(batch, self.corridor)["status"], "recommended")
+
+        latest["stage_no"] = "6"
+        road["candidate"]["stages"][0]["stage_no"] = "6"
+        self.assertEqual(self.strategy.recommend(batch, self.corridor)["status"], "recommended")
+
+    def test_unknown_feedback_stage_and_unmapped_candidate_are_distinct(self):
+        batch = _normal_batch()
+        road = batch["roads"]["B"]
+        latest = road["feedback"]["history"][-1]
+        for value in (None, "-1", True, "bad"):
+            with self.subTest(stage=value):
+                latest["stage_no"] = value
+                result = self.strategy.recommend(batch, self.corridor)
+                self.assertEqual((result["road_id"], result["reason"]),
+                                 ("B", "feedback_stage_unknown"))
+        latest["stage_no"] = "1"
+        for stage in road["candidate"]["stages"]:
+            stage["stage_no"] = None
+        result = self.strategy.recommend(batch, self.corridor)
+        self.assertEqual((result["road_id"], result["reason"]),
+                         ("B", "feedback_stage_mapping_missing"))
+
+    def test_plan_switch_waits_for_feedback_from_new_program(self):
+        batch = _normal_batch()
+        road = batch["roads"]["B"]
+        road["candidate"]["program"] = "3"
+        latest = road["feedback"]["history"][-1]
+        result = self.strategy.recommend(batch, self.corridor)
+        self.assertEqual((result["road_id"], result["reason"]), ("B", "feedback_program_mismatch"))
+        latest["program"] = "3"
+        self.assertEqual(self.strategy.recommend(batch, self.corridor)["status"], "recommended")
 
     def test_corridor_defaults_off_and_enabled_end_is_exclusive(self):
         disabled = GreenWaveCorridor(

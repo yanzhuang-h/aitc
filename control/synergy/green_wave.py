@@ -87,6 +87,14 @@ def _nonnegative_integer(value: Any) -> bool:
     return type(value) is int and value >= 0
 
 
+def _stage_number(value: Any) -> str | None:
+    if type(value) is int:
+        value = str(value)
+    if isinstance(value, str) and value.isascii() and value.isdecimal():
+        return value.lstrip("0") or "0"
+    return None
+
+
 def _read_candidate(
     candidate: Mapping[str, Any], road: GreenWaveRoad,
 ) -> tuple[str, tuple[int, ...], tuple[int, ...], tuple[int, ...], int]:
@@ -171,6 +179,15 @@ def _read_timing(
     reported_program = latest.get("program")
     if reported_program is not None and reported_program != program:
         raise ValueError("feedback_program_mismatch")
+    reported_stage = _stage_number(latest.get("stage_no"))
+    if reported_stage is None:
+        raise ValueError("feedback_stage_unknown")
+    candidate_stages = {_stage_number(stage.get("stage_no")) for stage in candidate["stages"]}
+    candidate_stages.discard(None)
+    if not candidate_stages:
+        raise ValueError("feedback_stage_mapping_missing")
+    if reported_stage not in candidate_stages:
+        raise ValueError("feedback_stage_mismatch")
 
     return _RoadTiming(
         program, version, greens, minimums, maximums, max_total_green,
@@ -197,6 +214,29 @@ def _windows(start: int, length: int, cycle: int) -> list[tuple[int, int]]:
     if end <= cycle:
         return [(start, end)]
     return [(0, end - cycle), (start, cycle)]
+
+
+def _intersect_periodic_windows(
+    windows: list[tuple[int, int]], start: int, length: int, cycle: int,
+) -> list[tuple[int, int]]:
+    """将周期性绿灯窗口限制在已有的上游可出发区间内。"""
+    if length == cycle:
+        return windows
+    intersections = []
+    for left, right in windows:
+        first = start + (left - start) // cycle * cycle
+        for offset in range(first, right, cycle):
+            lower, upper = max(left, offset), min(right, offset + length)
+            if lower < upper:
+                intersections.append((lower, upper))
+    return intersections
+
+
+def _bandwidth(windows: list[tuple[int, int]] | None) -> int | None:
+    """绿波带宽是最长连续出发窗口的时长。"""
+    if windows is None:
+        return None
+    return max((end - start for start, end in windows), default=0)
 
 
 def _arrival_light(
@@ -232,7 +272,7 @@ class GreenWaveController:
         """计算走廊建议，窗口相对首口起绿时刻，包含左端点。
 
         回放默认使用批次时间。协调前起绿时刻由回放显式提供，单位为秒，
-        也使用同一时间参考点。
+        相对同一回放时间原点。对照时以各自首口起绿为零点。
         """
         result = {
             "batch_id": batch.get("batch_id"),
@@ -300,24 +340,30 @@ class GreenWaveController:
         road_results = {}
         departure_windows = [(0, cycle)]
         replay_starts = replay_start_seconds or {}
+        before_reference_start = replay_starts.get(reference.road_id)
+        before_departure_windows = [(0, timings[0].greens[reference.stage_index])]
         for road, timing in entries:
             index = road.stage_index
             travel = road.travel_seconds
             greens = _allocate_greens(timing, index, cycle - road.clearance_seconds)
             arrival_lead = min(corridor.arrival_lead_seconds, greens[index] - 1)
             start = (travel - arrival_lead) % cycle if road != reference else 0
-            usable = _windows((start - travel) % cycle, greens[index], cycle)
-            departure_windows = [
-                (max(left, lower), min(right, upper))
-                for left, right in departure_windows
-                for lower, upper in usable
-                if max(left, lower) < min(right, upper)
-            ]
+            departure_windows = _intersect_periodic_windows(
+                departure_windows, start - travel, greens[index], cycle,
+            )
 
             before_cycle = road.clearance_seconds + sum(timing.greens)
             before_start = replay_starts.get(road.road_id)
-            if before_start is not None:
-                before_start %= before_cycle
+            if before_start is None or before_reference_start is None:
+                before_start = None
+                before_departure_windows = None
+            else:
+                before_start = (before_start - before_reference_start) % before_cycle
+                if before_departure_windows is not None:
+                    before_departure_windows = _intersect_periodic_windows(
+                        before_departure_windows, before_start - travel,
+                        timing.greens[index], before_cycle,
+                    )
             road_results[road.road_id] = {
                 "program": timing.program,
                 "config_version": timing.config_version,
@@ -349,5 +395,8 @@ class GreenWaveController:
             "reference_road_id": reference.road_id,
             "common_cycle_seconds": cycle,
             "departure_windows_seconds": departure_windows,
+            "bandwidth_seconds": _bandwidth(departure_windows),
+            "before_departure_windows_seconds": before_departure_windows,
+            "before_bandwidth_seconds": _bandwidth(before_departure_windows),
             "roads": road_results,
         }
