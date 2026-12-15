@@ -33,12 +33,47 @@ class CompareGreenWaveTest(TestCase):
         normal, missing = report["results"]
         self.assertEqual((normal["batch_id"], normal["common_cycle_seconds"]), ("normal", 90))
         self.assertEqual(normal["departure_windows_seconds"], [[0, 36]])
+        self.assertEqual(normal["bandwidth_seconds"], 36)
+        self.assertIsNone(normal["before_bandwidth_seconds"])
         road = normal["roads"]["B"]
         self.assertEqual(road["before"]["stage_greens_seconds"], [41, 35])
         self.assertEqual(road["stage_greens_seconds"], [41, 37])
         self.assertEqual(road["before"]["arrival_light"], "unknown")
         self.assertEqual((missing["batch_id"], missing["reason"], missing["road_id"]),
                          ("missing_b", "feedback_missing", "B"))
+
+    def test_cli_compares_bandwidth_and_offsets_with_explicit_replay_starts(self):
+        path = Path(self.enterContext(TemporaryDirectory())) / "starts.json"
+        path.write_text(json.dumps({"normal": {"A": 10, "B": 60, "C": 70}}), encoding="utf-8")
+        output = io.StringIO()
+        with redirect_stdout(output):
+            main(["--corridor", str(EXAMPLES / "corridor.json"), "--replay-starts", str(path),
+                  str(EXAMPLES / "input.json")])
+        normal, _ = json.loads(output.getvalue())["results"]
+        self.assertEqual(normal["before_departure_windows_seconds"], [[25, 40]])
+        self.assertEqual((normal["before_bandwidth_seconds"], normal["bandwidth_seconds"]), (15, 36))
+        self.assertEqual(normal["common_cycle_seconds"], 90)
+        self.assertEqual(
+            [(road["before"]["cycle_seconds"], road["before"]["green_start_seconds"],
+              road["green_start_seconds"], road["before"]["arrival_light"], road["arrival_light"])
+             for road in normal["roads"].values()],
+            [(90, 0, 0, "green", "green"), (88, 50, 20, "outside_green", "green"),
+             (92, 60, 50, "outside_green", "green")],
+        )
+
+    def test_datahub_unlisted_stage_skips_entire_corridor(self):
+        captured = self.normal["captured_at_ms"]
+        stream = CorridorInputs(["B"], self.route.max_feedback_age_seconds, 1)
+        batch = stream.begin("normal", captured, {
+            "B": {1: [{"time": captured - 1000, "curStageNo": 99, "stagePlanNo": 2}]},
+        })
+        feedback = batch.roads["B"]["feedback"]
+        self.assertEqual(feedback["status"], "observed")
+        self.normal["roads"]["B"]["feedback"] = feedback
+        result = compare_batches([self.normal], [self.route])["results"][0]
+        self.assertEqual((result["status"], result["road_id"], result["reason"]),
+                         ("skipped", "B", "feedback_stage_mismatch"))
+        self.assertNotIn("roads", result)
 
     def test_once_per_pair_including_skips_without_mutating_inputs(self):
         batches = [self.normal, self.missing, deepcopy(self.normal), deepcopy(self.missing)]

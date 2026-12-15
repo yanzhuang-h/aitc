@@ -45,8 +45,21 @@ snapshot = inputs.read(batch_id)
 
 - `normal` 的共同周期为 90 秒，A、B、C 起绿偏移为 0、20、50 秒，理论连续出发窗口为 [0, 36) 秒。B 的单口候选是 41/35，绿波建议是 41/37。原起绿时刻未知，无法据此断言通行改善。
 - `missing_b` 返回 `skipped`，原因是 B 缺少灯态。样例设置 30 秒有效期，采集时恰好满 30 秒即过期。
+- 最新灯态必须携带与本批候选一致的方案号，缺失时整条走廊跳过并返回 `feedback_program_missing`。阶段号按十进制比较，允许前导零。最新有效阶段号也必须在该路口候选阶段表中。例如候选只有 1、6，最新反馈阶段 99 时，整条走廊返回 `skipped`，原因是 `feedback_stage_mismatch`，并标出路口。
 - 可用 `inputs.read(batch_id)` 导出的单个 JSON 快照替换样例，也可传入多个文件。重复指定 `--corridor` 可对照多条走廊。同次运行中，每个批次编号和走廊编号的组合只算一次。同编号快照或配置有冲突时分开复核。
 - 工具按快照采集时刻计算，仅向标准输出打印只读结果。它不向结果仓写入方案，也不调用发送服务。
+
+若有可信的协调前起绿时间，可另存为 `starts.json`，各路口时间使用同一个回放原点和整数秒。下面是模拟对照输入。
+
+```json
+{"normal": {"A": 10, "B": 60, "C": 70}}
+```
+
+```bash
+.venv/bin/python -m tools.compare_green_wave --corridor examples/tongzhou_coordination/corridor.json --replay-starts starts.json examples/tongzhou_coordination/input.json
+```
+
+各路口的协调前周期见 `before.cycle_seconds`，协调后采用 `common_cycle_seconds`。两侧的 `green_start_seconds` 都是相对各自参考路口起绿的相位差，`arrival_light` 是参考路口起绿时发车的预计到达灯态。`outside_green` 表示在协调绿灯窗口之外。对于上述模拟输入，协调前、后的连续遇绿带宽 `before_bandwidth_seconds`、`bandwidth_seconds` 分别为 15 秒和 36 秒。带宽取可连续遇绿的最长出发窗口。协调前按参考路口本轮绿灯和各自候选周期计算，有路口缺少原起绿时刻时，协调前带宽为 `null`。
 
 ## 总控按批核对绿波建议
 
