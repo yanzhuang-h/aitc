@@ -199,8 +199,27 @@ class GreenWaveStrategyTest(unittest.TestCase):
         latest = road["feedback"]["history"][-1]
         result = self.strategy.recommend(batch, self.corridor)
         self.assertEqual((result["road_id"], result["reason"]), ("B", "feedback_program_mismatch"))
+        latest.pop("program")
+        result = self.strategy.recommend(batch, self.corridor)
+        self.assertEqual((result["road_id"], result["reason"]), ("B", "feedback_program_missing"))
         latest["program"] = "3"
         self.assertEqual(self.strategy.recommend(batch, self.corridor)["status"], "recommended")
+
+    def test_bandwidth_joins_endpoints_only_for_a_common_cycle(self):
+        batch = _normal_batch()
+        a, b = self.corridor.roads[:2]
+        pair = replace(self.corridor, roads=(replace(a, clearance_seconds=0), b))
+        first = batch["roads"]["A"]["candidate"]["stages"]
+        first[0].update(green_s=90, max_green_s=90)
+        first.pop()
+        result = self.strategy.recommend(batch, pair, replay_start_seconds={"A": 0, "B": 20})
+        self.assertEqual(result["departure_windows_seconds"], [(0, 25), (85, 90)])
+        self.assertEqual(result["bandwidth_seconds"], 30)
+        # 协调前 B 周期为 86 秒，不能把 A 周期的首尾当成连续放行。
+        self.assertEqual(result["before_bandwidth_seconds"], 25)
+        batch["roads"]["B"]["candidate"]["stages"][1]["green_s"] = 48
+        result = self.strategy.recommend(batch, pair, replay_start_seconds={"A": 0, "B": 20})
+        self.assertEqual(result["before_bandwidth_seconds"], 30)
 
     def test_corridor_defaults_off_and_enabled_end_is_exclusive(self):
         disabled = GreenWaveCorridor(

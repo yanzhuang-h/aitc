@@ -3,6 +3,7 @@
 from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 
+from control.synergy.green_wave import stage_number
 from lib.data_ANS.phase_service import _recent_overflow
 
 
@@ -75,11 +76,9 @@ def _published_matches(road, plan, candidate, permission):
 def _road_issues(road, entry, decision, final, captured):
     candidate = entry["candidate"]
     stages = candidate["stages"]
-    latest = entry["feedback"]["history"][-1].get("stage_no")
+    latest = stage_number(entry["feedback"]["history"][-1].get("stage_no"))
     # 推荐是原策略的输出。影子核对还须证明反馈阶段属于本路口本批的阶段链。
-    if latest is None or str(latest) in ("", "-1") or not any(
-        stage.get("stage_no") is not None and str(stage["stage_no"]) == str(latest) for stage in stages
-    ):
+    if latest is None or not any(stage_number(stage.get("stage_no")) == latest for stage in stages):
         yield "feedback_stage_unverified"
     permission = decision.get("flow_dispatch")
     if not isinstance(permission, dict):

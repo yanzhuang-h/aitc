@@ -87,7 +87,7 @@ def _nonnegative_integer(value: Any) -> bool:
     return type(value) is int and value >= 0
 
 
-def _stage_number(value: Any) -> str | None:
+def stage_number(value: Any) -> str | None:
     if type(value) is int:
         value = str(value)
     if isinstance(value, str) and value.isascii() and value.isdecimal():
@@ -177,12 +177,15 @@ def _read_timing(
     if feedback_until_ms <= evaluated_at_ms:
         raise ValueError("feedback_stale")
     reported_program = latest.get("program")
-    if reported_program is not None and reported_program != program:
+    # 多套方案可复用阶段号，仅凭阶段不能证明切换已经完成。
+    if not reported_program:
+        raise ValueError("feedback_program_missing")
+    if reported_program != program:
         raise ValueError("feedback_program_mismatch")
-    reported_stage = _stage_number(latest.get("stage_no"))
+    reported_stage = stage_number(latest.get("stage_no"))
     if reported_stage is None:
         raise ValueError("feedback_stage_unknown")
-    candidate_stages = {_stage_number(stage.get("stage_no")) for stage in candidate["stages"]}
+    candidate_stages = {stage_number(stage.get("stage_no")) for stage in candidate["stages"]}
     candidate_stages.discard(None)
     if not candidate_stages:
         raise ValueError("feedback_stage_mapping_missing")
@@ -232,11 +235,15 @@ def _intersect_periodic_windows(
     return intersections
 
 
-def _bandwidth(windows: list[tuple[int, int]] | None) -> int | None:
+def _bandwidth(windows: list[tuple[int, int]] | None, cycle: int | None) -> int | None:
     """绿波带宽是最长连续出发窗口的时长。"""
     if windows is None:
         return None
-    return max((end - start for start, end in windows), default=0)
+    longest = max((end - start for start, end in windows), default=0)
+    # 只有共同周期才能把本轮末尾与下一轮开头连成一段。
+    if len(windows) > 1 and windows[0][0] == 0 and windows[-1][1] == cycle:
+        longest = max(longest, windows[0][1] + windows[-1][1] - windows[-1][0])
+    return longest
 
 
 def _arrival_light(
@@ -341,6 +348,7 @@ class GreenWaveController:
         departure_windows = [(0, cycle)]
         replay_starts = replay_start_seconds or {}
         before_reference_start = replay_starts.get(reference.road_id)
+        before_common_cycle = reference_cycle
         before_departure_windows = [(0, timings[0].greens[reference.stage_index])]
         for road, timing in entries:
             index = road.stage_index
@@ -353,6 +361,8 @@ class GreenWaveController:
             )
 
             before_cycle = road.clearance_seconds + sum(timing.greens)
+            if before_cycle != reference_cycle:
+                before_common_cycle = None
             before_start = replay_starts.get(road.road_id)
             if before_start is None or before_reference_start is None:
                 before_start = None
@@ -395,8 +405,8 @@ class GreenWaveController:
             "reference_road_id": reference.road_id,
             "common_cycle_seconds": cycle,
             "departure_windows_seconds": departure_windows,
-            "bandwidth_seconds": _bandwidth(departure_windows),
+            "bandwidth_seconds": _bandwidth(departure_windows, cycle),
             "before_departure_windows_seconds": before_departure_windows,
-            "before_bandwidth_seconds": _bandwidth(before_departure_windows),
+            "before_bandwidth_seconds": _bandwidth(before_departure_windows, before_common_cycle),
             "roads": road_results,
         }

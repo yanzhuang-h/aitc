@@ -144,6 +144,11 @@ class CoordinationShadowTest(TestCase):
                 self.ctx = context
                 self.compare()
 
+    def test_shadow_compares_numeric_stage_ids_with_padding(self):
+        entry = self.batch["roads"]["B"]
+        entry["feedback"]["history"][-1]["stage_no"] = "006"
+        self.assertEqual(self.compare()["roads"]["B"]["choice"], "compare_green_wave")
+
     def test_only_known_stage_and_observed_candidate_can_be_compared(self):
         entry = self.batch["roads"]["B"]
         feedback = entry["feedback"]["history"][-1]
