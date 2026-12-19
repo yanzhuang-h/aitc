@@ -60,21 +60,34 @@ class PlatformFlowCoverageTests(TestCase):
         )
 
     def test_reported_approach_without_a_lane_for_the_selected_phase(self):
-        cross = json.loads(Path("lib/cross_info.json").read_text())
-        states = json.loads(Path("lib/road_info.json").read_text())
-        for road, program, approach in [("1700447", "2", "D"), ("2706150", "1", "L")]:
+        # 固定历史缺口，避免运维补齐车道映射后，缺测分支失去覆盖。
+        for road, program, phases, lanes, approach in [
+            ("1700447", "2", ["D", "L"], {"D": {}, "L": {"1": "1A"}}, "D"),
+            ("2706150", "1", ["UD", "LR"],
+             {"U": {"1": "1B"}, "D": {"1": "1B"}, "L": {"1": "1A", "3": "1C"}, "R": {"1": "2A"}}, "L"),
+        ]:
             with self.subTest(road=road):
-                config = cross[road]
-                seen = {
-                    (camera, direction, 1): FIXED_TIME for camera, direction in config["jtll_ddbh"].items()
-                }
+                cameras = {str(i): direction for i, direction in enumerate(lanes, 1)}
+                config = {"jtll_ddbh": cameras, "LaneNo": lanes}
+                seen = {(camera, direction, 1): FIXED_TIME for camera, direction in cameras.items()}
                 proof = flow_observed_until(seen, 600, config, 10)
-                permit = flow_dispatch_permission(program, states[road][program], proof, FIXED_TIME)
+                permit = flow_dispatch_permission(program, dict(STATE, phase=phases), proof, FIXED_TIME)
                 self.assertEqual(permit["missing_approaches"], [approach])
                 self.assertIn(approach, permit["unobservable_movements"])
                 self.assertEqual(permit["mode"], "withheld")
-        # 西进口左转可观测，仅在放行西左转的阶段有用。
-        self.assertEqual(missing_flow(["L"], proof, FIXED_TIME)[0], [])
+                if approach == "L":
+                    # 西进口左转可观测，仅在放行西左转的阶段有用。
+                    self.assertEqual(missing_flow(["L"], proof, FIXED_TIME)[0], [])
+
+    def test_restored_south_lane_allows_observed_flow_for_1700447(self):
+        config = {"jtll_ddbh": {"900001": "D", "900002": "L"},
+                  "LaneNo": {"D": {"1": "1B", "2": "1C"}, "L": {"1": "1A", "2": "1A"}}}
+        state = dict(STATE, phase=["D", "L"], min_pass_time=[25, 25])
+        seen = {("900001", "D", 1): FIXED_TIME, ("900002", "L", 1): FIXED_TIME}
+        proof = flow_observed_until(seen, 600, config, 10)
+        permit = flow_dispatch_permission("2", state, proof, FIXED_TIME)
+        self.assertEqual(permit["missing_approaches"], [])
+        self.assertEqual(permit["mode"], "observed_flow")
 
     def test_missing_flow_overrides_changed_direction_vector_and_never_uses_minimum_table(self):
         loader = Mock(side_effect=AssertionError("缺测不能进入合成时刻表"))

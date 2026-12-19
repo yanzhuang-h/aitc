@@ -66,15 +66,18 @@ class PlatformEntryTests(unittest.TestCase):
                     phase_service_inputs={"as_of": 1, "queue_map": {}, "overflow_map": {}})
 
     def test_migrated_road_fallback_requires_the_configured_program(self):
-        from test.fixtures.v2_baseline_controller import FixedDate
-        from lib._local_json_store import read_json_object
+        from test.fixtures.v2_baseline_controller import FixedDate, replay_config
 
-        roads = read_json_object(Path(__file__).resolve().parents[1] / "lib/road_info.json")
+        roads = replay_config("road_info")
         for road, expected, program, fallback in (
             ("1700449", [30, 30], 1, "validated_default_minimums"),
             ("1700542", [48, 36], 0, "time_schedule"),
         ):
-            with self.subTest(road=road), patch("lib.AITC_tool.date", FixedDate):
+            with (
+                self.subTest(road=road),
+                patch("lib.AITC_tool.date", FixedDate),
+                patch.object(strategy, "_load_plan_overrides", return_value={road: program}),
+            ):
                 self.assertTrue(strategy.uses_platform_phase_timing(road))
                 plan, report = process_flow_intersection(
                     road, [0] * 10, roads[road], 8, lambda _, state: state, Get_time_map,

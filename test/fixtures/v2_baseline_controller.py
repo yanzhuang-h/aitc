@@ -78,7 +78,7 @@ def digest(value):
 
 
 def replay_config(name):
-    # 9 月冻结回放保留当时六个既有路口的阶段与车道。其他路口继续校验仓库配置。
+    # 9 月冻结回放保留原 6 口和 024cba6 的 28 口旧配置。现行配置另走平台预检。
     current = json.loads((ROOT / "lib" / f"{name}.json").read_bytes())
     snapshot = json.loads((FIXTURE.parent / "v2_baseline_tongzhou_config.json").read_bytes())
     current.update(snapshot[name])
