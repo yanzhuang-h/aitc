@@ -84,6 +84,51 @@ class PlatformEntryTests(unittest.TestCase):
                 self.assertEqual(plan[:2], expected)
                 self.assertEqual(plan[9], program)
 
+    def test_renumbered_program_requires_valid_manual_selection_and_flow_permission(self):
+        from lib.road_state import get_forced_state
+        from test.fixtures.v2_baseline_controller import FIXED_TIME
+
+        observed = {direction: FIXED_TIME + 60 for direction in "LRUD"}
+        # 固定本次重编后的阶段序列，后续现场再改默认号仍能验证同一场景。
+        for road, old_default, second in (("1700449", 1, "U"), ("1700542", 0, "UD")):
+            states = {pid: dict(config(["LR", second]), min_pass_time=[20, 20]) for pid in ("2", "3")}
+            for manual, proof, expected in (
+                (None, observed, "flow_program_not_verified"),
+                ("99", observed, "flow_program_not_verified"),
+                ("3", {}, "no_matching_controller_reference"),
+                ("3", observed, "observed_flow"),
+            ):
+                rules = {road: {"Start_time": "00:00", "end_time": "23:59", "zhuangtai": manual}} if manual else {}
+                with (
+                    self.subTest(road=road, manual=manual, proof=proof),
+                    patch("lib.road_state._load_road_state", return_value=rules),
+                    patch.object(strategy, "_load_plan_overrides", return_value={road: old_default}),
+                ):
+                    plan, report = process_flow_intersection(
+                        road, [40, 30, 80, 70] + [0] * 6, states, 8,
+                        lambda rid, state: get_forced_state(rid, state, {road: states}, FIXED_TIME)[0],
+                        Get_time_map, decision_timestamp=FIXED_TIME, observed_until=proof,
+                        resolved_timetable=(states, None),
+                    )
+                    permit = report["flow_dispatch"]
+                    if expected == "observed_flow":
+                        self.assertEqual(permit["mode"], expected, report)
+                        self.assertEqual(plan, [80, 40] + [0] * 7 + [3])
+                    else:
+                        self.assertIsNone(plan)
+                        self.assertEqual(permit["mode"], "withheld")
+                        self.assertEqual(permit["reason"], expected)
+
+    def test_legacy_replay_without_coverage_cannot_bypass_a_missing_default(self):
+        states = {"3": config(["LR", "U"])}
+        with patch.object(strategy, "_load_plan_overrides", return_value={"1700449": 1}):
+            plan, report = process_flow_intersection(
+                "1700449", [40, 30, 80, 70] + [0] * 6, states, 8,
+                lambda rid, state: "3", Get_time_map, resolved_timetable=(states, None),
+            )
+        self.assertFalse(report["success"])
+        self.assertEqual(plan, [0] * 10)
+
     def test_new_road_outside_49_uses_shared_entry_without_offline_lookup(self):
         road = "999999"
         arguments = {name: {} for name in inspect.signature(selectors.DQN_select).parameters}
