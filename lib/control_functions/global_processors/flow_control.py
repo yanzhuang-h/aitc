@@ -148,6 +148,9 @@ def _controller_timing(config, current_plan, evidence, phase_plan, timestamp, re
                 if gaps:
                     missing[str(index + 1)] = gaps
         reason = evidence.get("input_issue") or ("incomplete_phase_flow" if missing else None)
+        # 跳过首段后的灯态可以证明周期，未必能匹配冷启动边界。缺经验的占位秒数不能替代参考。
+        if not reason and config.get("_skip_first_stage"):
+            reason = evidence.get("cold_start_issue")
         if not reason and not (phase_plan or {}).get("flow_weights"):
             return None
     else:

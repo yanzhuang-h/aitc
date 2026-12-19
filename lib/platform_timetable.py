@@ -29,6 +29,8 @@ def leading_zero(stages, greens):
     """首段为平台明确配置的整数 0，后续必须全为正秒。数组尾部填充不属于平台阶段链。"""
     return (
         isinstance(stages, list) and 2 <= len(stages) <= 8
+        and all(type(s) in (int, str) and re.fullmatch(r"[0-9]+", str(s)) for s in stages)
+        and len({str(s).lstrip("0") for s in stages}) == len(stages)
         and isinstance(greens, list) and len(greens) == len(stages)
         and all(type(g) is int for g in greens)
         and greens[0] == 0 and all(g > 0 for g in greens[1:])

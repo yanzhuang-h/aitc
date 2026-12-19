@@ -443,6 +443,9 @@ def select_pilot_schedule(
             }
             evidence = coordinate_set["platform_flow_evidence"]
             evidence["experience_revision"] = record.get("experience_road_sha256")
+            cold_status = record["cold_start"]["status"]
+            if cold_status in ("no_matching_program_bounds", "conflicting_matching_program_bounds"):
+                evidence["cold_start_issue"] = cold_status
             if record.get("selected_schedule_source") == "new" and record.get("quality_passed"):
                 evidence["matched_green_times"] = {
                     direction: row["table_green_time"] for direction, row in record["decisions"].items()

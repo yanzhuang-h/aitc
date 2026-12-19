@@ -12,9 +12,10 @@ from datahub.result_sender import ResultSender
 from datahub.result_warehouse import ResultWarehouse
 from lib.controller_timetable import validate_controller_periods
 from lib.control_functions.global_processors.flow_control import process_flow_intersection
-from lib.control_functions.global_processors.phase_demand import _partial_reference_adjustable
+from lib.control_functions.global_processors.phase_demand import _partial_reference_adjustable, adjust_phase_service
 from lib.intersection_strategy import program_id_override
-from lib.platform_flow_coverage import sensor_layout_digest
+from lib.platform_flow_coverage import flow_dispatch_permission, sensor_layout_digest
+from lib.platform_timetable import match_timetable_slot
 from phase_check import PeriodDispatchGuard, phase_check, verify_flow_frame
 
 
@@ -71,6 +72,55 @@ def decide(
 
 
 class PhaseDemandTests(TestCase):
+    def _short_feedback(self, *, slot_changes=None, service_changes=None, observed="LRU", recent_gap=None,
+                        static=None, fixed=False):
+        slot = {"program": "7", "start": "00:00", "end": "24:00",
+                "stage_numbers": ["1", "2", "3"], "phase_times": [0, 60, 42]}
+        config = {"phase": ["LR", "LR", "U"], "min_pass_time": [10, 20, 25], "max_pass_time": [90] * 3}
+        programs, slot = match_timetable_slot(
+            ROAD, {} if fixed else {"7": config}, AFTERNOON, {"stage_chains": {ROAD: {"7": slot["stage_numbers"]}}},
+            slot, {"phase": {"1": "LR", "2": "LR", "3": "U"}}, {},
+        )
+        evidence = dict.fromkeys(observed, AFTERNOON + 60)
+        permission = flow_dispatch_permission("7", programs["7"], evidence, AFTERNOON, schedule=slot, static=static)
+        service = {"phase_names": ["U", "LR"], "stage_numbers": ["3", "2"],
+                   "stages": [WAITING, IDLE], "valid_until": AFTERNOON + 30}
+        permission["platform_schedule"] = {**slot, **(slot_changes or {})}
+        return adjust_phase_service(slot["phase_times"], programs["7"], static, permission,
+                                    {**service, **(service_changes or {})}, evidence, AFTERNOON, recent_gap=recent_gap)
+
+    def test_short_feedback_aligns_names_and_stage_numbers_and_keeps_full_bound_indices(self):
+        greens, proof = self._short_feedback(static={"1": [59, 90], "2": [20, 43]})
+        self.assertEqual(greens, [0, 59, 43])
+        self.assertEqual(proof["baseline_greens"], [0, 60, 42])
+        self.assertEqual(proof["phases"], ["LR", "LR", "U"])
+        self.assertEqual(proof["valid_until"], AFTERNOON + 30)
+        self.assertIsNone(self._short_feedback(fixed=True))
+        self.assertIsNone(self._short_feedback(slot_changes={"fixed_only": True}))
+
+    def test_short_feedback_rejects_ambiguous_stale_or_unmatched_stage_evidence(self):
+        for changes in (
+            {"stage_numbers": None}, {"stage_numbers": ["3", "1"]}, {"stage_numbers": ["2", "3"]},
+            {"phase_names": ["LR", "LR"]}, {"valid_until": AFTERNOON},
+            {"phase_names": ["LR", "LR", "U"], "stages": [IDLE, IDLE, WAITING],
+             "stage_numbers": ["1", "2", "3"]},
+        ):
+            with self.subTest(changes=changes):
+                self.assertIsNone(self._short_feedback(service_changes=changes))
+        for changes in ({"program": "8"}, {"phase_times": [10, 60, 42]}, {"phase_times": [0, 0, 42]}):
+            with self.subTest(changes=changes):
+                self.assertIsNone(self._short_feedback(slot_changes=changes))
+
+    def test_short_feedback_excludes_placeholder_from_recent_gap_release_count(self):
+        queue = {**WAITING, "receiving_clear": False, "queue_discharge_until": {"L": AFTERNOON + 20}}
+        greens, proof = self._short_feedback(
+            observed="U", service_changes={"stages": [IDLE, queue]},
+            recent_gap={"L": {"valid_until": AFTERNOON + 22, "green": 62}},
+        )
+        self.assertEqual(greens, [0, 62, 39])
+        self.assertEqual(proof["historical_movements"], ["L"])
+        self.assertEqual(proof["valid_until"], AFTERNOON + 20)
+
     def test_partial_coverage_reference_plan_uses_observed_stage_feedback(self):
         row = {**REFERENCE, "mode": "reference"}
         # 整口有实测时参考方案保持原表。
