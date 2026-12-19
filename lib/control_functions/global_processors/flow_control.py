@@ -184,7 +184,13 @@ def _process_platform_intersection(cross_id, current_plan, road_config, hour,
     report = {"success": False, "cross_id": str(cross_id), "state": None,
               "fallback": None, "error": None}
     try:
-        default_state = schedule["program"] if schedule else select_flow_control_state(cross_id, {}, road_config, hour)
+        if schedule:
+            default_state = schedule["program"]
+        elif observed_until is not None and road_group(cross_id) == "tongzhou":
+            # 通州重编方案号后，旧默认号可能已失效。先匹配人工规则，再校验选中方案和观测覆盖。
+            default_state = str(program_id_override(cross_id))
+        else:
+            default_state = select_flow_control_state(cross_id, {}, road_config, hour)
         adaptive = (schedule or {}).get("adaptive_program")
         if adaptive and observed_until:
             phases = phase_bounds(road_config[adaptive])[0]
