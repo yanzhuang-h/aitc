@@ -119,6 +119,47 @@ class PlatformEntryTests(unittest.TestCase):
                         self.assertEqual(permit["mode"], "withheld")
                         self.assertEqual(permit["reason"], expected)
 
+    def test_coordinator_removes_withheld_manual_plans_before_returning(self):
+        import json
+        import Lambdas
+        from lib import Global_intersection_coordinate as coordinator
+        from lib.control_functions.global_control import process_all_intersections, process_flow_intersections
+        from test.fixtures.v2_baseline_controller import FIXED_TIME, isolated_runtime
+
+        invalid, missing, healthy = "1700449", "1700542", "1700452"
+        roads = (invalid, missing, healthy)
+        rules = {road: {"Start_time": "00:00", "end_time": "23:59",
+                        "zhuangtai": "99" if road == invalid else "3"} for road in roads}
+        for entry in (coordinator.coordinate, process_flow_intersections, process_all_intersections):
+            with (
+                self.subTest(entry=entry.__name__), isolated_runtime() as root,
+                patch("lib.road_state._load_road_state", return_value=rules),
+                patch.object(strategy, "_load_plan_overrides", return_value=dict.fromkeys(roads, 1)),
+                patch.object(coordinator.paths, "CONTROLLER_TIMETABLE_PATH", root / "no-schedule.json"),
+                patch.object(coordinator, "load_enabled_green_wave_corridors", return_value=[]),
+                patch.object(coordinator, "video_flow_road", set(map(int, roads))),
+            ):
+                path = root / "road_info.json"
+                states = json.loads(path.read_text())
+                states.update({road: {"3": config(["LR", "U"])} for road in roads})
+                path.write_text(json.dumps(states))
+                # 保留共用协调规则依赖的旧路口，绕开运行管线的二次过滤，直接检查协调器输出。
+                legacy = [r for r in Lambdas.intersection_list if not strategy.uses_platform_phase_timing(r)]
+                plans = {r: [40, 30, 80, 70] + [0] * 6 for r in (*legacy, *roads)}
+                context = {r: {"s1": 0, "s2": 0} for r in plans}
+                for road in roads:
+                    observed = {} if road == missing else dict.fromkeys("LRUD", FIXED_TIME + 60)
+                    context[road]["flow_observed_until"] = observed
+                result = entry(plans, context, {}, {})
+                for road, reason in (
+                    (invalid, "flow_program_not_verified"), (missing, "no_matching_controller_reference"),
+                ):
+                    permit = context[road]["flow_dispatch"]
+                    self.assertEqual((permit["mode"], permit["reason"]), ("withheld", reason))
+                    self.assertNotIn(road, plans)
+                    self.assertNotIn(road, result)
+                self.assertEqual(result[healthy], [80, 40] + [0] * 7 + [3])
+
     def test_legacy_replay_without_coverage_cannot_bypass_a_missing_default(self):
         states = {"3": config(["LR", "U"])}
         with patch.object(strategy, "_load_plan_overrides", return_value={"1700449": 1}):
