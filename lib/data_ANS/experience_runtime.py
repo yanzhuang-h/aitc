@@ -20,7 +20,7 @@ from app.config import ExperienceReleaseSettings
 from app.paths import EXPERIENCE_ARTIFACT_DIR, EXPERIENCE_POOL_DIR, LOGS_DIR
 from lib.intersection_strategy import PLATFORM_PHASE_ROAD_IDS, supports_online_experience_growth
 from lib.platform_flow_coverage import sensor_layout_digest
-from lib.platform_timetable import timetable_periods
+from lib.platform_timetable import leading_zero, timetable_periods
 from lib.data_ANS.cycle_quality import WINDOW_SECONDS
 from lib.data_ANS.lane_policy import LANE_POLICY_VERSION
 from lib.data_ANS.experience_inputs import daily_inputs, changed_archives, source_day_signature
@@ -245,6 +245,15 @@ class _LearningInputs:
     digests: dict
 
 
+def _observation_signature(period):
+    """只在显式首段跳过时扩展旧签名，正秒之间调时不改变观测链。"""
+    stages = period.get("stage_numbers")
+    original = (period.get("start"), period.get("end"), stages)
+    if leading_zero(stages, period.get("phase_times")):
+        return (*original, "skip_first_stage")
+    return original
+
+
 def _learning_inputs(roads):
     """固定该日采样使用的配置。绿时上下限不参与灯态识别，不因它们变化重算。"""
     path = _configured_path("AITC_EXPERIENCE_CROSS_INFO", LIB_DIR / "cross_info.json")
@@ -257,7 +266,7 @@ def _learning_inputs(roads):
         periods[road] = timetable_periods(road) if platform else ()
         digests[road] = _canonical_hash([
             LANE_POLICY_VERSION, sensor_layout_digest(crosses[road]), platform,
-            [(p.get("start"), p.get("end"), p.get("stage_numbers")) for p in periods[road]],
+            [_observation_signature(p) for p in periods[road]],
         ])
     return _LearningInputs(path, crosses, periods, digests)
 

@@ -128,7 +128,7 @@ class NoFlowPreflightTests(unittest.TestCase):
         self.assertEqual(self.inspect(schedule={})["summary"]["blocked"], 1)
 
     def test_blockers_are_distinct_and_missing_templates_can_be_completed(self):
-        self.assertEqual(self.inspect(plans=plan([0, 60]))["slots"][0]["reason"], "zero stageTime")
+        self.assertEqual(self.inspect(plans=plan([60, 0]))["slots"][0]["reason"], "zero stageTime")
         for stages, reason in [({"1": "LR"}, "missing_stage_mapping"),
                                ({"1": "UD", "2": "LR"}, "direction_conflict")]:
             result = self.inspect(cross={ROAD: {"phase": stages}})
@@ -138,6 +138,19 @@ class NoFlowPreflightTests(unittest.TestCase):
         self.assertEqual(self.inspect(roads=info)["slots"][0]["bounds_program"], "3")
         conflict = road_info(min_pass_time=[10, 10], platform_max_pass_time=[25, 25])
         self.assertIn("minimum total green", self.inspect(roads=conflict)["slots"][0]["reason"])
+
+    def test_audit_keeps_stage_indexes_when_the_first_green_is_skipped(self):
+        plans = plan([0, 60])
+        plans[ROAD]["2"].reverse()
+        info = road_info(min_pass_time=[0, 50], platform_max_pass_time=[0, 70])
+        self.assertEqual(self.inspect(plans=plans, roads=info)["slots"][0]["checked_green"], [0, 60])
+        self.assertIn({"road": ROAD, "program": "2"}, audit(SCHEDULE, plans, CROSS, info)["aligned"])
+        self.assertEqual(audit(SCHEDULE, plan([0, 35]), CROSS, info)["below_min"][0]["phase"], "UD")
+        self.assertEqual(audit(SCHEDULE, plan([0, 75]), CROSS, info)["above_max"][0]["phase"], "UD")
+        self.assertFalse(audit(SCHEDULE, plan([0, 60]), CROSS, road_info())["below_min"])
+        malformed = audit(SCHEDULE, plan([60, 0]), CROSS, info)
+        self.assertEqual(malformed["invalid_stages"][0]["program"], "2")
+        self.assertEqual(malformed["aligned"], [{"road": ROAD, "program": "3"}])
 
     def test_malformed_schedule_is_a_cli_input_error(self):
         with tempfile.TemporaryDirectory() as folder:

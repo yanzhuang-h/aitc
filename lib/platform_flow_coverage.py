@@ -121,7 +121,9 @@ def recent_flow_experience(road, context, permission, period, evidence, observed
 
 def flow_dispatch_permission(program, config, observed_until, now, *, schedule=None, static=None):
     phases, lows, highs = phase_bounds(config)
-    missing, unmapped, expiry = missing_flow(phases, observed_until, now)
+    # 首段占位仍随报文发送，只有实际放行的阶段才要求观测。
+    active = [phase for phase, high in zip(phases, highs) if high > 0]
+    missing, unmapped, expiry = missing_flow(active, observed_until, now)
     permission = {
         "program": str(program),
         "phases": phases,
@@ -133,7 +135,8 @@ def flow_dispatch_permission(program, config, observed_until, now, *, schedule=N
     fixed_only = schedule and schedule["program"] == str(program) and schedule.get("fixed_only")
     if not missing and not fixed_only:
         if schedule:
-            expiry = min(expiry, controller_period_end(schedule, now))
+            end = controller_period_end(schedule, now)
+            expiry = end if expiry is None else min(expiry, end)
         return {**permission, "mode": "observed_flow", "valid_until": expiry}
     try:
         period = reference_period_at(config, len(phases), now, str(program), schedule, static=static)

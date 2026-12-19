@@ -449,7 +449,12 @@ def phase_check(current_result, *, config_snapshot=None, checked_at=None, config
         states = road_info.get(str(inter_id), {})
         skipped = skips_leading_stage(str(inter_id), plan_id, checked_at)
         if platform and (plan_id not in states or skipped):
-            states, _ = resolve_timetable(inter_id, states, checked_at, config_snapshot.get(inter_id))
+            states, slot = resolve_timetable(inter_id, states, checked_at, config_snapshot.get(inter_id))
+            if skipped and (not slot or slot["program"] != plan_id or not states[plan_id].get("_skip_first_stage")):
+                res.update(check_status=2, msg="Skipped stage no longer matches active program",
+                           issues=["invalid_platform_program_config"])
+                report[inter_id] = res
+                continue
         try:
             road_rules = _road_info_plan_rules(inter_id, plan_id, road_info={str(inter_id): states}) if platform or not plan_rules else None
         except (KeyError, TypeError, ValueError):
