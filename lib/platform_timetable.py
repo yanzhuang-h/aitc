@@ -6,6 +6,7 @@ from zoneinfo import ZoneInfo
 
 from app import paths
 from lib import cross_info_functions
+from lib.road_groups import TONGZHOU
 from lib.fine_turn_reference import approved_slot, reference_signature, uses_fine_turn
 from lib.control_functions.global_processors.phase_adapter import phase_bounds
 from lib.data_ANS.experience_reader import load_json_cached
@@ -24,31 +25,29 @@ def _number(value, field):
     return int(value)
 
 
-# 运维确认的零秒占位，按路口、方案和有序阶段链匹配。
-_ZERO_STAGE_CHAINS = {
-    ("1700295", "6"): ["5", "1", "6"],
-    ("2702794", "11"): ["10", "3", "4", "1", "2"],
-    ("2702794", "12"): ["10", "3", "4", "1", "5", "2"],
-    ("2702794", "13"): ["10", "3", "8", "4", "1", "2"],
-    ("2709471", "7"): ["9", "1", "7", "3"],
-}
-
-
-def _confirmed_skip(road, program, stages, greens):
-    chain = _ZERO_STAGE_CHAINS.get((road, str(program)))
-    return (chain is not None and stages == chain
-            and isinstance(greens, list) and len(greens) == len(chain) and all(type(g) is int for g in greens)
-            and greens[0] == 0 and all(g > 0 for g in greens[1:]))
+def leading_zero(stages, greens):
+    """首段为平台明确配置的整数 0，后续必须全为正秒。数组尾部填充不属于平台阶段链。"""
+    return (
+        isinstance(stages, list) and 2 <= len(stages) <= 8
+        and all(type(s) in (int, str) and re.fullmatch(r"[0-9]+", str(s)) for s in stages)
+        and len({str(s).lstrip("0") for s in stages}) == len(stages)
+        and isinstance(greens, list) and len(greens) == len(stages)
+        and all(type(g) is int for g in greens)
+        and greens[0] == 0 and all(g > 0 for g in greens[1:])
+    )
 
 
 def skips_leading_stage(road, program, timestamp):
-    """仅现场确认的方案，在当前有效时段允许首段零秒占位。"""
-    if (road, str(program)) not in _ZERO_STAGE_CHAINS:
+    """安全门和报文格式化只认可该口当前生效的方案。"""
+    if road not in TONGZHOU:
         return False
-    minute = datetime.fromtimestamp(timestamp, _BEIJING).strftime("%H:%M")
-    slot = _active_slot(timetable_periods(road), minute)
-    return bool(slot and slot["program"] == str(program)
-                and _confirmed_skip(road, program, slot.get("stage_numbers"), slot.get("phase_times")))
+    try:
+        minute = datetime.fromtimestamp(timestamp, _BEIJING).strftime("%H:%M")
+        slot = _active_slot(timetable_periods(road), minute)
+        return bool(slot and slot["program"] == str(program)
+                    and leading_zero(slot.get("stage_numbers"), slot.get("phase_times")))
+    except (KeyError, TypeError, ValueError):
+        return False
 
 
 def _plan_stages(rows, road=None, program=None):
@@ -68,7 +67,7 @@ def _plan_stages(rows, road=None, program=None):
         raise ValueError("seqNo must start at 1 and be consecutive")
     stages = [stage for _, stage, _ in ordered]
     greens = [seconds for _, _, seconds in ordered]
-    if 0 in greens and not _confirmed_skip(road, program, stages, greens):
+    if 0 in greens and (road not in TONGZHOU or not leading_zero(stages, greens)):
         raise ValueError("zero stageTime")
     return stages, greens
 
@@ -144,6 +143,11 @@ def observation_patterns(patterns, phases, periods, start, end):
                 or len(set(stages)) != len(stages)
                 or any(phases.get(s) not in PHASE_DIRECTION_MAP for s in stages)):
             return patterns
+        # 先验全链映射。零秒没有对应的绿灯观测，只有正秒阶段构成现场周期。
+        if leading_zero(stages, slot.get("phase_times")):
+            stages = stages[1:]
+            if len(stages) < 2:
+                return patterns
     except (KeyError, TypeError):
         return patterns
     if any(stages[i:] + stages[:i] in patterns for i in range(len(stages))):
@@ -200,23 +204,39 @@ def match_timetable_slot(road, programs, timestamp, snapshot, slot, cross, stati
     if (str(_number(program, "program")) != program or not 1 <= len(stages) <= 8
             or len(greens) != len(stages) or any(type(g) is not int or g < 0 for g in greens)):
         raise ValueError("invalid_timetable_slot")
-    skipped = _confirmed_skip(road, program, stages, greens)
-    if 0 in greens and (not skipped or program not in programs):
+    chains = snapshot.get("stage_chains", {})
+    road_chains = chains.get(road, {}) if isinstance(chains, dict) else None
+    if not isinstance(road_chains, dict):
+        raise ValueError("invalid_stage_chains")
+    skipped = 0 in greens
+    if skipped and (road not in TONGZHOU or not leading_zero(stages, greens)
+                    or road_chains.get(program) != stages):
         raise ValueError("zero stageTime")
     try:
         directions = [cross["phase"][stage] for stage in stages]
     except KeyError as error:
         raise ValueError("missing_stage_mapping") from error
+    if skipped:
+        if any(name not in PHASE_DIRECTION_MAP for name in directions):
+            raise ValueError("unknown_stage_mapping")
+        if program not in programs:
+            # 仅补当期平台原值。即使有同链的其他方案，也不能借它的调节权限。
+            rules = (static_programs or {}).get(program, {})
+            if not isinstance(rules, dict) or rules.keys() - {str(i) for i in range(len(stages))}:
+                raise ValueError("stage count conflicts with the scheduled program limits")
+            state = {"phase": directions, "min_pass_time": greens, "max_pass_time": greens}
+            slot = {**slot, "fixed_only": True}
+        else:
+            state = programs[program]
+        programs = {**programs, program: {**state, "_skip_first_stage": True}}
     if program in programs:
         phases, _, _ = phase_bounds(programs[program])
         if phases != directions:
             raise ValueError("direction_conflict")
-        if skipped:
-            programs = {**programs, program: {**programs[program], "_skip_first_stage": True}}
         return programs, slot
     if not uses_platform_phase_timing(road):
         raise ValueError("missing_program")
-    return _complete_active_program(road, programs, snapshot.get("stage_chains", {}).get(road, {}),
+    return _complete_active_program(road, programs, road_chains,
                                     slot, directions, static_programs or {}, timestamp)
 
 

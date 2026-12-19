@@ -96,6 +96,22 @@ class ExperienceToolsTests(unittest.TestCase):
 
         return road, day, config, layout
 
+    def test_day_signature_tracks_zero_stage_without_invalidating_regular_green_updates(self):
+        road, day, config, layout = self._write_learning_window({"1": "1B"})
+        layout.update(phase={"1": "U", "2": "D", "3": "LR"}, Cycle=[[3, 1, 2]])
+        config.write_text(json.dumps({road: layout}))
+        period = {"start": "00:00", "end": "24:00", "program": "7",
+                  "stage_numbers": ["3", "1", "2"], "phase_times": [15, 10, 10]}
+        with patch.object(runtime, "timetable_periods", return_value=[period]):
+            original = runtime._learning_inputs([road]).digests
+            period["phase_times"][0] = 25
+            self.assertEqual(runtime._learning_inputs([road]).digests, original)
+            period["phase_times"][0] = 0
+            skipped = runtime._learning_inputs([road]).digests
+            self.assertNotEqual(skipped, original)
+            period["phase_times"][1] += 1
+            self.assertEqual(runtime._learning_inputs([road]).digests, skipped)
+
     def test_archive_changed_while_pool_is_serialized_never_commits(self):
         from lib.data_ANS import experience_pool
 

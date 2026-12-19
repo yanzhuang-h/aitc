@@ -465,6 +465,23 @@ class PlatformTimetableTests(TestCase):
         self.assertEqual(observation_patterns(rotated, phases, periods, FIXED_TIME, FIXED_TIME), rotated)
         self.assertEqual(observation_patterns(old, phases, [{}], FIXED_TIME, FIXED_TIME), old)
 
+    def test_only_active_stages_are_expected_in_extend_for_a_confirmed_placeholder(self):
+        phases = {"100": "D", "101": "LR", "102": "U"}
+        old = [["7", "8"]]
+        slot = {"start": "07:00", "end": "09:00", "stage_numbers": list(phases), "phase_times": [0, 60, 50]}
+
+        def detect(row, mapping=phases, end=FIXED_TIME + 60):
+            return observation_patterns(old, mapping, [row], FIXED_TIME, end)
+
+        self.assertEqual(detect(slot), [*old, ["101", "102"]])
+        self.assertEqual(detect(dict(slot, phase_times=[10, 60, 50])), [list(phases), *old])
+        self.assertEqual(detect(slot, {"101": "LR", "102": "U"}), old)
+        self.assertEqual(detect(slot, end=FIXED_TIME + 3600), old)
+        self.assertEqual(detect(dict(slot, stage_numbers=["101", "102"], phase_times=[0, 60])), old)
+        self.assertEqual(detect(slot, {**phases, "100": "LR"}), [*old, ["101", "102"]])
+        self.assertEqual(detect(dict(slot, stage_numbers=["101", "101", "102"])), old)
+        self.assertEqual(slot["stage_numbers"], list(phases))
+
     def test_live_cycle_uses_the_scheduled_chain_only_with_source_timestamps(self):
         cross = {ROAD: {"phase": {"101": "LR", "102": "U", "103": "D"}, "Cycle": [[101, 103]]}}
         stream = {FIXED_TIME + i: {"CrossId": ROAD, "curStageNo": str(101 + (i // 12) % 2),
