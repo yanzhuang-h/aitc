@@ -6,6 +6,7 @@ import copy
 import threading
 import time
 from collections import deque
+from contextlib import contextmanager
 from types import SimpleNamespace
 from typing import Any, NamedTuple
 
@@ -132,6 +133,7 @@ class TrafficDataHub(LoggingMixin):
                 for key in routes
             }
             self.lambdas.location_to_intersection_lambda = routes
+            self.lambdas.platform_cross_info = active
             self._detector_source = source
             self._active_cross = active
             self._layout_hashes = hashes
@@ -145,6 +147,12 @@ class TrafficDataHub(LoggingMixin):
                 "registration_requires_restart": True,
             }
         return active, changed
+
+    @contextmanager
+    def detector_snapshot(self):
+        """与事件查询共用刷新锁。路由、车道表整份替换，保留同一版引用供锁外聚合。"""
+        with self._lock:
+            yield copy.copy(self.lambdas) if self.refresh_platform_detectors else self.lambdas
 
     def watch_tongzhou_corridor(self, roads, *, max_feedback_age_seconds):
         """显式选择本次通州试点的有序路口。默认不采集协调输入。"""

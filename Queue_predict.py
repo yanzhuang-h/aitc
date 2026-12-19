@@ -16,7 +16,8 @@ def queue_pre_json_gen(intersection_queue_data, end_time):
     return {
         'time': formatted_time,
         'queue_data': {
-            iid: {direction: values for direction, values in data.items()}
+            # 历史预测器只接受七槽。实时排队保留扩展车道，写旧预测输入时只投影原七槽。
+            iid: {direction: values[:7] for direction, values in data.items()}
             for iid, data in intersection_queue_data.items()
         }
     }

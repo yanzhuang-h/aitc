@@ -26,7 +26,7 @@ flow_map_single_intersection_lambda = {'pass': {'U': [0]*7}}
         self.write("lib/road_groups.py", "TONGZHOU = frozenset({'190', '191', '490'})")
         self.write("lib/Global_intersection_coordinate.py", "intern_road_id = {'100'}\nvideo_road = set()\nvideo_flow_road = {'190', '490'}")
         self.write("lib/data_ANS/flow_allocator_shadow.py", "DEFAULT_PILOT_MODE = 'new'\nDEFAULT_TARGET_ROAD_IDS = frozenset({'190', '490'})")
-        self.write("lib/data_ANS/lane_policy.py", "LANE_TYPE_RULES = {'1A': {'capacity_eligible': True}, '1B': {'capacity_eligible': True}, '1C': {'capacity_eligible': False}}\nDEDICATED_LEFT_TURN_LANE_TYPE = '1A'")
+        self.write("lib/data_ANS/lane_policy.py", "LANE_COUNT = 10\nLANE_TYPE_RULES = {'1A': {'capacity_eligible': True}, '1B': {'capacity_eligible': True}, '1C': {'capacity_eligible': False}, '3B': {'capacity_eligible': False, 'control': 'unverified'}}\nDEDICATED_LEFT_TURN_LANE_TYPE = '1A'")
         self.write("lib/data_ANS/cycle_quality.py", "PHASE_DIRECTION_MAP = {'LR': ('L','R'), 'UD': ('U','D')}")
         self.write("lib/control_functions/global_processors/phase_adapter.py", "PHASE_DIRECTION_MAP = {**TRAINING_PHASE_DIRECTION_MAP, 'LTL': ('LTL',)}")
         self.write("lib/DQN_Select.py", """raise RuntimeError('审计禁止执行模块')
@@ -175,12 +175,25 @@ def DQN_select(cross_id):
         self.assertIn('LTL', findings[0]['message'])
         self.assertNotIn("'R'", findings[0]['message'])
 
-    def test_runtime_lane_limit_differs_from_experience_lane_limit(self):
-        self.crosses['490']['LaneNo']['L'] = {'7': '1B', '-1': '1B'}
+    def test_extra_lanes_use_experience_width_only_for_platform_roads(self):
+        for rid in ('490', '100'):
+            self.crosses[rid]['LaneNo']['L'] = {'7': '1B', '9': '1A'}
+        self.save_configs()
+        self.assertNotIn('lane_outside_runtime_vector', self.codes(roads={'490'}))
+        self.assertIn('lane_outside_runtime_vector', self.codes(roads={'100'}))
+        self.crosses['490']['LaneNo']['L'] = {'8': '3B', '10': '1B', '-1': '1B'}
         self.save_configs()
         codes = self.codes(roads={'490'})
         self.assertIn('lane_outside_runtime_vector', codes)
         self.assertIn('invalid_lane_index', codes)
+        self.assertIn('unverified_extra_lane', codes)
+
+    def test_noncanonical_platform_lane_keys_are_not_treated_as_verified(self):
+        self.crosses["490"]["LaneNo"] = {"u": {"7": "1B"}, "L": {"07": "1A", " 8 ": "1B"}}
+        self.save_configs()
+        errors = [item["code"] for item in self.report(roads={"490"})["findings"]]
+        self.assertEqual(errors.count("invalid_lane_direction"), 1)
+        self.assertEqual(errors.count("invalid_lane_index"), 2)
 
     def test_repeated_slots_are_preserved_and_bounds_checked(self):
         state = self.states['490']['1']

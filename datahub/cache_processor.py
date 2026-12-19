@@ -6,6 +6,7 @@ import logging
 import math
 import time
 
+from lib.data_ANS.lane_policy import LANE_COUNT, classify_lane_type
 from lib.intersection_strategy import supports_online_experience_growth, uses_platform_phase_timing
 
 logger = logging.getLogger("ProcessCacheData")
@@ -17,6 +18,16 @@ def process_flow_data(cache, lambdas_module, *, window_seconds=None, as_of=None,
         cache, lambdas_module, window_seconds=window_seconds, as_of=as_of, observed_lanes=observed_lanes,
     )
     return vectors, flow_map
+
+
+def _configured_extra_lane(layout, road, direction, index):
+    """旧模板只含 0–6。平台扩展车道须在该进口登记，沿用经验向量的原始下标。"""
+    if not uses_platform_phase_timing(road) or index >= LANE_COUNT:
+        return False
+    cross = getattr(layout, "platform_cross_info", {}).get(road)
+    lanes = cross.get("LaneNo") if isinstance(cross, dict) else None
+    approach = lanes.get(direction) if isinstance(lanes, dict) else None
+    return isinstance(approach, dict) and classify_lane_type(approach.get(str(index)))["control"] != "unverified"
 
 
 def aggregate_flow(cache, lambdas_module, *, window_seconds=None, as_of=None, observed_lanes=None):
@@ -36,11 +47,14 @@ def aggregate_flow(cache, lambdas_module, *, window_seconds=None, as_of=None, ob
         counters["input_records"] += 1
         try:
             ddbh = int(flow_data["jtll_ddbh"])
-            raw_lane = flow_data["ycsb_cdbh"]
-            if isinstance(raw_lane, (bool, float)):
+            raw_lane = flow_data.get("ycsb_cdbh")
+            try:
+                cdbh = int(raw_lane) if type(raw_lane) in (str, int) else -1
+            except ValueError:
+                cdbh = -1
+            if cdbh < 0:
                 counters["invalid_lane"] += 1
                 continue
-            cdbh = int(raw_lane)
             passage_ms = int(flow_data["ts"])
             mapping = location_to_intersection.get(ddbh)
             if mapping is None:
@@ -57,7 +71,7 @@ def aggregate_flow(cache, lambdas_module, *, window_seconds=None, as_of=None, ob
             if direction not in ("L", "R", "U", "D") or lanes is None:
                 counters["invalid_direction"] += 1
                 continue
-            if cdbh < 0 or cdbh >= len(lanes):
+            if cdbh >= len(lanes) and not _configured_extra_lane(lambdas_module, intersection_id, direction, cdbh):
                 counters["invalid_lane"] += 1
                 continue
             if (window_seconds is not None and not start_ms < passage_ms <= end_ms
@@ -69,7 +83,10 @@ def aggregate_flow(cache, lambdas_module, *, window_seconds=None, as_of=None, ob
             if start_time_second not in flow_map[intersection_id]:
                 flow_map[intersection_id][start_time_second] = copy.deepcopy(template)
             bucket = flow_map[intersection_id][start_time_second]
-            bucket["pass"][direction][cdbh] += 1
+            vector = bucket["pass"][direction]
+            if cdbh >= len(vector):
+                vector.extend([0] * (LANE_COUNT - len(vector)))
+            vector[cdbh] += 1
             bucket["count"][direction] += 1
             intersection_flow[intersection_id][("L", "R", "U", "D").index(direction)] += 1
             if observed_lanes is not None and intersection_id in observed_lanes:
@@ -91,13 +108,14 @@ def aggregate_flow(cache, lambdas_module, *, window_seconds=None, as_of=None, ob
     return intersection_flow, flow_map, counters
 
 
+def valid_queue_value(value):
+    return (type(value) is int or (type(value) is float and math.isfinite(value))) and value >= 0
+
+
 def _record_reported_queue(bucket, direction, lane, row):
     """保留实报车道，模板零值和缺少的布尔标志都不能证明下游畅通。"""
     reports = bucket.setdefault("lane_reports", {})
     length = row["queue"]
-    if (isinstance(row["ycsb_cdbh"], (bool, float)) or type(length) not in (int, float)
-            or not math.isfinite(length) or length < 0):
-        return
     flag = row.get("downstream_blocked")
     # Conflicting or absent reports cannot confirm clearance. Keep a veto
     # from any explicit blockage and both ends of the measured queue range.
@@ -113,15 +131,18 @@ def _record_reported_queue(bucket, direction, lane, row):
 
 
 def process_queue_data(cache, lambdas_module):
+    lengths, buckets, _ = aggregate_queue(cache, lambdas_module)
+    return lengths, buckets
+
+
+def aggregate_queue(cache, lambdas_module):
+    """与 FLOW 共用进口和车道口径。逐路口返回异常字段，保留其余车道的有效实报。"""
     logger.info("Processing queue data...")
-    queue_map=copy.deepcopy(lambdas_module.map_lambda)
-
-
-    # 用于保存4个路口每个道路每个车道的最大排队长度
+    queue_map = copy.deepcopy(lambdas_module.map_lambda)
     max_queue_lengths = copy.deepcopy(lambdas_module.max_lengths_lambda)
-    max_all_nums = copy.deepcopy(lambdas_module.max_lengths_lambda)
+    invalid_fields = collections.defaultdict(set)
     location_to_intersection = lambdas_module.location_to_intersection_lambda
-    valid_data_count=0
+    valid_data_count = 0
     # 遍历所有的排队数据
     for data in cache:
         try:
@@ -146,31 +167,54 @@ def process_queue_data(cache, lambdas_module):
             platform_timing = uses_platform_phase_timing(intersection_id)
             car_nums = item_data.get("car_nums")
             if not isinstance(car_nums, list):
-                continue  # 如果 car_nums 不是列表，跳过
+                invalid_fields[intersection_id].add("queue.car_nums")
+                continue
 
-            for queue_data in car_nums:
-                # 获取每个车道的排队数据
-                ycsb_cdbh = queue_data.get("ycsb_cdbh")
-                queue_length = queue_data.get("queue")
-                all_nums=queue_data.get("all")
-                # 确保 ycsb_cdbh 和 queue 存在，并且在合法范围内
-                if ycsb_cdbh is not None and queue_length is not None and all_nums is not None:
-                    # 确保 ycsb_cdbh 是整数类型，并且在合法范围内
-                    try:
-                        ycsb_cdbh = int(ycsb_cdbh)  # 确保 ycsb_cdbh 为整数
-                        if 0 <= ycsb_cdbh < 7:
-                            max_queue_lengths[intersection_id][direction][ycsb_cdbh] = max(max_queue_lengths[intersection_id][direction][ycsb_cdbh], queue_length)
-                            max_all_nums[intersection_id][direction][ycsb_cdbh]=max(max_all_nums[intersection_id][direction][ycsb_cdbh],all_nums)
-                            if start_time_second not in queue_map[intersection_id]:
-                                queue_map[intersection_id][start_time_second] = copy.deepcopy(lambdas_module.queue_map_single_intersection_lambda)
-                            queue_map[intersection_id][start_time_second]["queue"][direction][ycsb_cdbh]=queue_length
-                            bucket = queue_map[intersection_id][start_time_second]
-                            bucket["all"][direction][ycsb_cdbh] = all_nums
-                            if platform_timing:
-                                _record_reported_queue(bucket, direction, ycsb_cdbh, queue_data)
-                    except ValueError:
-                        logger.warning(f"Invalid ycsb_cdbh value: {ycsb_cdbh} in data: {data}")
+            for row in car_nums:
+                if not isinstance(row, dict):
+                    invalid_fields[intersection_id].add("queue.car_nums")
+                    continue
+                raw_lane = row.get("ycsb_cdbh")
+                if type(raw_lane) not in (str, int):
+                    # 旧路口的数值转换保留，视频诊断仍须指明车道格式错误。
+                    invalid_fields[intersection_id].add("queue.car_nums.ycsb_cdbh")
+                    if platform_timing:
                         continue
+                try:
+                    lane = int(raw_lane)
+                except (ValueError, TypeError, OverflowError):
+                    invalid_fields[intersection_id].add("queue.car_nums.ycsb_cdbh")
+                    continue
+                template = lambdas_module.queue_map_single_intersection_lambda
+                width = len(template["queue"][direction])
+                if lane < 0 or (lane >= width and not _configured_extra_lane(
+                        lambdas_module, intersection_id, direction, lane)):
+                    invalid_fields[intersection_id].add("queue.car_nums.ycsb_cdbh")
+                    continue
+                length, total = row.get("queue"), row.get("all")
+                # 先校验再建桶，坏记录不能生成零排队或下游畅通证据。
+                if platform_timing:
+                    bad_length, bad_total = not valid_queue_value(length), not valid_queue_value(total)
+                    if bad_length:
+                        invalid_fields[intersection_id].add("queue.car_nums.queue")
+                    if bad_total:
+                        invalid_fields[intersection_id].add("queue.car_nums.all")
+                    if bad_length or bad_total:
+                        continue
+                elif not isinstance(length, (int, float)) or not isinstance(total, (int, float)):
+                    continue
+                if start_time_second not in queue_map[intersection_id]:
+                    queue_map[intersection_id][start_time_second] = copy.deepcopy(template)
+                bucket = queue_map[intersection_id][start_time_second]
+                maxima = max_queue_lengths[intersection_id][direction]
+                lengths, totals = bucket["queue"][direction], bucket["all"][direction]
+                for vector in (maxima, lengths, totals):
+                    if lane >= len(vector):
+                        vector.extend([0] * (LANE_COUNT - len(vector)))
+                maxima[lane] = max(maxima[lane], length)
+                lengths[lane], totals[lane] = length, total
+                if platform_timing:
+                    _record_reported_queue(bucket, direction, lane, row)
 
         except json.JSONDecodeError:
             continue  # 如果 JSON 解析出错，跳过该条数据
@@ -179,7 +223,8 @@ def process_queue_data(cache, lambdas_module):
         except Exception as e:
             logger.error(f"Error processing queue data: {e}")
     logger.info("Queue data processed: %s valid records", valid_data_count)
-    return max_queue_lengths,queue_map
+    return max_queue_lengths, queue_map, dict(invalid_fields)
+
 
 def process_stage_data(cache, lambdas_module):
     """仅统计已进入 STAGE 缓存的记录，坏记录不能截断同批后续数据。"""
