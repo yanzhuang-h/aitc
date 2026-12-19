@@ -576,6 +576,7 @@ def normalize_raw_feedback(
     target_cross_ids=None,
     *,
     input_rows=None,
+    periods_by_road=None,
 ):
     """Return conservative feedback observations from one aligned time range."""
     if target_cross_ids is None:
@@ -636,9 +637,24 @@ def normalize_raw_feedback(
         cross_config = cross_info[cross_id]
         patterns = _cycle_patterns(cross_config)
         include_boundary_cycle = supports_online_experience_growth(cross_id)
-        periods = timetable_periods(cross_id) if include_boundary_cycle else ()
+        if periods_by_road is None:
+            periods = timetable_periods(cross_id) if include_boundary_cycle else ()
+        else:
+            periods = periods_by_road[cross_id]
+        # 同一天同一路口的车道规则固定，不必逐窗口重复解析。
+        movement_lanes = {
+            movement: _movement_lane_configuration(cross_config, movement) for movement in DIRECTIONS
+        }
         cross_summary = Counter()
-        cross_report = {"cycle_configured": bool(patterns), "windows": []}
+        detectors = set(cross_config.get("jtll_ddbh", {}).values())
+        cross_report = {
+            "cycle_configured": bool(patterns),
+            "windows": [],
+            "missing_lane_directions": sorted(
+                d for d in detectors if not cross_config.get("LaneNo", {}).get(d)
+            ),
+            "eligible_movements": [d for d, (lanes, _) in movement_lanes.items() if lanes and d[0] in detectors],
+        }
         layers = compress_stage_layers(clean_extend.get(cross_id, {}))
         if not patterns and not periods:
             cross_summary["missing_cycle_config"] += len(report["full_window_starts"])
@@ -680,11 +696,7 @@ def normalize_raw_feedback(
                 movement_events = _movement_events(window_flow, cross_config)
                 green_times = _direction_green_times(cycles, cross_config)
                 window_observation_count = 0
-                for direction in DIRECTIONS:
-                    lanes, excluded_uncontrolled = _movement_lane_configuration(
-                        cross_config,
-                        direction,
-                    )
+                for direction, (lanes, excluded_uncontrolled) in movement_lanes.items():
                     green_time = green_times[direction]
                     if not lanes or green_time <= 0:
                         if excluded_uncontrolled and green_time > 0:

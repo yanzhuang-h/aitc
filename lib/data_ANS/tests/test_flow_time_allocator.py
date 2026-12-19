@@ -251,6 +251,65 @@ class FlowTimeAllocatorTests(unittest.TestCase):
         self.assertEqual(result["times"]["U"], 50)
         self.assertEqual(decision["status"], "over_capacity_at_max_time")
 
+    def test_over_capacity_ignores_zero_capacity_tail_only_for_online_roads(self):
+        points = {"47": [0, 54], "70": [0, 38], "74": [0, 0]}
+        for road, expected_time, capacity in [("1700125", 70, 38), ("1300069", 74, 0)]:
+            with self.subTest(road=road):
+                result = allocate_green_times(
+                    road, {"U": [0, 44]}, {road: {"U": points}},
+                    {road: {"LaneNo": {"U": {"1": "2A"}}}},
+                    active_directions={"U"}, zero_demand_fallback=True,
+                )
+                decision = result["decisions"]["U"]
+                self.assertEqual(decision["status"], "over_capacity_at_max_time")
+                self.assertEqual(decision["selected_green_time"], expected_time)
+                self.assertEqual(decision["capacity_at_selected_time"], capacity)
+                self.assertEqual(decision["experience_point_count"], 3)
+                self.assertEqual(decision["experience_profile"]["positive_capacity_points"], 2)
+
+    def test_moved_lanes_cannot_supply_own_related_or_road_fallback(self):
+        road = "1700262"
+        cross = {road: {"LaneNo": {"U": {"5": "1B", "7": "1A"}, "D": {"5": "1B"}}}}
+        table = {road: {"U": {"42": [0, 0, 41]}, "D": {"43": [0, 0, 41]}}}
+        result = allocate_from_runtime_data(
+            road, {1000: {"pass": {"U": _vector(**{"5": 1, "7": 1})}}}, {},
+            experience_table=table, cross_info=cross, zero_demand_fallback=True,
+        )
+        for direction in ("U", "UTL"):
+            decision = result["decisions"][direction]
+            self.assertEqual(decision["requested_flow"], 1)
+            self.assertEqual(decision["status"], "fallback_missing_experience_points")
+            self.assertEqual(decision["fallback_source"], "safe_fallback_time")
+            self.assertEqual(decision["selected_green_time"], 30)
+        self.assertEqual(result["runtime_input"]["cold_start"]["status"],
+                         "insufficient_stable_stage_feedback")
+
+    def test_positive_fallback_uses_donor_lanes_and_preserves_related_priority(self):
+        road = "1700240"
+        cross = {road: {"LaneNo": {"U": {"1": "1B", "2": "1A"}, "D": {"3": "1B"}}}}
+        table = {road: {"D": {"55": [0, 0, 0, 8], "70": [0, 5]},
+                        "UTL": {"60": [0, 6]}}}
+        for related, expected_time, source in [
+            (False, 55, "road_max_available_time"), (True, 40, "related_direction:UTL"),
+        ]:
+            with self.subTest(related=related):
+                if related:
+                    table[road]["UTL"]["40"] = [0, 0, 9]
+                result = allocate_green_times(
+                    road, {"U": [0, 3]}, table, cross, active_directions={"U"},
+                )
+                self.assertEqual(result["times"]["U"], expected_time)
+                self.assertEqual(result["decisions"]["U"]["fallback_source"], source)
+
+    def test_zero_demand_keeps_short_zero_capacity_point(self):
+        result = allocate_green_times(
+            "1700125", {"U": [0, 0]}, {"1700125": {"U": {"20": [0, 0]}}},
+            {"1700125": {"LaneNo": {"U": {"1": "2A"}}}},
+            active_directions={"U"}, zero_demand_fallback=True,
+        )
+        self.assertEqual(result["times"]["U"], 20)
+        self.assertEqual(result["decisions"]["U"]["status"], "zero_demand_minimum_time")
+
     def test_runtime_three_argument_input_uses_full_window_flow(self):
         cross_info = {
             "1300069": {

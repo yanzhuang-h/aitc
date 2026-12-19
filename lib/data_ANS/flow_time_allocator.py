@@ -23,6 +23,7 @@ try:
         split_cycle_group_on_stage_change,
     )
     from lib.data_ANS.lane_policy import (
+        LANE_COUNT,
         configured_movement_lane_policy,
         policy_metadata,
     )
@@ -37,13 +38,12 @@ except ModuleNotFoundError:  # Supports direct execution from this directory.
         normalize_cycle_patterns,
         split_cycle_group_on_stage_change,
     )
-    from lane_policy import configured_movement_lane_policy, policy_metadata
+    from lane_policy import LANE_COUNT, configured_movement_lane_policy, policy_metadata
 
 
 from lib.intersection_strategy import supports_online_experience_growth
 from lib.platform_timetable import observation_patterns, timetable_periods
 
-LANE_COUNT = 10
 DIRECTIONS = ("U", "D", "L", "R", "UTL", "DTL", "LTL", "RTL")
 BASE_DIRECTIONS = ("U", "D", "L", "R")
 DEFAULT_SATURATION_RATIO = 0.80
@@ -92,8 +92,8 @@ def _add_vector(target, direction, vector):
 def aggregate_10min_flow(flow_input):
     """Normalize direct vectors or the server's timestamp -> ``pass`` map.
 
-    Runtime maps use seven lane slots.  Experience tables use ten, so shorter
-    valid vectors are padded on the right without shifting lane indexes.
+    Legacy buckets have seven slots. Configured higher lanes can extend a
+    bucket to LANE_COUNT. Right padding preserves the original lane indexes.
     """
     if not isinstance(flow_input, dict):
         raise TypeError("10-minute flow input must be a dictionary")
@@ -194,30 +194,26 @@ def _fallback_green_time(
     min_green_time,
     max_green_time,
     safe_fallback_green_time,
+    *,
+    capacity_config=None,
 ):
     """Find a bounded non-zero fallback when a direction has no table points."""
-    related_directions = []
-    if direction.endswith("TL"):
-        related_directions.append(direction[0])
-    else:
-        related_directions.append(direction + "TL")
+    def available_times(movement):
+        points = _table_points(road_table.get(movement), min_green_time, max_green_time)
+        if capacity_config is None:
+            return [time for time, _ in points]
+        # 借用时按出借方向本身的受控车道核验，直行和专左不能共用车道索引。
+        lanes = configured_movement_lane_policy(capacity_config, movement)["eligible"]
+        return [time for time, vector in points if any(vector[i] for i in lanes)]
 
-    for related in related_directions:
-        points = _table_points(
-            road_table.get(related, {}),
-            min_green_time,
-            max_green_time,
-        )
-        if points:
-            return points[-1][0], f"related_direction:{related}"
+    related = direction[0] if direction.endswith("TL") else direction + "TL"
+    related_times = available_times(related)
+    if related_times:
+        return related_times[-1], f"related_direction:{related}"
 
-    all_points = []
-    for direction_table in road_table.values():
-        all_points.extend(
-            _table_points(direction_table, min_green_time, max_green_time)
-        )
-    if all_points:
-        return max(time for time, _ in all_points), "road_max_available_time"
+    road_max = max((t for d in road_table for t in available_times(d)), default=None)
+    if road_max is not None:
+        return road_max, "road_max_available_time"
 
     fallback = max(
         min_green_time,
@@ -262,6 +258,7 @@ def allocate_green_times(
         raise ValueError("min_green_time cannot exceed max_green_time")
 
     road_id = str(road_id)
+    online_road = supports_online_experience_growth(road_id)
     road_config = cross_info.get(road_id, {})
     road_table = experience_table.get(road_id, experience_table)
     if not isinstance(road_table, dict):
@@ -355,6 +352,11 @@ def allocate_green_times(
             decisions[direction] = decision
             continue
 
+        # 保留完整统计供诊断。正需求只能使用当前车道上有容量的经验点，
+        # 包括超出经验上限和借用其他方向时，避免沿用旧车道留下的最长秒数。
+        require_capacity = online_road and requested_flow > 0
+        if require_capacity:
+            points = [point for point, capacity in zip(points, capacities) if capacity > 0]
         if not points:
             fallback_time, fallback_source = _fallback_green_time(
                 road_table,
@@ -362,6 +364,7 @@ def allocate_green_times(
                 min_green_time,
                 max_green_time,
                 safe_fallback_green_time,
+                capacity_config=road_config if require_capacity else None,
             )
             extra = int(left_turn_extra_seconds) if direction.endswith("TL") else 0
             selected_time = min(max_green_time, fallback_time + max(0, extra))

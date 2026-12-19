@@ -13,6 +13,23 @@ def _signature(stat):
     return {"bytes": stat.st_size, "mtime_ns": stat.st_mtime_ns, "inode": stat.st_ino}
 
 
+def source_day_signature(paths):
+    """来源日已停写。记录三类文件的身份和修改时间，QUEUE 从未提供时可缺省。"""
+    result = {}
+    for kind in ("flow", "extend", "queue"):
+        try:
+            stat = paths[kind].stat()
+        except FileNotFoundError:
+            if kind != "queue":
+                return None
+            result[kind] = None
+        except OSError:
+            return None
+        else:
+            result[kind] = {**_signature(stat), "device": stat.st_dev, "ctime_ns": stat.st_ctime_ns}
+    return result
+
+
 def changed_archives(previous, paths):
     """已结算日也要检查次日补档。没有快照的旧报告只在发现次日文件时重查。"""
     changed = []

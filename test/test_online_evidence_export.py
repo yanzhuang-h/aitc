@@ -1,5 +1,7 @@
 import argparse
+from contextlib import redirect_stdout
 import datetime as dt
+import io
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -8,10 +10,77 @@ import unittest
 from unittest.mock import patch
 
 from lib.data_ANS.experience_release import _canonical_hash
-from tools.check_online_learning import _export_evidence, _changed_experience_targets
+from tools.check_online_learning import _daily_evidence, _export_evidence, _changed_experience_targets, main
 
 
 class OnlineEvidenceExportTest(unittest.TestCase):
+    def test_learning_coverage_takes_precedence_over_stale_candidates_and_day_totals(self):
+        day = dt.date.today() - dt.timedelta(days=1)
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            manifest = root / f"{day}.json"
+            manifest.write_text(json.dumps({
+                "status": "completed_table_updated", "candidate_count": 19, "table_updated": True,
+                "pool_collection_road_ids": ["1700447", "1700344", "1700126"],
+                "learning_coverage": {
+                    "1700125": {"status": "missing_lane_mapping", "stable_windows": 107,
+                                "observations": 0, "candidate_count": 0, "missing_lane_directions": ["U", "L"]},
+                    "1700447": {"status": "no_qualified_samples", "stable_windows": 116,
+                                "observations": 232, "candidate_count": 0},
+                    "1700344": {"status": "qualified", "candidate_count": 3},
+                    "1700267": {"status": "rebuild_required"},
+                },
+            }))
+            candidates = root / "candidates.json"
+            candidates.write_text(json.dumps({"roads": {
+                road: {"directions": {"L": {"30": [{}]}}} for road in ("1700447", "1700126")
+            }}))
+            runtime = SimpleNamespace(
+                _run_paths=lambda *args, **kw: {"run_manifest": manifest, "candidates": candidates},
+                _source_pair_status=lambda *args: None,
+            )
+            roads = ["1700125", "1700447", "1700344", "1700267", "1700126"]
+            result = _daily_evidence(day, roads, runtime, root)["roads"]
+            self.assertTrue(result["1700125"]["covered"])
+            self.assertEqual(result["1700125"]["learning_status"], "missing_lane_mapping")
+            self.assertEqual(result["1700125"]["missing_lane_directions"], ["U", "L"])
+            self.assertEqual(result["1700447"]["stable_windows"], 116)
+            self.assertEqual(result["1700447"]["observations"], 232)
+            self.assertEqual(result["1700447"]["qualified_samples"], 0)
+            self.assertEqual(result["1700126"]["qualified_samples"], 1)
+            self.assertEqual(result["1700344"]["qualified_samples"], 3)
+            self.assertTrue(result["1700267"]["requires_chronological_rebuild"])
+            self.assertIsNone(result["1700267"]["qualified_samples"])
+
+            output = io.StringIO()
+            release = SimpleNamespace(active_manifest_path=root / "active")
+            with (patch("app.config._load_dotenv"),
+                  patch("app.config.ExperienceReleaseSettings", return_value=release),
+                  patch("lib.data_ANS.experience_runtime.published_experience_path", return_value=root / "table"),
+                  patch("lib.data_ANS.experience_reader.runtime_experience_path", return_value=root / "table"),
+                  redirect_stdout(output)):
+                args = [arg for road in roads for arg in ("--cross", road)]
+                self.assertEqual(main(["--log-dir", folder, *args]), 0)
+            self.assertIn("1700125 缺车道映射 稳定窗口=107 方向观测=0 达标样本=0 缺映射方向=U,L", output.getvalue())
+            self.assertIn("1700447 观测未产生达标样本", output.getvalue())
+            self.assertIn("1700267 需按日期重建 稳定窗口=未知", output.getvalue())
+            self.assertIn("samples=未知 published=未知", output.getvalue())
+            self.assertNotIn("未覆盖=", output.getvalue())
+
+    def test_legacy_day_without_candidate_file_has_unknown_sample_count(self):
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            manifest = root / "report.json"
+            manifest.write_text(json.dumps({"target_road_ids": ["1700125"], "candidate_count": 10}))
+            runtime = SimpleNamespace(
+                _run_paths=lambda *args, **kw: {"run_manifest": manifest, "candidates": root / "missing.json"},
+                _source_pair_status=lambda *args: None,
+            )
+            road = _daily_evidence(dt.date.today(), ["1700125"], runtime, root)["roads"]["1700125"]
+            self.assertTrue(road["covered"])
+            self.assertIsNone(road["learning_status"])
+            self.assertIsNone(road["qualified_samples"])
+
     def test_positive_table_seconds_do_not_prove_an_experience_hit(self):
         point = {"requested_flow": 3, "table_green_time": 30, "status": "matched_capacity_threshold"}
         def verify(**changes):

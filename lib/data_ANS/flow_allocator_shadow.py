@@ -448,6 +448,14 @@ def select_pilot_schedule(
                     direction: row["table_green_time"] for direction, row in record["decisions"].items()
                     if row.get("status") == "matched_capacity_threshold" and row.get("requested_flow", 0) > 0
                 }
+                # 用尽最高档不等于按阈值命中，不能写入中断时复用的近期经验。
+                limited = {
+                    direction: row["table_green_time"] for direction, row in record["decisions"].items()
+                    if row.get("status") == "over_capacity_at_max_time" and row.get("requested_flow", 0) > 0
+                    and row.get("capacity_at_selected_time", 0) > 0
+                }
+                if limited:
+                    evidence["over_capacity_green_times"] = limited
             if "phase_service" in record:
                 evidence["phase_service"] = record["phase_service"]
         if record.get("selected_schedule_source") != "new":

@@ -142,30 +142,63 @@ def _daily_paths(day, runtime, log_dir, *, copied):
     return paths
 
 
+_LEARNING_LABELS = {
+    "missing_lane_mapping": "缺车道映射", "no_eligible_lanes": "无可学习的受控车道",
+    "missing_detector": "缺检测器映射", "no_stable_windows": "无稳定周期窗口",
+    "no_usable_flow": "无有效过车记录", "no_observations": "无方向观测", "no_qualified_samples": "观测未产生达标样本",
+    "qualified": "有达标样本", "rebuild_required": "需按日期重建",
+}
+
+
+def _known(value):
+    return value if value is not None else "未知"
+
+
+def _daily_roads(report, roads, candidate_path=None):
+    """优先用当日单口记录。旧报告只有在能查到候选明细时才统计样本。"""
+    coverage = report.get("learning_coverage", {})
+    collected = report.get("pool_collection_road_ids", report.get("target_road_ids"))
+    covered = set(collected or ()) | coverage.keys()
+    legacy = covered.intersection(roads) - coverage.keys()
+    candidates = _read_json(candidate_path).get("roads") if candidate_path and legacy else None
+    result = {}
+    for road in roads:
+        item = coverage.get(road, {})
+        status = item.get("status")
+        count = item.get("candidate_count")
+        if candidates is not None and road in legacy:
+            count = sum(len(samples) for times in candidates.get(road, {}).get("directions", {}).values()
+                        for samples in times.values())
+        result[road] = {
+            "covered": road in covered if collected is not None or road in coverage else None,
+            "missing_cross": road in report.get("missing_crosses", []),
+            "requires_chronological_rebuild": (
+                status == "rebuild_required" or road in report.get("rebuild_required_roads", [])
+            ),
+            "learning_status": status,
+            "stable_windows": item.get("stable_windows"),
+            "observations": item.get("observations"),
+            "accepted_flow": item.get("accepted_flow"),
+            "invalid_lane": item.get("invalid_lane"),
+            "missing_lane_directions": item.get("missing_lane_directions"),
+            "qualified_samples": count,
+        }
+    return result
+
+
 def _daily_evidence(day, roads, runtime, log_dir, *, copied=False):
     paths = _daily_paths(day, runtime, log_dir, copied=copied)
     report = _read_json(paths["run_manifest"])
     candidate_path = paths["candidates"]
     if not copied:
         candidate_path = Path(report.get("artifacts", {}).get("candidates", candidate_path))
-    candidates = _read_json(candidate_path).get("roads")
-    covered = set(report.get("pool_collection_road_ids", report.get("target_road_ids", [])))
     return {
         "source_date": day.isoformat(),
         "source_pair": runtime._source_pair_status(paths, day) or {"status": "complete_tail"},
         "status": report.get("status", "no_report"),
         "table_updated": report.get("table_updated"),
         "release_id": (report.get("release") or {}).get("release_id"),
-        "roads": {road: {
-            "covered": road in covered,
-            "missing_cross": road in report.get("missing_crosses", []),
-            "requires_chronological_rebuild": road in report.get("rebuild_required_roads", []),
-            "qualified_samples": sum(
-                len(samples)
-                for times in candidates.get(road, {}).get("directions", {}).values()
-                for samples in times.values()
-            ) if candidates is not None and road in covered else None,
-        } for road in roads},
+        "roads": _daily_roads(report, roads, candidate_path),
     }
 
 
@@ -454,19 +487,32 @@ def main(argv=None) -> int:
 
     today = dt.date.today()
     due_date = runtime.ExperiencePoolScheduler.source_date_for_run(today)
-    print("\n最近7个完整日的积累记录（无日记录不等于未入池，不自动补跑）:")
+    print("\n最近7个完整日的积累记录（samples、published 为全日任务汇总，无日记录不等于未入池，不自动补跑）:")
     for offset in range(7, 0, -1):
         day = today - dt.timedelta(days=offset)
         paths = _daily_paths(day, runtime, log_dir, copied=copied)
         report = _read_json(paths["run_manifest"])
         default_status = "未到日更源日期" if day > due_date else "无日任务记录"
         status = report.get("status", default_status)
-        covered = set(report.get("pool_collection_road_ids", report.get("target_road_ids", [])))
-        uncovered = sorted(set(cross_ids) - covered) if status.startswith("completed") else []
-        print(f"  {day} {status} samples={report.get('candidate_count', 0)} "
-              f"published={report.get('table_updated', False)} "
+        entries = _daily_roads(report, cross_ids)
+        uncovered = sorted(road for road, row in entries.items()
+                           if row["covered"] is False and not row["requires_chronological_rebuild"])
+        print(f"  {day} {status} samples={_known(report.get('candidate_count'))} "
+              f"published={_known(report.get('table_updated'))} "
               f"flow={Path(paths['flow']).is_file()} extend={Path(paths['extend']).is_file()}"
-              + (f" 未覆盖={','.join(uncovered)}" if uncovered else ""))
+              + (f" 未覆盖={','.join(uncovered)}" if uncovered and status.startswith("completed") else ""))
+        for road, row in entries.items():
+            reason = row["learning_status"]
+            if not reason and not row["requires_chronological_rebuild"]:
+                continue
+            directions = row["missing_lane_directions"]
+            label = _LEARNING_LABELS.get(reason, reason) or "未复算"
+            if row["requires_chronological_rebuild"] and reason != "rebuild_required":
+                label += "，需按日期重建"
+            print(f"    {road} {label} "
+                  f"稳定窗口={_known(row['stable_windows'])} 方向观测={_known(row['observations'])} "
+                  f"达标样本={_known(row['qualified_samples'])}"
+                  + (f" 缺映射方向={','.join(directions)}" if directions else ""))
 
     fallback = _fallback_stats(log_path)
     print(f"\n运行日志: {log_path}")

@@ -14,6 +14,8 @@ from .phase_demand import adjust_phase_service
 
 
 _BEIJING = ZoneInfo("Asia/Shanghai")
+_MATCHED = "方向经验"
+_OVER_CAPACITY = "超出经验容量，只加不减"
 
 
 def fine_turn_plan(config, static, permission, vector, evidence, observed, now, *, allow_phase_adjustment):
@@ -39,15 +41,22 @@ def fine_turn_plan(config, static, permission, vector, evidence, observed, now, 
     evidence = evidence or {}
     aligned = vector == evidence.get("direction_vector") and not evidence.get("input_issue")
     flows = evidence.get("movement_flows", {}) if aligned else {}
-    hits = {m: green for m, green in evidence.get("matched_green_times", {}).items()
-            if m in indexes and type(green) is int and green > 0 and flows.get(m, 0) > 0
-            and observed.get(m, 0) > now}
+
+    def current_targets(key):
+        return {m: green for m, green in evidence.get(key, {}).items()
+                if m in indexes and type(green) is int and green > 0 and flows.get(m, 0) > 0
+                and observed.get(m, 0) > now}
+
+    hits = current_targets("matched_green_times")
+    limited = current_targets("over_capacity_green_times")
+    # 最高有效档只给本轮提供保底目标，不写入阈值命中或底数学习样本。
+    targets = {**hits, **limited}
     fixed = slot.get("fixed_only") or period.get("mode") == "reference"
     band = traffic_period_at(period, now)
     times = list(baseline)
     sources, deadlines = [], []
     for i, group in enumerate(groups):
-        local_hits = [m for m in group if m in hits]
+        local_targets = [m for m in group if m in targets]
         gaps = missing_flow([phases[i]], observed, now)[0]
         if fixed or lows[i] == highs[i] or not group:
             sources.append("固定阶段")
@@ -55,18 +64,19 @@ def fine_turn_plan(config, static, permission, vector, evidence, observed, now, 
             sources.append("协调保护，守底数")
         elif not any(observed.get(m, 0) > now for m in group):
             sources.append("缺测守底数")
-        elif not local_hits:
+        elif not local_targets:
             sources.append("缺经验守底数")
         elif any(len(indexes[m]) != 1 for m in group):
             sources.append("多阶段共用方向，保留原分段")
         else:
             # 单放兼顾直行和左转，共放兼顾各进口，目标取同时放行所需的最长时间。
-            delta = max(hits[m] - base[m] for m in local_hits)
-            if gaps or band == "peak" or any(flows.get(m, 0) > 0 and m not in hits for m in group):
+            over_capacity = any(m in limited for m in local_targets)
+            delta = max(targets[m] - base[m] for m in local_targets)
+            if over_capacity or gaps or band == "peak" or any(flows.get(m, 0) > 0 and m not in targets for m in group):
                 delta = max(0, delta)
             times[i] = max(lows[i], min(highs[i], baseline[i] + delta))
-            sources.append("方向经验")
-            deadlines.extend(observed[m] for m in local_hits)
+            sources.append(_OVER_CAPACITY if over_capacity else _MATCHED)
+            deadlines.extend(observed[m] for m in local_targets)
             if times[i] < baseline[i]:
                 deadlines.append(missing_flow([phases[i]], observed, now)[2])
 
@@ -74,7 +84,7 @@ def fine_turn_plan(config, static, permission, vector, evidence, observed, now, 
     if sum(times) < MINIMUM_TOTAL_GREEN_SECONDS or (limit is not None and sum(times) > limit):
         # 整轮无法满足时还原有效基准，不从缺测或重复放行阶段借秒。
         times = list(baseline)
-        sources = ["整轮约束守底数" if s == "方向经验" else s for s in sources]
+        sources = ["整轮约束守底数" if s in (_MATCHED, _OVER_CAPACITY) else s for s in sources]
 
     if permission["mode"] == "observed_flow":
         permission = {**permission, "valid_until": min(permission["valid_until"], controller_period_end(period, now),
@@ -83,7 +93,7 @@ def fine_turn_plan(config, static, permission, vector, evidence, observed, now, 
     partial = permission["mode"] == "reference"
     if partial and not evidence.get("experience_revision"):
         times = list(baseline)
-        sources = ["协调或经验来源未确认，守底数" if s == "方向经验" else s for s in sources]
+        sources = ["协调或经验来源未确认，守底数" if s in (_MATCHED, _OVER_CAPACITY) else s for s in sources]
     if partial and times != baseline:
         proof = {**permission, "mode": "phase_service", "traffic_period": band,
                  "baseline_mode": "reference", "baseline_valid_until": permission["valid_until"],
@@ -117,6 +127,7 @@ def fine_turn_plan(config, static, permission, vector, evidence, observed, now, 
         "source_signature": slot.get("base_signature"), "baseline_version": slot.get("baseline_version", "平台"),
         "baseline_issue": slot.get("baseline_issue"), "direction_base": base, "above_minimum": extra,
         "experience_revision": evidence.get("experience_revision"), "matched_targets": hits,
+        "over_capacity_targets": limited,
         "movement_flows": flows, "missing_approaches": permission["missing_approaches"],
         "input_issue": evidence.get("input_issue") or (None if aligned else "无匹配的本批车流候选"), "stage_reasons": sources, "phase_candidate": times,
     }
