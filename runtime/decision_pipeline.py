@@ -26,6 +26,7 @@ from lib.control_functions.types import IntersectionControlRequest
 from lib.road_groups import road_group
 from lib.cross_info_functions import CROSS_INFO_PATH
 from lib.data_ANS.experience_reader import load_json_cached
+from lib.data_ANS.lane_policy import LANE_COUNT
 from lib.intersection_strategy import uses_platform_phase_timing
 from lib.platform_flow_coverage import flow_observed_until, sensor_layout_digest
 from phase_check import select_flow_frame
@@ -306,11 +307,10 @@ class PeriodicDecisionPipeline(LoggingMixin):
         intersection_flow, flow_map, intersection_flow_duration2 = self._build_flow_data(recent_flow_data, observed_lanes)
         observations, movement_times = {}, {}
         if observed_lanes:
-            lane_count = len(self.lambdas.flow_map_single_intersection_lambda["pass"]["L"])
             window = self.cache.windows[DataKind.FLOW]
             for road, passages in observed_lanes.items():
                 movement_times[road] = {}
-                observations[road] = flow_observed_until(passages, window, cross_info.get(road, {}), lane_count,
+                observations[road] = flow_observed_until(passages, window, cross_info.get(road, {}), LANE_COUNT,
                                                         movement_timestamps=movement_times[road])
             self.result_warehouse.withdraw_unobserved(observations, time.time())
         result_queue_length, queue_map = self._build_queue_data(recent_queue_data)

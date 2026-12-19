@@ -2067,6 +2067,7 @@ aibi_to_xinkongji={
 }
 
 platform_added_roads = ()
+platform_cross_info = {}
 
 if PLATFORM_ROAD_PROGRAMS:
     import logging
@@ -2076,8 +2077,9 @@ if PLATFORM_ROAD_PROGRAMS:
     from lib.platform_registration import platform_additions
 
     try:
+        platform_cross_info = read_json_object(CROSS_INFO_PATH)
         additions, issues = platform_additions(
-            PLATFORM_ROAD_PROGRAMS, intersection_list, read_json_object(CROSS_INFO_PATH),
+            PLATFORM_ROAD_PROGRAMS, intersection_list, platform_cross_info,
             read_json_object(ROAD_INFO_PATH), location_to_intersection_lambda, aibi_to_xinkongji,
         )
     except (OSError, ValueError) as error:

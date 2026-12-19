@@ -210,7 +210,7 @@ def audit(root=ROOT, *, roads=None, group="all", environ=None):
                             {"intern_road_id", "video_road", "video_flow_road"})
     pilot = static("lib/data_ANS/flow_allocator_shadow.py",
                      {"DEFAULT_TARGET_ROAD_IDS", "DEFAULT_PILOT_MODE"})
-    lane = static("lib/data_ANS/lane_policy.py", {"LANE_TYPE_RULES", "DEDICATED_LEFT_TURN_LANE_TYPE"})
+    lane = static("lib/data_ANS/lane_policy.py", {"LANE_COUNT", "LANE_TYPE_RULES", "DEDICATED_LEFT_TURN_LANE_TYPE"})
     if phase_definitions in snapshot:
         training = static(phase_definitions, {"PHASE_DIRECTION_MAP"})["PHASE_DIRECTION_MAP"]
         movements = training
@@ -332,7 +332,8 @@ def audit(root=ROOT, *, roads=None, group="all", environ=None):
             if not isinstance(lanes, dict):
                 issue(rid, "invalid_lane_map", f"{direction} 车道配置不是对象", severity="error")
                 continue
-            capacity = len(runtime["flow_map_single_intersection_lambda"]["pass"].get(direction, []))
+            width = len(runtime["flow_map_single_intersection_lambda"]["pass"].get(direction, []))
+            capacity = lane["LANE_COUNT"] if width and rid in platform_roads else width
             for key, kind in lanes.items():
                 try:
                     index = int(key)
@@ -346,6 +347,8 @@ def audit(root=ROOT, *, roads=None, group="all", environ=None):
                 rule = lane["LANE_TYPE_RULES"].get(str(kind).strip().upper())
                 if rule is None:
                     issue(rid, "unknown_lane_type", f"{direction}:{key} 的车道类型 {kind} 未定义")
+                elif width <= index < capacity and rule.get("control") == "unverified":
+                    issue(rid, "unverified_extra_lane", f"{direction}:{key} 的车道类型 {kind} 未核实，实时聚合拒收该扩展车道")
                 elif rule["capacity_eligible"]:
                     expected.add(direction + "TL" if str(kind).strip().upper() == lane["DEDICATED_LEFT_TURN_LANE_TYPE"] else direction)
         for detector, direction in cross_field("jtll_ddbh", dict).items():

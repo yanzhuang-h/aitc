@@ -132,6 +132,7 @@ class TrafficDataHub(LoggingMixin):
                 for key in routes
             }
             self.lambdas.location_to_intersection_lambda = routes
+            self.lambdas.platform_cross_info = active
             self._detector_source = source
             self._active_cross = active
             self._layout_hashes = hashes
