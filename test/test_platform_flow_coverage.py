@@ -37,6 +37,11 @@ def frame(road=ROAD, greens=(60, 42), program=1):
 
 
 class PlatformFlowCoverageTests(TestCase):
+    def setUp(self):
+        # 这些用例自带分时参考，不能让外置运行快照覆盖测试输入。
+        root = Path(self.enterContext(TemporaryDirectory()))
+        self.enterContext(patch.object(paths, "CONTROLLER_TIMETABLE_PATH", root / "controller_timetable.json"))
+
     def test_camera_reporting_on_another_mapped_lane_distinguishes_zero_from_missing(self):
         config = {
             "jtll_ddbh": {"101": "L", "102": "R"},
