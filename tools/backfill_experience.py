@@ -110,13 +110,12 @@ def main(argv=None) -> int:
     source_issue_labels = {"missing": "缺文件", "incomplete": "未收齐", "unreadable": "无法读取"}
     for day in _dates(start, end):
         paths = runtime._run_paths(day)
-        previous = runtime._existing_terminal_manifest(
-            paths["run_manifest"], (Path(paths["flow"]), Path(paths["extend"])),
-            target_road_ids=roads, next_logs=paths["next_logs"],
-        )
+        previous = runtime._existing_terminal_manifest(paths, target_road_ids=roads)
         reuse = previous and not args.force and previous["status"] != "skipped_missing_source_data"
         pending = None if reuse else runtime._source_pair_status(paths, day)
         input_check = "复用已有日记录" if reuse else "通过首尾检查"
+        if reuse and previous.get("historical_config_unverified"):
+            input_check = "仅能复用历史结果，原始日志缺失，未核验当时配置"
         if pending:
             details = "、".join(
                 f"{'/'.join(pending[key]).upper()} {label}"
@@ -133,18 +132,41 @@ def main(argv=None) -> int:
             continue
         report = runtime.run_experience_pool_day(day, recheck=args.force)
         status = str(report.get("status", ""))
+        if status == "waiting_stable_learning_configuration":
+            skipped = True
+            print("  扫描期间采样配置有变化，未写入经验，请使用稳定配置重试。")
+            continue
         if status == "waiting_complete_source_pair":
             skipped = True
-            if report.get("next_day_input"):
+            if "queue" in report.get("missing", []):
+                print("  来源日曾用到的 QUEUE 文件缺失，请恢复后重试。")
+            elif "queue" in report.get("incomplete", []):
+                print("  来源日 QUEUE 文件比上次读取时更短，请核对完整性后重试。")
+            elif "queue" in report.get("unreadable", []):
+                print("  QUEUE 记录有异常，请核对后重试。")
+            elif report.get("next_day_input"):
                 for kind, item in report["next_day_input"].items():
                     if item["status"] == "unreadable":
                         print(f"  次日 {kind.upper()} {item['error']}，本日暂缓，核对后重试。")
             else:
                 print("  锁内复查发现日志未收齐，本日未处理。")
             continue
+        if report.get("queue_error_roads"):
+            skipped = True
+            print(f"  排队记录异常，暂缓路口: {','.join(report['queue_error_roads'])}")
         missing_crosses = report.get("missing_crosses", [])
         rebuild_roads = report.get("rebuild_required_roads", [])
         skipped |= status.startswith("skipped") or bool(missing_crosses or rebuild_roads)
+        if report.get("source_day_changed") and not report.get("report_reused"):
+            print(f"  来源日补档，已复核: {','.join(report['source_day_changed']).upper()}")
+        if report.get("learning_input_changed") and not report.get("report_reused"):
+            print(f"  采样配置变更，已复核: {','.join(report['learning_input_changed'])}")
+        missing_lanes = [road for road, item in report.get("learning_coverage", {}).items()
+                         if road in selected and item["status"] == "missing_lane_mapping"]
+        if missing_lanes:
+            print(f"  检测器已登记但对应车道均缺映射，无法采样: {','.join(missing_lanes)}")
+        if report.get("unverified_history_roads"):
+            print(f"  旧日记录无配置指纹，新出现的样本未写入，需核对历史配置: {','.join(report['unverified_history_roads'])}")
         if rebuild_roads:
             print(f"  需要顺序重建的路口: {','.join(rebuild_roads)}")
             print("  请从受影响日期之前的基表和样本池副本按日期顺序重建，--force 不会补入这些样本。")

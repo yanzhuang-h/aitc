@@ -10,14 +10,20 @@ import datetime as dt
 import json
 import logging
 import os
+import shutil
+import tempfile
+from dataclasses import dataclass
 from pathlib import Path
 import threading
 
 from app.config import ExperienceReleaseSettings
 from app.paths import EXPERIENCE_ARTIFACT_DIR, EXPERIENCE_POOL_DIR, LOGS_DIR
 from lib.intersection_strategy import PLATFORM_PHASE_ROAD_IDS, supports_online_experience_growth
+from lib.platform_flow_coverage import sensor_layout_digest
+from lib.platform_timetable import timetable_periods
 from lib.data_ANS.cycle_quality import WINDOW_SECONDS
-from lib.data_ANS.experience_inputs import daily_inputs, changed_archives
+from lib.data_ANS.lane_policy import LANE_POLICY_VERSION
+from lib.data_ANS.experience_inputs import daily_inputs, changed_archives, source_day_signature
 
 from lib.data_ANS.experience_pool import (
     DEFAULT_DENSE_CLUSTER_FRACTION,
@@ -29,6 +35,7 @@ from lib.data_ANS.experience_pool import (
     run_daily_pool_update,
 )
 from lib.data_ANS.experience_release import (
+    _canonical_hash,
     activate_validated_experience_table,
     validate_experience_table,
 )
@@ -201,15 +208,6 @@ def _run_paths(source_date, *, log_dir=None):
     }
 
 
-def _source_signature(paths):
-    """对比校验前和读取后的源文件，拒绝处理中被替换、截断或追加的日志。"""
-    try:
-        stats = [path.stat() for path in paths]
-    except OSError:
-        return None
-    return [(s.st_dev, s.st_ino, s.st_size, s.st_mtime_ns, s.st_ctime_ns) for s in stats]
-
-
 def _source_pair_status(paths, source_date):
     """检查两个日文件首尾的接收时间，不要求每个路口持续有车流。"""
     start_time, end_time = _source_day_bounds(source_date)
@@ -239,9 +237,71 @@ def _source_pair_status(paths, source_date):
     return None
 
 
-def _existing_terminal_manifest(path, source_paths=(), *, target_road_ids=(),
-                                missing_crosses=None, next_logs=None):
-    manifest = _load_json(str(path), default={})
+@dataclass(frozen=True)
+class _LearningInputs:
+    path: Path
+    crosses: dict
+    periods: dict
+    digests: dict
+
+
+def _learning_inputs(roads):
+    """固定该日采样使用的配置。绿时上下限不参与灯态识别，不因它们变化重算。"""
+    path = _configured_path("AITC_EXPERIENCE_CROSS_INFO", LIB_DIR / "cross_info.json")
+    crosses = _load_json(str(path), default={})
+    periods, digests = {}, {}
+    for road in roads:
+        if road not in crosses:
+            continue
+        platform = supports_online_experience_growth(road)
+        periods[road] = timetable_periods(road) if platform else ()
+        digests[road] = _canonical_hash([
+            LANE_POLICY_VERSION, sensor_layout_digest(crosses[road]), platform,
+            [(p.get("start"), p.get("end"), p.get("stage_numbers")) for p in periods[road]],
+        ])
+    return _LearningInputs(path, crosses, periods, digests)
+
+
+def _learning_coverage(normalized, candidates):
+    """只报告实际扫描过的路口。候选数与入池、发布分开记录。"""
+    coverage = {}
+    cleaned = normalized.get("cleaning", {}).get("crosses", {})
+    for road, audit in normalized.get("crosses", {}).items():
+        tallies = audit["summary"]
+        flow = cleaned[road]["flow"]
+        directions = cleaned[road]["flow_coverage"]["configured_directions"]
+        missing = audit["missing_lane_directions"]
+        groups = candidates["roads"].get(road, {}).get("directions", {})
+        count = sum(len(samples) for times in groups.values() for samples in times.values())
+        stable = tallies.get("accepted_cycle_windows", 0)
+        observed = tallies.get("observations", 0)
+        if count:
+            status = "qualified"
+        elif not directions:
+            status = "missing_detector"
+        elif directions == missing:
+            status = "missing_lane_mapping"
+        elif not audit["eligible_movements"]:
+            status = "no_eligible_lanes"
+        elif not stable:
+            status = "no_stable_windows"
+        elif not flow.get("accepted"):
+            status = "no_usable_flow"
+        elif not observed:
+            status = "no_observations"
+        else:
+            status = "no_qualified_samples"
+        coverage[road] = {
+            "status": status, "missing_lane_directions": missing,
+            "stable_windows": stable, "observations": observed, "candidate_count": count,
+            "accepted_flow": flow.get("accepted", 0), "invalid_lane": flow.get("invalid_lane", 0),
+        }
+    return coverage
+
+
+def _existing_terminal_manifest(paths, *, target_road_ids=(), inputs=None):
+    source_paths = (paths["flow"], paths["extend"])
+    manifest = _load_json(str(paths["run_manifest"]), default={})
     if not isinstance(manifest, dict):
         return None
     status = str(manifest.get("status", ""))
@@ -249,14 +309,29 @@ def _existing_terminal_manifest(path, source_paths=(), *, target_road_ids=(),
         completed_roads = set(manifest.get("pool_collection_road_ids", manifest.get("target_road_ids", [])))
         # 重建提示也是已核实的结论，正常重跑不能用旧的成功状态掩盖它。
         checked_roads = completed_roads | set(manifest.get("rebuild_required_roads", []))
-        if (checked_roads.issuperset(target_road_ids)
-                and (missing_crosses is None or missing_crosses == manifest.get("missing_crosses", []))):
-            if next_logs and status.startswith("completed"):
-                if changed_archives(manifest.get("next_day_input", {}), next_logs):
-                    return None
-            return manifest
-        # 同日其他路口仍可补入；池内继续按日期、路口和样本去重。
-        return None
+        if (status.startswith("completed")
+                and changed_archives(manifest.get("next_day_input", {}), paths["next_logs"])):
+            return None
+        # 已归档的旧日记录只能证明过去完成过，不能当作按新配置重新采样。
+        previous = manifest.get("learning_input_sha256", {})
+        if not previous and checked_roads.issuperset(target_road_ids) and any(
+            not path.is_file() for path in source_paths
+        ):
+            return {**manifest, "historical_config_unverified": True}
+        # 配置相同也可能补录了原日的过车、灯态或阻塞。旧清单有源档时复查一次。
+        saved = manifest.get("source_day_input")
+        if not saved or saved != source_day_signature(paths):
+            return None
+        inputs = inputs or _learning_inputs(target_road_ids)
+        configured = set(inputs.digests)
+        missing = set(target_road_ids) - configured
+        if (not checked_roads.issuperset(configured)
+                or missing != set(target_road_ids).intersection(manifest.get("missing_crosses", []))):
+            return None
+        # 旧记录无配置指纹时，原始日志收齐后重新核对一次。已入池的差异按原规则留待重建。
+        if not configured or any(previous.get(r) != inputs.digests[r] for r in configured):
+            return None
+        return manifest
     if status == "skipped_missing_source_data":
         missing_now = [str(source) for source in source_paths if not source.is_file()]
         if missing_now and missing_now == manifest.get("missing_files"):
@@ -265,21 +340,23 @@ def _existing_terminal_manifest(path, source_paths=(), *, target_road_ids=(),
     return None
 
 
+class _LearningInputChanged(Exception):
+    """采样依据已变，放弃本次更新，下一轮重新扫描。"""
+
+
 def _run_experience_pool_day_unlocked(
     source_date, paths, runtime_path, *, release_settings=None, recheck=False,
 ):
     """按来源日积累经验，更新达到发布条件的运行表。"""
-    target_roads = _configured_roads()
-    source_paths = (paths["flow"], paths["extend"])
+    requested_roads = _configured_roads()
+    inputs = _learning_inputs(requested_roads)
     if not recheck:
-        terminal = _existing_terminal_manifest(
-            paths["run_manifest"], source_paths, target_road_ids=target_roads, next_logs=paths["next_logs"],
-        )
+        terminal = _existing_terminal_manifest(paths, target_road_ids=requested_roads, inputs=inputs)
         if terminal is not None:
             return {**terminal, "report_reused": True}
 
     # 等锁期间源文件可能被替换。失败时不覆盖旧日记录。
-    signature = _source_signature(source_paths)
+    signature = source_day_signature(paths)
     pending = _source_pair_status(paths, source_date)
     waiting = {"status": "waiting_complete_source_pair", "pool_committed": False, "table_updated": False}
     if pending or signature is None:
@@ -290,20 +367,21 @@ def _run_experience_pool_day_unlocked(
             _write_json_atomic(str(paths["run_manifest"]), report)
             return report
         return {**waiting, **(pending or {})}
-    cross_info_path = _configured_path(
-        "AITC_EXPERIENCE_CROSS_INFO", LIB_DIR / "cross_info.json",
-    )
-    cross_info = _load_json(str(cross_info_path), default={})
-    missing_crosses = sorted(set(target_roads) - cross_info.keys())
-    # 未配置的路口单独留痕，其余路口继续使用原学习和校验规则。
-    target_roads = [road for road in target_roads if road in cross_info]
-    if missing_crosses and not recheck:
-        terminal = _existing_terminal_manifest(
-            paths["run_manifest"], source_paths, target_road_ids=target_roads, next_logs=paths["next_logs"],
-            missing_crosses=missing_crosses,
-        )
-        if terminal is not None:
-            return {**terminal, "report_reused": True}
+    previous = _load_json(str(paths["run_manifest"]), default={})
+    if not isinstance(previous, dict):
+        previous = {}
+    previous_source = previous.get("source_day_input", {})
+    old_queue = previous_source.get("queue")
+    if old_queue and old_queue["bytes"]:
+        # 先前用于排除阻塞的文件丢失或被截断，不能把同一窗口重新判为可学习。
+        queue = signature["queue"]
+        if queue is None:
+            return {**waiting, "missing": ["queue"]}
+        if queue["bytes"] < old_queue["bytes"]:
+            return {**waiting, "incomplete": ["queue"]}
+    cross_info_path, cross_info = inputs.path, inputs.crosses
+    missing_crosses = sorted(set(requested_roads) - cross_info.keys())
+    target_roads = list(inputs.digests)
 
     rebuild_required_roads = []
     processed_sources = {}
@@ -322,7 +400,11 @@ def _run_experience_pool_day_unlocked(
         "source_date": source_date_text,
         "triggered_at": dt.datetime.now().astimezone().isoformat(),
         "source_day_delay": DEFAULT_SOURCE_DAY_DELAY,
+        "learning_input_sha256": inputs.digests,
+        "source_day_input": signature,
     }
+    if previous_source and previous_source != signature:
+        base_report["source_day_changed"] = [k for k, v in signature.items() if previous_source.get(k) != v]
     if missing_crosses:
         base_report["missing_crosses"] = missing_crosses
     if rebuild_required_roads:
@@ -363,10 +445,14 @@ def _run_experience_pool_day_unlocked(
         return report
 
     start_time, end_time = _source_day_bounds(source_date)
-    queue_path = str(paths["queue"]) if paths["queue"].is_file() else None
+    queue_path = str(paths["queue"]) if signature["queue"] is not None else None
     next_day_report = {}
-    previous = _load_json(str(paths["run_manifest"]), default={})
-    previous_inputs = previous.get("next_day_input", {}) if isinstance(previous, dict) else {}
+    previous_inputs = previous.get("next_day_input", {})
+    if previous.get("learning_input_sha256"):
+        hashes = previous["learning_input_sha256"]
+        changed = sorted(r for r, digest in inputs.digests.items() if r in hashes and hashes[r] != digest)
+        if changed:
+            base_report["learning_input_changed"] = changed
     if previous_inputs:
         changes = changed_archives(previous_inputs, paths["next_logs"])
         if changes:
@@ -383,15 +469,35 @@ def _run_experience_pool_day_unlocked(
             end_time=end_time,
             target_cross_ids=target_roads,
             input_rows=input_rows,
+            periods_by_road=inputs.periods,
         )
     except OSError:
         if any(entry["status"] == "unreadable" for entry in next_day_report.values()):
             return {**waiting, "next_day_input": next_day_report}
-        if _source_signature(source_paths) != signature:
+        if source_day_signature(paths) != signature:
             return waiting
         raise
-    if _source_signature(source_paths) != signature:
+    if source_day_signature(paths) != signature:
         return waiting
+    # 首扫和补档都检查已读的排队证据。无法确定来源的坏行保留旧记录，能定位的仅暂缓对应路口。
+    queue_stats = normalization_report.get("queue", {})
+    errors = {key: queue_stats[key] for key in (
+        "invalid_json_or_fields", "invalid_lane_rows", "invalid_lane_value",
+        "invalid_lane", "conflicting_lane_second",
+    ) if queue_stats.get(key)}
+    if errors:
+        affected = set(queue_stats.get("error_road_ids", ()))
+        if queue_stats.get("unattributed_errors") or not affected or affected.issuperset(target_roads):
+            return {**waiting, "unreadable": ["queue"], "queue_errors": errors}
+        base_report.update(queue_error_roads=sorted(affected), queue_errors=errors)
+        target_roads = [road for road in target_roads if road not in affected]
+        update_roads -= affected
+        observations = [row for row in observations if row["CrossId"] not in affected]
+        for road in affected:
+            processed_sources.pop(road, None)
+    # 扫描大文件期间若映射或有效阶段链被替换，留待下次按一致配置处理。
+    if _learning_inputs(requested_roads).digests != inputs.digests:
+        return {**waiting, "status": "waiting_stable_learning_configuration"}
     for kind, item in next_day_report.items():
         old = previous_inputs.get(kind, {})
         if (item.get("deferred_tail_bytes") and
@@ -406,9 +512,21 @@ def _run_experience_pool_day_unlocked(
     candidates, conversion_stats = build_near_capacity_candidate_samples(
         observations
     )
-    if processed_sources:
+    # 保存筛选结果，再独立判断本日能否入池。待重建路口也保留采样证据。
+    base_report["learning_coverage"] = _learning_coverage(normalization_report, candidates)
+    for road in base_report.get("queue_error_roads", ()):
+        base_report["learning_coverage"][road]["status"] = "invalid_queue"
+    # 旧清单无指纹时，同样的灯态可能因阶段重排而产生此前没有的候选。
+    # 已结算路口先核对历史配置，强制复查也不能当作该日首次采样。
+    unverified = set(previous.get("unverified_history_roads", []))
+    if not previous.get("learning_input_sha256") and str(previous.get("status", "")).startswith("completed"):
+        unverified.update(previous.get("pool_collection_road_ids", previous.get("target_road_ids", [])))
+    unverified = unverified.intersection(candidates["roads"]) - processed_sources.keys()
+    if unverified:
+        base_report["unverified_history_roads"] = sorted(unverified)
+    if processed_sources or unverified:
         # 旧版手工补录可能只处理半天。不能把另一半当成新一天再混合一次。
-        late = set()
+        late = set(unverified)
         for road, known in processed_sources.items():
             current = {
                 (sample["source_id"], lane, sample["flow"][lane])
@@ -475,58 +593,88 @@ def _run_experience_pool_day_unlocked(
             DEFAULT_DENSE_CLUSTER_FRACTION,
         )
     )
-    updated_table, pool_report = run_daily_pool_update(
-        candidate_samples_path=str(paths["candidates"]),
-        full_pool_path=str(paths["full_pool"]),
-        old_table_path=str(runtime_path),
-        output_path=str(paths["rolling_table"]),
-        report_path=str(paths["pool_report"]),
-        min_sample_count=minimum_samples,
-        update_road_ids=update_roads,
-        authoritative_old_table=True,
-        selection_method=selection_method,
-        cluster_fraction=cluster_fraction,
-        new_point_road_ids={road for road in update_roads if supports_online_experience_growth(road)},
-    )
-    changed_lanes = int(
-        pool_report.get("blend", {}).get("lane_values_changed", 0)
-    )
-    release_result = None
-    if changed_lanes > 0 or pool_report.get("publication_recovery_required"):
-        release_settings = release_settings or ExperienceReleaseSettings()
-        release_result = activate_validated_experience_table(
-            table=updated_table,
-            runtime_path=str(runtime_path),
-            cross_info_path=str(cross_info_path),
-            versions_dir=str(release_settings.versions_dir.resolve()),
-            manifest_path=str(release_settings.active_manifest_path),
-            release_kind="daily_experience_pool",
-            required_road_ids=[
-                road for road in update_roads if road in updated_table
-            ],
-            allow_legacy_records=True,
-            require_manifest=True,
-            source_metadata={
-                "source_date": source_date_text,
-                "candidate_count": candidate_count,
-                "minimum_sample_count": minimum_samples,
-                "selection_method": selection_method,
-                "cluster_fraction": cluster_fraction,
-                "pool_report": str(paths["pool_report"]),
-            },
-        )
+    def verify_inputs():
+        if source_day_signature(paths) != signature:
+            raise _LearningInputChanged("waiting_complete_source_pair")
+        if _learning_inputs(requested_roads).digests != inputs.digests:
+            raise _LearningInputChanged("waiting_stable_learning_configuration")
+
+    # 池和滚动表以 replace 写入。锁内保留旧文件硬链接，复核失败时恢复，
+    # 以免下次启动把过期资料当成中断待发布的版本。普通断电恢复仍沿用原流程。
+    with tempfile.TemporaryDirectory(dir=paths["full_pool"].parent) as saved:
+        files = (paths["full_pool"], paths["rolling_table"])
+        for path in files:
+            if path.exists():
+                try:
+                    os.link(path, Path(saved) / path.name)
+                except OSError:
+                    shutil.copyfile(path, Path(saved) / path.name)
+        try:
+            updated_table, pool_report = run_daily_pool_update(
+                before_commit=verify_inputs,
+                candidate_samples_path=str(paths["candidates"]),
+                full_pool_path=str(paths["full_pool"]),
+                old_table_path=str(runtime_path),
+                output_path=str(paths["rolling_table"]),
+                report_path=str(paths["pool_report"]),
+                min_sample_count=minimum_samples,
+                update_road_ids=update_roads,
+                authoritative_old_table=True,
+                selection_method=selection_method,
+                cluster_fraction=cluster_fraction,
+                new_point_road_ids={road for road in update_roads if supports_online_experience_growth(road)},
+            )
+            changed_lanes = int(
+                pool_report.get("blend", {}).get("lane_values_changed", 0)
+            )
+            verify_inputs()
+            release_result = None
+            if changed_lanes > 0 or pool_report.get("publication_recovery_required"):
+                release_settings = release_settings or ExperienceReleaseSettings()
+                release_result = activate_validated_experience_table(
+                    before_activate=verify_inputs,
+                    table=updated_table,
+                    runtime_path=str(runtime_path),
+                    cross_info_path=str(cross_info_path),
+                    versions_dir=str(release_settings.versions_dir.resolve()),
+                    manifest_path=str(release_settings.active_manifest_path),
+                    release_kind="daily_experience_pool",
+                    required_road_ids=[
+                        road for road in update_roads if road in updated_table
+                    ],
+                    allow_legacy_records=True,
+                    require_manifest=True,
+                    source_metadata={
+                        "source_date": source_date_text,
+                        "candidate_count": candidate_count,
+                        "minimum_sample_count": minimum_samples,
+                        "selection_method": selection_method,
+                        "cluster_fraction": cluster_fraction,
+                        "pool_report": str(paths["pool_report"]),
+                    },
+                )
+        except _LearningInputChanged as changed:
+            for path in files:
+                previous_file = Path(saved) / path.name
+                if previous_file.exists():
+                    os.replace(previous_file, path)
+                else:
+                    path.unlink(missing_ok=True)
+            return {**waiting, "status": str(changed)}
 
     if release_result and (release_result.get("activated") or release_result.get("unchanged")):
         from lib.data_ANS.experience_pool import acknowledge_pool_publication
         acknowledge_pool_publication(str(paths["full_pool"]), updated_table)
 
+    if release_result and release_result.get("activated"):
+        status = "completed_table_updated"
+    elif pool_report["days"][source_date_text]["status"] == "already_applied":
+        status = "completed_already_applied"
+    else:
+        status = "completed_pool_updated_no_table_change"
     report = {
         **base_report,
-        "status": (
-            "completed_table_updated"
-            if release_result and release_result.get("activated")
-            else "completed_pool_updated_no_table_change"
-        ),
+        "status": status,
         "target_road_ids": target_roads,
         "pool_collection_road_ids": target_roads,
         "table_update_road_ids": sorted(update_roads),
@@ -585,8 +733,10 @@ def _run_execution_summary(report):
 
 _CATCHUP_PROGRESS_LABELS = {
     "waiting_complete_source_pair": "待数据收齐",
+    "waiting_stable_learning_configuration": "采样配置变化，本日暂缓",
     "reused_existing_report": "复用已有日记录",
     "completed_table_updated": "已发布经验表",
+    "completed_already_applied": "已复核，样本已入池，未重复积累",
     "completed_pool_updated_no_table_change": "已积累经验",
     "completed_no_qualified_samples": "无达标样本",
     "skipped_missing_source_data": "待数据收齐",
@@ -677,9 +827,7 @@ class ExperiencePoolScheduler:
             source_date = last - dt.timedelta(days=offset)
             paths = _run_paths(source_date, log_dir=self.log_dir)
             outcome = _source_pair_status(paths, source_date)
-            if outcome is None or _existing_terminal_manifest(
-                paths["run_manifest"], target_road_ids=_configured_roads(),
-            ):
+            if outcome is None or _existing_terminal_manifest(paths, target_road_ids=_configured_roads()):
                 report = self.run_for_date(source_date=source_date)
                 outcome = {"status": "run_failed_or_busy"} if report is None else {
                     **_run_execution_summary(report),
@@ -713,10 +861,17 @@ class ExperiencePoolScheduler:
             self.logger.info("experience_pool_run %s", json.dumps({
                 **_run_execution_summary(report),
                 **{key: report[key] for key in (
-                    "source_date", "missing_files", "missing_crosses",
-                    "triggered_at", "rebuild_required_roads", "observation_count",
+                    "source_date", "missing_files", "missing", "incomplete", "source_day_changed",
+                    "missing_crosses", "historical_config_unverified",
+                    "unverified_history_roads",
+                    "triggered_at", "rebuild_required_roads", "observation_count", "learning_input_changed",
                     "candidate_count", "minimum_sample_count", "artifacts",
                     "next_day_input", "next_day_changed", "single_tail_only_lane_windows") if key in report},
+                "missing_lane_mappings": {
+                    road: item["missing_lane_directions"]
+                    for road, item in report.get("learning_coverage", {}).items()
+                    if item["missing_lane_directions"]
+                },
                 "accumulation": pool.get("accumulation", {}),
                 "blend": pool.get("blend", {}),
                 "days": {day: {

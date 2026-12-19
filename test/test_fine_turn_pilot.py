@@ -17,7 +17,7 @@ class FineTurnPilotTests(TestCase):
     now = timestamp("2026-12-08T14:42")
     road = "1700344"
 
-    def decide(self, phases=("U", "L"), base=(50, 35), *, hits=None, flows=None,
+    def decide(self, phases=("U", "L"), base=(50, 35), *, hits=None, limited=None, flows=None, input_issue=None,
                reporting=("U", "L"), service=None, state=None, allow_phase_adjustment=True, **slot_fields):
         self.config = {"phase": list(phases), "min_pass_time": [25] * len(phases),
                        "max_pass_time": [100] * len(phases), **(state or {})}
@@ -25,6 +25,7 @@ class FineTurnPilotTests(TestCase):
                      "stage_numbers": [str(i+1) for i in range(len(phases))], **slot_fields}
         observed = {m: self.now+60 for m in reporting}
         evidence = {"direction_vector": [1]*10, "matched_green_times": hits or {},
+                    "over_capacity_green_times": limited or {}, "input_issue": input_issue,
                     "movement_flows": flows if flows is not None else {m: 12 for m in reporting},
                     "experience_revision": "v1", "phase_service": service}
         return process_flow_intersection(self.road, [1]*10, {"3": self.config}, 14,
@@ -41,6 +42,91 @@ class FineTurnPilotTests(TestCase):
         self.assertEqual(trace["matched_targets"], {"U": 55, "L": 45})
         self.assertEqual(self.decide()[0][:2], [50, 35])
 
+    def test_capacity_limit_is_not_a_threshold_hit_or_missing_table(self):
+        from lib.data_ANS.flow_allocator_shadow import select_pilot_schedule
+
+        layout = {"phase": {"5": "U", "8": "L"}, "Cycle": [[5, 8]],
+                  "LaneNo": {"U": {"1": "1A", "2": "1B"}, "L": {"1": "1B", "2": "1C"}}}
+        state = {"phase": ["U", "L"], "min_pass_time": [25, 25], "max_pass_time": [100, 100]}
+        slot = {"program": "3", "start": "09:30", "end": "16:30",
+                "phase_times": [50, 35], "stage_numbers": ["5", "8"]}
+        extend = {self.now - 599 + i: [{"CrossId": self.road, "time": (self.now - 599 + i) * 1000,
+                                      "curStageNo": 5 if i % 85 < 50 else 8}] for i in range(600)}
+        with TemporaryDirectory() as folder:
+            config, table = Path(folder) / "cross.json", Path(folder) / "table.json"
+            config.write_text(json.dumps({self.road: layout}))
+            table.write_text(json.dumps({self.road: {"U": {"55": [0, 0, 10], "70": [0, 0, 20], "90": [0, 8, 0]},
+                                                       "L": {"35": [0, 10]}}}))
+            with patch.dict("os.environ", AITC_FLOW_ALLOCATOR_PILOT_MODE="new",
+                            AITC_FLOW_ALLOCATOR_PILOT_ROADS=self.road, AITC_FLOW_ALLOCATOR_SHADOW_ENABLED="1",
+                            AITC_FLOW_ALLOCATOR_SHADOW_TABLE=str(table), AITC_FLOW_ALLOCATOR_SHADOW_LOG_DIR=folder,
+                            AITC_FLOW_ALLOCATOR_SHADOW_CROSS_INFO=str(config)):
+                for demand in (16, 17):
+                    flow = {self.now - 300: {"pass": {"U": [0, 0, demand], "L": [0, 5]}}}
+                    context = {}
+                    vector = select_pilot_schedule(self.road, [0] * 10, flow, extend, coordinate_set=context)
+                    self.assertEqual(vector[0], 70)
+                    plan, report = process_flow_intersection(
+                        self.road, vector, {"3": state}, 14, lambda road, program: program, lambda _: {},
+                        flow_evidence=context["platform_flow_evidence"], decision_timestamp=self.now,
+                        observed_until={m: self.now + 60 for m in ("U", "UTL", "L")},
+                        resolved_timetable=({"3": state}, slot),
+                    )
+                    trace = report["fine_turn"]
+                    self.assertEqual("U" in trace["matched_targets"], demand == 16)
+                    self.assertEqual(trace["over_capacity_targets"], {"U": 70} if demand == 17 else {})
+                    self.assertEqual(plan[:2], [70, 35])
+                    self.assertEqual(report["flow_dispatch"]["checked_greens"], [70, 35])
+                    self.assertEqual(trace["stage_reasons"][0], "方向经验" if demand == 16 else "超出经验容量，只加不减")
+
+    def test_over_capacity_respects_baseline_observation_and_timing_guards(self):
+        for kwargs, expected in (
+            ({"limited": {"U": 40}}, [50, 35]),
+            ({"limited": {"U": 110}}, [100, 35]),
+            ({"limited": {"U": 70}, "fixed_only": True}, [50, 35]),
+            ({"limited": {"U": 70}, "allow_phase_adjustment": False}, [50, 35]),
+            ({"limited": {"U": 70}, "reporting": ("L",), "flows": {"U": 17}}, [50, 35]),
+            ({"limited": {"U": 70}, "input_issue": "runtime_input_quality_not_passed"}, [50, 35]),
+            ({"limited": {"U": 70}, "flows": {"U": 0}}, [50, 35]),
+        ):
+            with self.subTest(kwargs=kwargs):
+                self.assertEqual(self.decide(**kwargs)[0][:2], expected)
+        row = {"start": "09:30", "end": "16:30", "max_total_green": 90}
+        plan, report = self.decide(limited={"U": 70}, state={"controller_periods": {"workday": [row]}})
+        self.assertEqual(plan[:2], [50, 35])
+        self.assertEqual(report["fine_turn"]["stage_reasons"][0], "整轮约束守底数")
+        self.assertEqual(self.decide(("LR", "U", "LR", "U"), (60, 30, 40, 30),
+                                     limited={"U": 85})[0][:4], [60, 30, 40, 30])
+
+    def test_shared_over_capacity_uses_larger_target_and_expires_as_partial_evidence(self):
+        for hit, limited, expected in ((26, 40, 50), (60, 70, 70), (80, 70, 80)):
+            plan, report = self.decide(("LR", "U"), hits={"L": hit}, limited={"R": limited},
+                                       reporting=("L", "R", "U"))
+            self.assertEqual(plan[:2], [expected, 35])
+            self.assertEqual(report["fine_turn"]["matched_targets"], {"L": hit})
+        plan, report = self.decide(("LR", "U"), limited={"L": 70}, reporting=("L", "U"))
+        self.assertEqual(plan[:2], [70, 35])
+        permit = report["flow_dispatch"]
+        self.assertEqual(permit["mode"], "phase_service")
+        self.assertEqual(permit["valid_until"], self.now + 60)
+        self.assertEqual(permit["baseline_greens"], [50, 35])
+        self.assertEqual(permit["checked_greens"], [70, 35])
+        self._check_partial_frame_expires(plan, permit)
+
+    def test_over_capacity_is_not_learned_as_a_matched_baseline(self):
+        plan, report = self.decide(("LR", "U"), hits={"R": 60}, limited={"L": 70},
+                                   reporting=("L", "R", "U"))
+        self.assertEqual(plan[:2], [70, 35])
+        self.assertEqual(report["fine_turn"]["stage_reasons"][0], "超出经验容量，只加不减")
+        with TemporaryDirectory() as temp:
+            log = Path(temp) / "server.log"
+            report["fine_turn"]["source_signature"] = "config-test"
+            with log.open("w") as stream:
+                for day in ("08", "09"):
+                    report["fine_turn"]["observed_at"] = f"2026-12-{day}T14:42:00+08:00"
+                    stream.write("flow_control " + json.dumps({**report, "batch_id": day}) + "\n")
+            self.assertEqual(propose([log], min_days=2)["roads"], {})
+
     def test_cold_feedback_and_experience_each_apply_once(self):
         idle = {"idle_seconds": 10, "service_floor_seconds": 30}
         service = {"phase_names": ["U", "L"], "stages": [idle, idle], "valid_until": self.now+20}
@@ -55,6 +141,9 @@ class FineTurnPilotTests(TestCase):
         permit = report["flow_dispatch"]
         self.assertEqual(permit["baseline_greens"], [50, 35])
         self.assertEqual(permit["mode"], "phase_service")
+        self._check_partial_frame_expires(plan, permit)
+
+    def _check_partial_frame_expires(self, plan, permit):
         batch = {**permit, "flow_layout_sha256": sensor_layout_digest({})}
         frame = {"id": self.road, "programID": 3, "phase": [{"duration": v} for v in plan[:2]]}
         states = {"3": self.config}

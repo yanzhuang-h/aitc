@@ -108,6 +108,8 @@ class ExperienceRuntimeTests(unittest.TestCase):
                     )
             scheduler = ExperiencePoolScheduler(log_dir=logs)
             with (
+                # 合成日志必须配套独立的任务状态，避免读到共享目录中同一天的已完成记录。
+                mock.patch.dict(os.environ, {"AITC_EXPERIENCE_POOL_STATE_DIR": str(logs / "state")}),
                 self.assertLogs("ExperiencePoolRuntime", level="INFO") as captured,
                 mock.patch.object(scheduler, "run_for_date", side_effect=(
                     {"status": "completed_table_updated", "table_updated": True},
@@ -533,6 +535,7 @@ class ExperienceRuntimeTests(unittest.TestCase):
                 self.assertEqual(normalize.call_count, 3)
                 self.assertEqual(active.read_bytes(), table_bytes)
                 self.assertFalse(rechecked["table_updated"])
+                self.assertEqual(rechecked["status"], "completed_already_applied")
                 self.assertEqual(rechecked["pool_summary"]["days"]["2026-11-12"]["status"], "already_applied")
                 pool = json.loads((root / "state" / "online_experience_samples.json").read_text())
                 self.assertEqual(pool["state"]["daily_runs"]["2026-11-12"]["processed_road_ids"],

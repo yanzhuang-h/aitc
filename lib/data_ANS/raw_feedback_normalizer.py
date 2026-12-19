@@ -505,19 +505,23 @@ def _read_queue_records(
     blocked_lanes = defaultdict(set)
     totals = Counter()
     minimum_time = int(start_time) - QUEUE_LOOKBACK_SECONDS
+    error_roads = set()
+
+    def invalid(reason, cross_id=None):
+        totals[reason] += 1
+        if cross_id is None:
+            totals["unattributed_errors"] += 1
+        else:
+            error_roads.add(cross_id)
+
     with (nullcontext(rows) if rows is not None else open(queue_path, encoding="utf-8")) as file:
         for line in file:
             totals["lines"] += 1
             try:
                 row = line if isinstance(line, dict) else json.loads(line)
                 detector_id = str(row["jtll_ddbh"])
-                timestamp = _timestamp_seconds(row["start_time"])
-                lane_rows = row["car_nums"]
-            except (KeyError, TypeError, ValueError, json.JSONDecodeError):
-                totals["invalid_json_or_fields"] += 1
-                continue
-            if timestamp < minimum_time or timestamp > int(end_time):
-                totals["outside_time_range"] += 1
+            except (KeyError, TypeError, ValueError):
+                invalid("invalid_json_or_fields")
                 continue
             if detector_id in ambiguous:
                 totals["ambiguous_detector"] += 1
@@ -526,20 +530,36 @@ def _read_queue_records(
             if mapping is None:
                 totals["unmapped_detector"] += 1
                 continue
-            if not isinstance(lane_rows, list):
-                totals["invalid_lane_rows"] += 1
-                continue
+            # 先定位本次采样的路口和来源日。其他路口的坏记录不能阻断本轮学习。
             cross_id, direction = mapping
+            try:
+                timestamp = _timestamp_seconds(row["start_time"])
+            except (KeyError, TypeError, ValueError, OverflowError):
+                invalid("invalid_json_or_fields", cross_id)
+                continue
+            if timestamp < minimum_time or timestamp > int(end_time):
+                totals["outside_time_range"] += 1
+                continue
+            if "car_nums" not in row:
+                invalid("invalid_json_or_fields", cross_id)
+                continue
+            lane_rows = row["car_nums"]
+            if not isinstance(lane_rows, list):
+                invalid("invalid_lane_rows", cross_id)
+                continue
             lane_map = cross_info[cross_id].get("LaneNo", {}).get(direction, {})
             for lane_row in lane_rows:
                 try:
-                    lane = int(lane_row["ycsb_cdbh"])
+                    raw_lane = lane_row["ycsb_cdbh"]
+                    if type(raw_lane) not in (int, str):
+                        raise ValueError("invalid lane index")
+                    lane = int(raw_lane)
                     queue = int(lane_row["queue"])
-                except (KeyError, TypeError, ValueError):
-                    totals["invalid_lane_value"] += 1
+                except (KeyError, TypeError, ValueError, OverflowError):
+                    invalid("invalid_lane_value", cross_id)
                     continue
                 if str(lane) not in lane_map or not 0 <= lane < LANE_COUNT:
-                    totals["invalid_lane"] += 1
+                    invalid("invalid_lane", cross_id)
                     continue
                 if lane_row.get("downstream_blocked") is True:
                     window = timestamp // WINDOW_SECONDS * WINDOW_SECONDS
@@ -550,11 +570,14 @@ def _read_queue_records(
                 previous = values[cross_id][direction][lane].get(timestamp)
                 if previous is not None and previous != queue:
                     values[cross_id][direction][lane][timestamp] = None
-                    totals["conflicting_lane_second"] += 1
+                    invalid("conflicting_lane_second", cross_id)
                     continue
                 values[cross_id][direction][lane][timestamp] = queue
                 totals["accepted_lane_samples"] += 1
-    return blocked_lanes, dict(totals)
+    report = dict(totals)
+    if error_roads:
+        report["error_road_ids"] = sorted(error_roads)
+    return blocked_lanes, report
 
 
 def _full_window_bounds(start_time, end_time):
@@ -576,6 +599,7 @@ def normalize_raw_feedback(
     target_cross_ids=None,
     *,
     input_rows=None,
+    periods_by_road=None,
 ):
     """Return conservative feedback observations from one aligned time range."""
     if target_cross_ids is None:
@@ -584,6 +608,11 @@ def normalize_raw_feedback(
     missing = sorted(set(target_cross_ids) - set(cross_info))
     if missing:
         raise ValueError(f"cross_info does not contain target crosses: {missing}")
+
+    if periods_by_road is not None:
+        missing_periods = sorted(set(target_cross_ids) - set(periods_by_road))
+        if missing_periods:
+            raise ValueError(f"periods_by_road missing target crosses: {missing_periods}")
 
     clean_flow, clean_extend, cleaning_report = clean_training_inputs(
         flow_path,
@@ -636,9 +665,24 @@ def normalize_raw_feedback(
         cross_config = cross_info[cross_id]
         patterns = _cycle_patterns(cross_config)
         include_boundary_cycle = supports_online_experience_growth(cross_id)
-        periods = timetable_periods(cross_id) if include_boundary_cycle else ()
+        if periods_by_road is None:
+            periods = timetable_periods(cross_id) if include_boundary_cycle else ()
+        else:
+            periods = periods_by_road[cross_id]
+        # 同一天同一路口的车道规则固定，不必逐窗口重复解析。
+        movement_lanes = {
+            movement: _movement_lane_configuration(cross_config, movement) for movement in DIRECTIONS
+        }
         cross_summary = Counter()
-        cross_report = {"cycle_configured": bool(patterns), "windows": []}
+        detectors = set(cross_config.get("jtll_ddbh", {}).values())
+        cross_report = {
+            "cycle_configured": bool(patterns),
+            "windows": [],
+            "missing_lane_directions": sorted(
+                d for d in detectors if not cross_config.get("LaneNo", {}).get(d)
+            ),
+            "eligible_movements": [d for d, (lanes, _) in movement_lanes.items() if lanes and d[0] in detectors],
+        }
         layers = compress_stage_layers(clean_extend.get(cross_id, {}))
         if not patterns and not periods:
             cross_summary["missing_cycle_config"] += len(report["full_window_starts"])
@@ -680,11 +724,7 @@ def normalize_raw_feedback(
                 movement_events = _movement_events(window_flow, cross_config)
                 green_times = _direction_green_times(cycles, cross_config)
                 window_observation_count = 0
-                for direction in DIRECTIONS:
-                    lanes, excluded_uncontrolled = _movement_lane_configuration(
-                        cross_config,
-                        direction,
-                    )
+                for direction, (lanes, excluded_uncontrolled) in movement_lanes.items():
                     green_time = green_times[direction]
                     if not lanes or green_time <= 0:
                         if excluded_uncontrolled and green_time > 0:

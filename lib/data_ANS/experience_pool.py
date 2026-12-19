@@ -90,7 +90,7 @@ def _sample_capacity_lane_indexes(sample):
     return indexes
 
 
-def _write_json_atomic(path, data):
+def _write_json_atomic(path, data, *, before_replace=None):
     directory = os.path.dirname(os.path.abspath(path))
     os.makedirs(directory, exist_ok=True)
     temp_path = None
@@ -106,6 +106,8 @@ def _write_json_atomic(path, data):
             file.write("\n")
             file.flush()
             os.fsync(file.fileno())
+        if before_replace is not None:
+            before_replace()
         os.replace(temp_path, path)
     finally:
         if temp_path and os.path.exists(temp_path):
@@ -1206,6 +1208,7 @@ def run_daily_pool_update(
     selection_method=DEFAULT_POOL_SELECTION_METHOD,
     cluster_fraction=DEFAULT_DENSE_CLUSTER_FRACTION,
     new_point_road_ids=None,
+    *, before_commit=None,
 ):
     candidate_samples = _load_json(candidate_samples_path)
     if not candidate_samples:
@@ -1370,7 +1373,8 @@ def run_daily_pool_update(
     if authoritative_old_table:
         full_pool._state["authoritative_base_sha256"] = _table_digest(initial_active_table)
         full_pool._state["pending_publication"] = recovered_publication or current_table != initial_active_table
-    _write_json_atomic(full_pool_path, full_pool.build_full_pool())
+    write_options = {"before_replace": before_commit} if before_commit is not None else {}
+    _write_json_atomic(full_pool_path, full_pool.build_full_pool(), **write_options)
     _write_json_atomic(output_path, current_table)
 
     if report_path is None:
