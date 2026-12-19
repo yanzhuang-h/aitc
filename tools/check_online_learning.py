@@ -143,6 +143,7 @@ def _daily_paths(day, runtime, log_dir, *, copied):
 
 
 _LEARNING_LABELS = {
+    "invalid_queue": "排队记录异常，暂缓采样",
     "missing_lane_mapping": "缺车道映射", "no_eligible_lanes": "无可学习的受控车道",
     "missing_detector": "缺检测器映射", "no_stable_windows": "无稳定周期窗口",
     "no_usable_flow": "无有效过车记录", "no_observations": "无方向观测", "no_qualified_samples": "观测未产生达标样本",

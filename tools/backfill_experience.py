@@ -143,7 +143,7 @@ def main(argv=None) -> int:
             elif "queue" in report.get("incomplete", []):
                 print("  来源日 QUEUE 文件比上次读取时更短，请核对完整性后重试。")
             elif "queue" in report.get("unreadable", []):
-                print("  来源日 QUEUE 补档有解析异常，请核对后重试。")
+                print("  QUEUE 记录有异常，请核对后重试。")
             elif report.get("next_day_input"):
                 for kind, item in report["next_day_input"].items():
                     if item["status"] == "unreadable":
@@ -151,6 +151,9 @@ def main(argv=None) -> int:
             else:
                 print("  锁内复查发现日志未收齐，本日未处理。")
             continue
+        if report.get("queue_error_roads"):
+            skipped = True
+            print(f"  排队记录异常，暂缓路口: {','.join(report['queue_error_roads'])}")
         missing_crosses = report.get("missing_crosses", [])
         rebuild_roads = report.get("rebuild_required_roads", [])
         skipped |= status.startswith("skipped") or bool(missing_crosses or rebuild_roads)

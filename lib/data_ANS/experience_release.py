@@ -474,6 +474,7 @@ def activate_validated_experience_table(
     required_road_ids=None,
     allow_legacy_records=False,
     require_manifest=False,
+    *, before_activate=None,
 ):
     """Validate, version, and atomically activate a complete runtime table.
 
@@ -536,6 +537,8 @@ def activate_validated_experience_table(
     if active_table:
         _write_json_atomic(rollback_path, active_table)
     _write_json_atomic(version_path, table)
+    if before_activate is not None:
+        before_activate()
     _commit_table_and_manifest(table, runtime_path, manifest_path, manifest)
     return {
         "activated": True,

@@ -96,6 +96,61 @@ class ExperienceToolsTests(unittest.TestCase):
 
         return road, day, config, layout
 
+    def test_archive_changed_while_pool_is_serialized_never_commits(self):
+        from lib.data_ANS import experience_pool
+
+        road, day, _, _ = self._write_learning_window({"1": "1B"})
+        path = self.root / "logs_data/flow" / f"{day}_flow.txt"
+        build = experience_pool.ExperiencePool.build_full_pool
+
+        def append(pool):
+            result = build(pool)
+            with path.open("ab") as stream:
+                stream.write(b"\n")
+            return result
+
+        with patch.object(experience_pool.ExperiencePool, "build_full_pool", append):
+            code, _ = self.invoke(backfill, "--roads", road, "--days", "1", "--apply")
+        self.assertEqual(code, 1)
+        self.assertFalse((self.root / "state/online_experience_samples.json").exists())
+        self.assertFalse((self.root / "state/runs" / f"{day}.json").exists())
+        self.assertTrue(runtime.run_experience_pool_day(day)["pool_committed"])
+
+    def test_lane_change_during_release_restores_pool_and_prevents_pending_publication(self):
+        from lib.data_ANS import experience_release
+
+        road, day, config, layout = self._write_learning_window({"1": "1B"}, windows=30)
+        pool = self.root / "state/online_experience_samples.json"
+        pool.parent.mkdir()
+        pool.write_text("{}")
+        rolling = pool.with_name("online_experience_rolling.json")
+        rolling.write_text("{}")
+        tracked = [pool, rolling, self.root / "published.json", self.root / "versions/active_manifest.json"]
+        original = [p.read_bytes() for p in tracked]
+        write = experience_release._write_json_atomic
+        old_config = config.read_bytes()
+
+        def swap(path, data):
+            write(path, data)
+            if data.get(road, {}).get("U", {}).get("10", [0, 0])[1] == 28:
+                layout["LaneNo"]["U"] = {}
+                config.write_text(json.dumps({road: layout}))
+
+        with patch.object(experience_release, "_write_json_atomic", swap):
+            code, output = self.invoke(backfill, "--roads", road, "--days", "1", "--apply")
+        self.assertEqual(code, 1)
+        self.assertIn("采样配置", output)
+        self.assertEqual([p.read_bytes() for p in tracked], original)
+        self.assertFalse((self.root / "state/runs" / f"{day}.json").exists())
+        config.write_bytes(old_config)
+        self.assertTrue(runtime.run_experience_pool_day(day)["table_updated"])
+        self.assertEqual(json.loads(tracked[2].read_text())[road]["U"]["10"][1], 28)
+
+    def test_incomplete_period_snapshot_identifies_target_before_scanning(self):
+        with self.assertRaisesRegex(ValueError, "periods_by_road.*456"):
+            runtime.normalize_raw_feedback("missing", "missing", None, {"123": {}, "456": {}},
+                                           "2026-11-16", 0, 600, periods_by_road={"123": ()})
+
     def test_default_threshold_release_is_consumed_by_live_allocator_once(self):
         from lib.data_ANS.flow_time_allocator import allocate_from_runtime_data
 
@@ -183,6 +238,56 @@ class ExperienceToolsTests(unittest.TestCase):
         self.assertEqual(manifest.read_bytes(), saved)
         self.assertFalse((self.root / "state/online_experience_samples.json").exists())
 
+    def test_first_queue_scan_catches_bad_source_and_matching_next_day_rows(self):
+        road, day, _, _ = self._write_learning_window({"1": "1B"})
+        queue = self._write_blocked_queue(day)
+        table = self.root / "published.json"
+        before = table.read_bytes()
+        queue.write_bytes(b"{bad json}\n")
+        self.assertEqual(self.invoke(single, "--roads", road, "--min-samples", "1")[0], 1)
+        queue.unlink()
+        _, end = runtime._source_day_bounds(dt.date.fromisoformat(day))
+        late = queue.with_name("2026-11-17_queue.txt")
+        late.write_text(json.dumps({"jtll_ddbh": "10", "start_time": end, "AITC_SYS_TS": end + 1}) + "\n")
+        result = runtime.run_experience_pool_day(day)
+        self.assertEqual(result["queue_errors"], {"invalid_json_or_fields": 1})
+        self.assertFalse(result["pool_committed"] or result["table_updated"])
+        self.assertFalse((self.root / "state/online_experience_samples.json").exists())
+        self.assertFalse((self.root / "state/runs" / f"{day}.json").exists())
+        self.assertEqual(table.read_bytes(), before)
+        # 次日仍在追加的半行不参与归一化。其他检测器和昨日窗外的坏记录也不拦本路口。
+        late.write_text('{"start_time":')
+        queue.write_text(json.dumps({"jtll_ddbh": "other", "start_time": end}) + "\n"
+                         + json.dumps({"jtll_ddbh": "10", "start_time": end + 1}) + "\n")
+        result = runtime.run_experience_pool_day(day)
+        self.assertTrue(result["pool_committed"])
+        self.assertEqual(result["candidate_count"], 1)
+        self.assertGreater(result["next_day_input"]["queue"]["deferred_tail_bytes"], 0)
+
+    def test_queue_errors_only_defer_the_affected_road(self):
+        road, day, config, layout = self._write_learning_window({"1": "1B"})
+        healthy = "1700344"
+        config.write_text(json.dumps({road: layout, healthy: {**layout, "jtll_ddbh": {"11": "U"}}}))
+        for kind in ("flow", "extend"):
+            path = self.root / "logs_data" / kind / f"{day}_{kind}.txt"
+            original = path.read_text()
+            path.write_text(original + original.replace(road, healthy).replace('"jtll_ddbh": "10"', '"jtll_ddbh": "11"'))
+        queue = self._write_blocked_queue(day)
+        good = queue.read_text()
+        queue.write_text(good.replace('"ycsb_cdbh": 1', '"ycsb_cdbh": 9'))
+        self.invoke(single, "--roads", f"{road},{healthy}")
+        result = json.loads((self.root / "state/runs" / f"{day}.json").read_text())
+        self.assertEqual(result["queue_error_roads"], [road])
+        self.assertEqual(result["learning_coverage"][road]["status"], "invalid_queue")
+        self.assertEqual(result["pool_collection_road_ids"], [healthy])
+        self.assertEqual(result["candidate_count"], 1)
+        self.assertTrue(result["pool_committed"])
+        queue.write_text(good)
+        result = runtime.run_experience_pool_day(day)
+        self.assertNotIn("queue_error_roads", result)
+        self.assertEqual(result["candidate_count"], 1)
+        self.assertEqual(result["pool_collection_road_ids"], sorted([healthy, road]))
+
     def test_corrupt_queue_replacement_cannot_admit_previously_blocked_samples(self):
         road, day, _, _ = self._write_learning_window({"1": "1B"})
         queue = self._write_blocked_queue(day)
@@ -192,7 +297,10 @@ class ExperienceToolsTests(unittest.TestCase):
         table = self.root / "published.json"
         saved = manifest.read_bytes(), table.read_bytes()
         self.assertEqual(json.loads(saved[0])["candidate_count"], 0)
+        unblocked = good.replace(b'true', b'false')
         for malformed, cause in (
+            (good.replace(b'"ycsb_cdbh": 1', b'"ycsb_cdbh": 9'), "invalid_lane"),
+            (unblocked + unblocked.replace(b'"queue": 8', b'"queue": 9'), "conflicting_lane_second"),
             (good.replace(b'"car_nums"', b'"brokenxx"'), "invalid_json_or_fields"),
             (good.replace(b'"queue"', b'"queue_broken"'), "invalid_lane_value"),
             (good.replace(b'[{', b' {').replace(b'}]', b'} '), "invalid_lane_rows"),

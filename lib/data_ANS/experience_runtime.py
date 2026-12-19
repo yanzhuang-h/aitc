@@ -10,6 +10,8 @@ import datetime as dt
 import json
 import logging
 import os
+import shutil
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 import threading
@@ -338,6 +340,10 @@ def _existing_terminal_manifest(paths, *, target_road_ids=(), inputs=None):
     return None
 
 
+class _LearningInputChanged(Exception):
+    """采样依据已变，放弃本次更新，下一轮重新扫描。"""
+
+
 def _run_experience_pool_day_unlocked(
     source_date, paths, runtime_path, *, release_settings=None, recheck=False,
 ):
@@ -473,14 +479,22 @@ def _run_experience_pool_day_unlocked(
         raise
     if source_day_signature(paths) != signature:
         return waiting
-    if previous_source and signature["queue"] and signature["queue"] != old_queue:
-        # 等长替换或补档也可能破坏原有阻塞证据。复用归一化计数，避免重扫后误收样本。
-        queue_stats = normalization_report.get("queue", {})
-        errors = {key: queue_stats[key] for key in (
-            "invalid_json_or_fields", "invalid_lane_rows", "invalid_lane_value"
-        ) if queue_stats.get(key)}
-        if errors:
+    # 首扫和补档都检查已读的排队证据。无法确定来源的坏行保留旧记录，能定位的仅暂缓对应路口。
+    queue_stats = normalization_report.get("queue", {})
+    errors = {key: queue_stats[key] for key in (
+        "invalid_json_or_fields", "invalid_lane_rows", "invalid_lane_value",
+        "invalid_lane", "conflicting_lane_second",
+    ) if queue_stats.get(key)}
+    if errors:
+        affected = set(queue_stats.get("error_road_ids", ()))
+        if queue_stats.get("unattributed_errors") or not affected or affected.issuperset(target_roads):
             return {**waiting, "unreadable": ["queue"], "queue_errors": errors}
+        base_report.update(queue_error_roads=sorted(affected), queue_errors=errors)
+        target_roads = [road for road in target_roads if road not in affected]
+        update_roads -= affected
+        observations = [row for row in observations if row["CrossId"] not in affected]
+        for road in affected:
+            processed_sources.pop(road, None)
     # 扫描大文件期间若映射或有效阶段链被替换，留待下次按一致配置处理。
     if _learning_inputs(requested_roads).digests != inputs.digests:
         return {**waiting, "status": "waiting_stable_learning_configuration"}
@@ -500,6 +514,8 @@ def _run_experience_pool_day_unlocked(
     )
     # 保存筛选结果，再独立判断本日能否入池。待重建路口也保留采样证据。
     base_report["learning_coverage"] = _learning_coverage(normalization_report, candidates)
+    for road in base_report.get("queue_error_roads", ()):
+        base_report["learning_coverage"][road]["status"] = "invalid_queue"
     # 旧清单无指纹时，同样的灯态可能因阶段重排而产生此前没有的候选。
     # 已结算路口先核对历史配置，强制复查也不能当作该日首次采样。
     unverified = set(previous.get("unverified_history_roads", []))
@@ -577,46 +593,74 @@ def _run_experience_pool_day_unlocked(
             DEFAULT_DENSE_CLUSTER_FRACTION,
         )
     )
-    updated_table, pool_report = run_daily_pool_update(
-        candidate_samples_path=str(paths["candidates"]),
-        full_pool_path=str(paths["full_pool"]),
-        old_table_path=str(runtime_path),
-        output_path=str(paths["rolling_table"]),
-        report_path=str(paths["pool_report"]),
-        min_sample_count=minimum_samples,
-        update_road_ids=update_roads,
-        authoritative_old_table=True,
-        selection_method=selection_method,
-        cluster_fraction=cluster_fraction,
-        new_point_road_ids={road for road in update_roads if supports_online_experience_growth(road)},
-    )
-    changed_lanes = int(
-        pool_report.get("blend", {}).get("lane_values_changed", 0)
-    )
-    release_result = None
-    if changed_lanes > 0 or pool_report.get("publication_recovery_required"):
-        release_settings = release_settings or ExperienceReleaseSettings()
-        release_result = activate_validated_experience_table(
-            table=updated_table,
-            runtime_path=str(runtime_path),
-            cross_info_path=str(cross_info_path),
-            versions_dir=str(release_settings.versions_dir.resolve()),
-            manifest_path=str(release_settings.active_manifest_path),
-            release_kind="daily_experience_pool",
-            required_road_ids=[
-                road for road in update_roads if road in updated_table
-            ],
-            allow_legacy_records=True,
-            require_manifest=True,
-            source_metadata={
-                "source_date": source_date_text,
-                "candidate_count": candidate_count,
-                "minimum_sample_count": minimum_samples,
-                "selection_method": selection_method,
-                "cluster_fraction": cluster_fraction,
-                "pool_report": str(paths["pool_report"]),
-            },
-        )
+    def verify_inputs():
+        if source_day_signature(paths) != signature:
+            raise _LearningInputChanged("waiting_complete_source_pair")
+        if _learning_inputs(requested_roads).digests != inputs.digests:
+            raise _LearningInputChanged("waiting_stable_learning_configuration")
+
+    # 池和滚动表以 replace 写入。锁内保留旧文件硬链接，复核失败时恢复，
+    # 以免下次启动把过期资料当成中断待发布的版本。普通断电恢复仍沿用原流程。
+    with tempfile.TemporaryDirectory(dir=paths["full_pool"].parent) as saved:
+        files = (paths["full_pool"], paths["rolling_table"])
+        for path in files:
+            if path.exists():
+                try:
+                    os.link(path, Path(saved) / path.name)
+                except OSError:
+                    shutil.copyfile(path, Path(saved) / path.name)
+        try:
+            updated_table, pool_report = run_daily_pool_update(
+                before_commit=verify_inputs,
+                candidate_samples_path=str(paths["candidates"]),
+                full_pool_path=str(paths["full_pool"]),
+                old_table_path=str(runtime_path),
+                output_path=str(paths["rolling_table"]),
+                report_path=str(paths["pool_report"]),
+                min_sample_count=minimum_samples,
+                update_road_ids=update_roads,
+                authoritative_old_table=True,
+                selection_method=selection_method,
+                cluster_fraction=cluster_fraction,
+                new_point_road_ids={road for road in update_roads if supports_online_experience_growth(road)},
+            )
+            changed_lanes = int(
+                pool_report.get("blend", {}).get("lane_values_changed", 0)
+            )
+            verify_inputs()
+            release_result = None
+            if changed_lanes > 0 or pool_report.get("publication_recovery_required"):
+                release_settings = release_settings or ExperienceReleaseSettings()
+                release_result = activate_validated_experience_table(
+                    before_activate=verify_inputs,
+                    table=updated_table,
+                    runtime_path=str(runtime_path),
+                    cross_info_path=str(cross_info_path),
+                    versions_dir=str(release_settings.versions_dir.resolve()),
+                    manifest_path=str(release_settings.active_manifest_path),
+                    release_kind="daily_experience_pool",
+                    required_road_ids=[
+                        road for road in update_roads if road in updated_table
+                    ],
+                    allow_legacy_records=True,
+                    require_manifest=True,
+                    source_metadata={
+                        "source_date": source_date_text,
+                        "candidate_count": candidate_count,
+                        "minimum_sample_count": minimum_samples,
+                        "selection_method": selection_method,
+                        "cluster_fraction": cluster_fraction,
+                        "pool_report": str(paths["pool_report"]),
+                    },
+                )
+        except _LearningInputChanged as changed:
+            for path in files:
+                previous_file = Path(saved) / path.name
+                if previous_file.exists():
+                    os.replace(previous_file, path)
+                else:
+                    path.unlink(missing_ok=True)
+            return {**waiting, "status": str(changed)}
 
     if release_result and (release_result.get("activated") or release_result.get("unchanged")):
         from lib.data_ANS.experience_pool import acknowledge_pool_publication
