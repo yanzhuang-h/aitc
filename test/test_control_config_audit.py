@@ -188,6 +188,13 @@ def DQN_select(cross_id):
         self.assertIn('invalid_lane_index', codes)
         self.assertIn('unverified_extra_lane', codes)
 
+    def test_noncanonical_platform_lane_keys_are_not_treated_as_verified(self):
+        self.crosses["490"]["LaneNo"] = {"u": {"7": "1B"}, "L": {"07": "1A", " 8 ": "1B"}}
+        self.save_configs()
+        errors = [item["code"] for item in self.report(roads={"490"})["findings"]]
+        self.assertEqual(errors.count("invalid_lane_direction"), 1)
+        self.assertEqual(errors.count("invalid_lane_index"), 2)
+
     def test_repeated_slots_are_preserved_and_bounds_checked(self):
         state = self.states['490']['1']
         state['phase'] = ['LR', 'LR', 0]

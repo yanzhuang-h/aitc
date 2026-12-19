@@ -136,11 +136,11 @@ def process_queue_data(cache, lambdas_module):
 
 
 def aggregate_queue(cache, lambdas_module):
-    """实时排队与 FLOW 按同一进口的车道配置收数，保留实际车道号。"""
+    """与 FLOW 共用进口和车道口径。逐路口返回异常字段，保留其余车道的有效实报。"""
     logger.info("Processing queue data...")
     queue_map = copy.deepcopy(lambdas_module.map_lambda)
     max_queue_lengths = copy.deepcopy(lambdas_module.max_lengths_lambda)
-    invalid_lanes = False
+    invalid_fields = collections.defaultdict(set)
     location_to_intersection = lambdas_module.location_to_intersection_lambda
     valid_data_count = 0
     # 遍历所有的排队数据
@@ -167,34 +167,39 @@ def aggregate_queue(cache, lambdas_module):
             platform_timing = uses_platform_phase_timing(intersection_id)
             car_nums = item_data.get("car_nums")
             if not isinstance(car_nums, list):
-                invalid_lanes = True
+                invalid_fields[intersection_id].add("queue.car_nums")
                 continue
 
             for row in car_nums:
                 if not isinstance(row, dict):
-                    invalid_lanes = True
+                    invalid_fields[intersection_id].add("queue.car_nums")
                     continue
                 raw_lane = row.get("ycsb_cdbh")
                 if type(raw_lane) not in (str, int):
                     # 旧路口的数值转换保留，视频诊断仍须指明车道格式错误。
-                    invalid_lanes = True
+                    invalid_fields[intersection_id].add("queue.car_nums.ycsb_cdbh")
                     if platform_timing:
                         continue
                 try:
                     lane = int(raw_lane)
                 except (ValueError, TypeError, OverflowError):
-                    invalid_lanes = True
+                    invalid_fields[intersection_id].add("queue.car_nums.ycsb_cdbh")
                     continue
                 template = lambdas_module.queue_map_single_intersection_lambda
                 width = len(template["queue"][direction])
                 if lane < 0 or (lane >= width and not _configured_extra_lane(
                         lambdas_module, intersection_id, direction, lane)):
-                    invalid_lanes = True
+                    invalid_fields[intersection_id].add("queue.car_nums.ycsb_cdbh")
                     continue
                 length, total = row.get("queue"), row.get("all")
                 # 先校验再建桶，坏记录不能生成零排队或下游畅通证据。
                 if platform_timing:
-                    if not valid_queue_value(length) or not valid_queue_value(total):
+                    bad_length, bad_total = not valid_queue_value(length), not valid_queue_value(total)
+                    if bad_length:
+                        invalid_fields[intersection_id].add("queue.car_nums.queue")
+                    if bad_total:
+                        invalid_fields[intersection_id].add("queue.car_nums.all")
+                    if bad_length or bad_total:
                         continue
                 elif not isinstance(length, (int, float)) or not isinstance(total, (int, float)):
                     continue
@@ -218,7 +223,7 @@ def aggregate_queue(cache, lambdas_module):
         except Exception as e:
             logger.error(f"Error processing queue data: {e}")
     logger.info("Queue data processed: %s valid records", valid_data_count)
-    return max_queue_lengths, queue_map, invalid_lanes
+    return max_queue_lengths, queue_map, dict(invalid_fields)
 
 
 def process_stage_data(cache, lambdas_module):

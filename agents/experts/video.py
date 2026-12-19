@@ -39,9 +39,9 @@ class VideoExpert:
         self.flow_duration_seconds = flow_duration_seconds
 
     def extract(self, intersection_id: str) -> ExpertTrafficState:
-        observation = empty_observation(intersection_id)
-        view = source_view(self.datahub, observation, "video")
-        lambdas = self.datahub.lambdas
+        with self.datahub.detector_snapshot() as lambdas:
+            observation = empty_observation(intersection_id)
+            view = source_view(self.datahub, observation, "video")
         events = {kind: [event for event in view.events if event.kind == kind]
                   for kind in (DataKind.FLOW, DataKind.QUEUE, DataKind.STAGE, DataKind.EXTEND)}
         degraded = False
@@ -68,20 +68,20 @@ class VideoExpert:
                 if _counted_flow(short_maps.get(intersection_id, {})) and not short_counts["invalid_lane"]:
                     observation.traffic_vector_duration2 = short_vectors[intersection_id]
         if events[DataKind.QUEUE]:
-            vectors, maps, invalid_lanes = cache_processor.aggregate_queue(
+            vectors, maps, invalid_fields = cache_processor.aggregate_queue(
                 [event.payload for event in events[DataKind.QUEUE]], lambdas,
             )
-            if invalid_lanes:
-                view.missing_fields.append("queue.car_nums.ycsb_cdbh")
+            issues = invalid_fields.get(intersection_id, ())
+            view.missing_fields.extend(sorted(issues))
             queue_map = maps.get(intersection_id, {})
             queue_vector = vectors.get(intersection_id, {})
             valid_vector = bool(queue_vector) and all(
                 cache_processor.valid_queue_value(value) for lanes in queue_vector.values() for value in lanes
             )
-            if not invalid_lanes and valid_vector and _observed_queue(queue_map):
+            if not issues and valid_vector and _observed_queue(queue_map):
                 observation.queue_vector = vectors[intersection_id]
                 observation.queue_map = queue_map
-            elif queue_map or invalid_lanes:
+            elif queue_map or issues:
                 degraded = True
         if events[DataKind.STAGE]:
             observation.stage_map = cache_processor.process_stage_data(

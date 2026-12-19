@@ -332,15 +332,18 @@ def audit(root=ROOT, *, roads=None, group="all", environ=None):
             if not isinstance(lanes, dict):
                 issue(rid, "invalid_lane_map", f"{direction} 车道配置不是对象", severity="error")
                 continue
+            if rid in platform_roads and direction not in ("L", "R", "U", "D"):
+                issue(rid, "invalid_lane_direction", f"无法识别车道方向 {direction!r}，请使用 L、R、U 或 D", severity="error")
+                continue
             width = len(runtime["flow_map_single_intersection_lambda"]["pass"].get(direction, []))
             capacity = lane["LANE_COUNT"] if width and rid in platform_roads else width
             for key, kind in lanes.items():
                 try:
                     index = int(key)
-                    if index < 0:
+                    if index < 0 or (rid in platform_roads and key != str(index)):
                         raise ValueError()
                 except (TypeError, ValueError):
-                    issue(rid, "invalid_lane_index", f"{direction} 车道号 {key} 无效", severity="error")
+                    issue(rid, "invalid_lane_index", f"{direction} 无法识别车道号 {key!r}，请使用不带空格和前导零的非负整数", severity="error")
                     continue
                 if index >= capacity:
                     issue(rid, "lane_outside_runtime_vector", f"{direction}:{key} 超出实时向量索引范围 0..{capacity-1}，对应原始记录会被拒绝")

@@ -157,9 +157,66 @@ class DetectorRebindingTests(unittest.TestCase):
                     first[field] = bad
                     msg = {"jtll_ddbh": "110310", "start_time": FIXED_TIME * 1000,
                            "car_nums": [first, {"ycsb_cdbh": 1, "queue": 6, "all": 2}]}
-                    _, records, _ = aggregate_queue([msg], self.hub.lambdas)
+                    _, records, issues = aggregate_queue([msg], self.hub.lambdas)
+                    self.assertEqual(issues, {ROAD: {f"queue.car_nums.{field}"}})
                     bucket, = records[ROAD].values()
                     self.assertEqual(bucket["lane_reports"]["U"], {"1": (6, 6, False, False)})
+
+    def test_bad_queue_value_cannot_look_like_an_empty_lane_in_video(self):
+        bad = {"jtll_ddbh": "110310", "start_time": FIXED_TIME * 1000, "car_nums": [
+            {"ycsb_cdbh": 1, "queue": -1, "all": 2},
+            {"ycsb_cdbh": 2, "queue": 0, "all": -1},
+            {"ycsb_cdbh": 3, "queue": 6, "all": 2},
+        ]}
+        good = {"jtll_ddbh": "110030", "start_time": FIXED_TIME * 1000,
+                "car_nums": [{"ycsb_cdbh": 1, "queue": 0, "all": 0}]}
+        _, _, issues = aggregate_queue([bad, good], self.hub.lambdas)
+        self.assertEqual(issues, {ROAD: {"queue.car_nums.queue", "queue.car_nums.all"}})
+        self.ingest(bad)
+        self.ingest(good)
+        expert = VideoExpert(self.hub)
+        state = expert.extract(ROAD)
+        self.assertTrue(issues[ROAD].issubset(state.missing_fields))
+        self.assertFalse(state.observation.queue_map)
+        self.assertFalse(state.observation.queue_vector)
+        neighbor = expert.extract(NEIGHBOR)
+        self.assertEqual(neighbor.observation.queue_vector["L"][1], 0)
+        self.assertNotIn("queue_map", neighbor.missing_fields)
+
+    def test_video_snapshot_keeps_layout_while_refresh_invalidates_future_queries(self):
+        self.data[ROAD]["LaneNo"]["U"] = {"7": "1A"}
+        write_json_object(self.cross, self.data)
+        self.pipeline._current_cross_info()
+        self.ingest(dict(passage("110310"), ycsb_cdbh=7))
+        self.ingest({"jtll_ddbh": "110310", "start_time": FIXED_TIME * 1000,
+                     "car_nums": [{"ycsb_cdbh": 7, "queue": 12, "all": 3}]})
+        expert = VideoExpert(self.hub)
+        started, release = Event(), Event()
+
+        def wait_for_refresh(*args, **kwargs):
+            started.set()
+            self.assertTrue(release.wait(5))
+            return aggregate_flow(*args, **kwargs)
+
+        with (
+            patch("agents.experts.video.cache_processor.aggregate_flow", side_effect=wait_for_refresh),
+            ThreadPoolExecutor(max_workers=2) as executor,
+        ):
+            future = executor.submit(expert.extract, ROAD)
+            try:
+                self.assertTrue(started.wait(5))
+                self.data[ROAD]["jtll_ddbh"] = {"990310": "U", "110309": "L"}
+                self.data[ROAD]["LaneNo"]["U"] = {"1": "1B"}
+                write_json_object(self.cross, self.data)
+                executor.submit(self.pipeline._current_cross_info).result(timeout=4)
+            finally:
+                release.set()
+            observation = future.result(timeout=5).observation
+        self.assertEqual(observation.traffic_vector, [0, 0, 1, 0])
+        self.assertEqual(observation.queue_vector["U"][7], 12)
+        refreshed = expert.extract(ROAD).observation
+        self.assertFalse(refreshed.flow_map)
+        self.assertFalse(refreshed.queue_map)
 
     def test_last_registered_lane_and_unverified_lane_use_the_same_input_bounds(self):
         self.data[ROAD]["LaneNo"]["U"] = {"7": "3B", "9": "1B"}
