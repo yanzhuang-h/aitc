@@ -642,6 +642,19 @@ def _explain(q):
     needed = []
     candidate = row.get("candidate") or {}
     decision = row.get("decision") or {}
+    # 批次允许跨秒、跨分钟关联，但不能把同一天任意时刻解释成该批。
+    # 各时间已统一为北京时间 ISO 格式，按用户给出的分钟或秒精度核对。
+    if q.get("batch_id") and (row or sends):
+        prefix = f"{q['date']}T{q['time']}"
+        times = (row.get("candidate_at"), decision.get("request_at"), *(s["at"] for s in sends))
+        if not any(at and at.startswith(prefix) for at in times):
+            result.update(
+                status="clarify",
+                sent=[],
+                send_records_total=None,
+                needed=["该批次可核实的候选、决策和发送时刻均不在查询范围，请核对批次 ID 和北京时间。"],
+            )
+            return {"result": result}
     if candidate:
         sources["candidate"] = files["shadow"].name
     else:
