@@ -32,6 +32,7 @@ class Query(TypedDict, total=False):
     question: str
     audit: dict
     choices: list[dict]
+    linked_sends: list[dict]
     result: dict
 
 
@@ -378,10 +379,25 @@ def _locate(q):
                         entry["conflicting_decisions"] = True
                 entry["decision"] = decision
         _finish_scan(entry_audit, hits)
+    linked_sends = []
+    if len(set(rounds) | set(send_anchors)) <= 1:
+        # 同一分钟可能只有一批留下决策，却有多批发送。复用查因所需的发送扫描，
+        # 在按已知批次过滤前记住窗内其他批次，避免误归因和重复读取归档。
+        row = next(iter(rounds.values()), {})
+        audit["send"] = {}
+        minute_batches = {}
+        linked_sends = _sends(
+            q, files, row.get("batch_id") or q.get("batch_id"), audit["send"],
+            window_batches=minute_batches if not q.get("batch_id") and len(q["time"]) == 5 else None,
+        )
+        # 仅有一批无关发送时，保留定位到的决策且不挂接该发送。
+        if len(minute_batches) > 1:
+            send_anchors.update(minute_batches)
     if len(set(rounds) | set(send_anchors)) > 1:
         for bid, at in send_anchors.items():
             rounds.setdefault(bid, {"batch_id": bid, "at": at})
-    return {"choices": sorted(rounds.values(), key=lambda item: item["at"]), "audit": audit}
+    return {"choices": sorted(rounds.values(), key=lambda item: item["at"]),
+            "audit": audit, "linked_sends": linked_sends}
 
 
 def _raw_replay(q, choice, files):
@@ -517,7 +533,7 @@ def _finish_scan(audit, hits):
         audit["verified_matches"] = hits
 
 
-def _sends(q, files, batch=None, audit=None):
+def _sends(q, files, batch=None, audit=None, *, window_batches=None):
     """直接查发送须同时满足时刻和批次。查因时允许决策和同批发送跨秒。"""
     road = q["cross_id"]
     start = datetime.fromisoformat(q["date"] + "T" + q["time"]).replace(tzinfo=BJ)
@@ -553,6 +569,8 @@ def _sends(q, files, batch=None, audit=None):
         if when.date() != start.date():
             continue
         in_window = start <= when < end
+        if window_batches is not None and in_window and sent_batch:
+            window_batches.setdefault(sent_batch, when.isoformat(timespec="seconds"))
         target, observations = groups, evidence
         if batch:
             if sent_batch != batch:
@@ -641,8 +659,7 @@ def _explain(q):
     row = rows[0] if rows else {}
     batch = row.get("batch_id") or q.get("batch_id")
     audit = dict(q["audit"])
-    audit["send"] = {}
-    sends = _sends(q, files, batch, audit["send"])
+    sends = q["linked_sends"]
     result["files_checked"] = audit
     sources = {}
     needed = []

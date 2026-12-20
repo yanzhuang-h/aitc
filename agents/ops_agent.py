@@ -127,6 +127,16 @@ def _link_evidence(name, data, scope):
     return False
 
 
+def _trace_batch(data):
+    """请求条件只记录在工具参数中。前 12 组发送可能都是同一批重发。"""
+    status = data.get("status")
+    if status == "sent":
+        return data.get("batch_id") or linked_send_batch(data)
+    if status in ("located", "published", "included", "excluded") or (data.get("decision") or {}).get("trace_id"):
+        return data.get("batch_id")
+    return None
+
+
 def _clarify(message):
     return ToolResponse.ok(summary=message, data={"status": "clarify", "reasons": []}).to_dict()
 
@@ -164,17 +174,11 @@ class OpsAgent:
             if data.get("status") == "ambiguous" and data.get("rounds"):
                 # 只在给运维的最终答复列出批次，不把历史标识传给模型。
                 choices = []
-                for row in data["rounds"][:12]:
+                for index, row in enumerate(data["rounds"][:12], 1):
                     batch = row.get("batch_id")
                     valid = isinstance(batch, str) and re.fullmatch(r"[\w-]{1,128}", batch)
-                    choices.append(row["at"][11:19] + (f"（{batch}）" if valid else ""))
+                    choices.append(f"第{index}轮 " + row["at"][11:19] + (f"（{batch}）" if valid else ""))
                 result["summary"] += "可选时刻与批次：" + "、".join(choices) + "。"
-            sent_batches = {r.get("batch_id") for r in data.get("sent", [])}
-            linked_batch = (
-                data.get("batch_id")
-                or args.get("batch_id")
-                or (sent_batches.pop() if len(sent_batches) == 1 else None)
-            )
             with step(
                 "return",
                 result_status=data.get("status", result["status"]),
@@ -183,7 +187,7 @@ class OpsAgent:
                     "summary_source", "tool" if name else "clarification"
                 ),
                 cross_id=args.get("cross_id"),
-                batch_id=linked_batch,
+                batch_id=_trace_batch(data),
                 decision_trace_id=(data.get("decision") or {}).get("trace_id"),
             ):
                 pass
@@ -206,13 +210,9 @@ class OpsAgent:
                 status="ok" if result["status"] == "ok" else "failed",
                 result_status=data.get("status"),
                 sources=data.get("sources", {}),
-                batch_id=data.get("batch_id") or args.get("batch_id"),
+                batch_id=_trace_batch(data),
                 decision_trace_id=(data.get("decision") or {}).get("trace_id"),
             )
-            if data.get("sent") and not event["batch_id"]:
-                batches = {r.get("batch_id") for r in data["sent"]}
-                if len(batches) == 1:
-                    event["batch_id"] = batches.pop()
             result.setdefault("meta", {})["summary_source"] = "tool"
             if result["status"] != "ok":
                 result["meta"]["stop_reason"] = "tool_failed"
