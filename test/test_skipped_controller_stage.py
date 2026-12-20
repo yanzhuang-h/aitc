@@ -5,9 +5,10 @@ from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import Mock, patch
 
-from datahub import ResultSender
+from datahub import ResultSender, ResultWarehouse
 from lib import platform_timetable as table
 from lib.control_functions.global_processors.flow_control import process_flow_intersection
+from lib.platform_flow_coverage import sensor_layout_digest
 from phase_check import PeriodDispatchGuard, phase_check, verify_flow_frame
 from runtime.result_formatter import format_result
 from safety.service import ControlSafetyEngine
@@ -189,6 +190,22 @@ class SkippedStageTests(TestCase):
             self.assertEqual(report["flow_dispatch"]["mode"], "observed_flow")
             self.assertEqual(report["flow_dispatch"]["phases"], ["U", "L", "R"])
             self.assertEqual(report["flow_dispatch"]["valid_until"], now + 50)
+            # 模拟发布后、下一批替换前重新检查观测。U 只在零秒首段出现。
+            permit = dict(report["flow_dispatch"], checked_greens=times[:3],
+                          flow_layout_sha256=sensor_layout_digest(cross[road]))
+            payload = format_result(road, times, [], [], flow_permission=permit,
+                                    lambdas_module=SimpleNamespace(location_to_intersection_lambda={}))
+            store = ResultWarehouse()
+            store.replace([payload], batch_id="old", flow_permissions={road: permit})
+            store.withdraw_unobserved({road: {"L": now + 50, "R": now + 60}}, now + 1)
+            self.assertEqual(store.snapshot_with_batch(), ([payload], "old"))
+            guard = PeriodDispatchGuard(store.flow_permission)
+            with (patch("phase_check.load_json_cached", return_value=cross),
+                  patch("phase_check.get_intersection_result_config", return_value={})):
+                self.assertTrue(guard.allows(payload, "old", checked_at=now + 1))
+            store.withdraw_unobserved({road: {"R": now + 60}}, now + 2)
+            self.assertEqual(store.snapshot(), [])
+            self.assertIsNone(store.flow_permission(road, "old"))
             for wrong in ("D", None):
                 if wrong:
                     cross[road]["phase"]["1"] = wrong
@@ -199,3 +216,41 @@ class SkippedStageTests(TestCase):
                 self.assertEqual(checked[road]["check_status"], 2)
             snapshot["roads"][road][0].pop("start")
             self.assertFalse(table.skips_leading_stage(road, "7", now))
+
+    def test_warehouse_requires_a_verified_zero_at_both_ends(self):
+        road, now = "1700455", 1800000000
+        slot = {"start": "00:00", "end": "24:00", "program": "7",
+                "stage_numbers": ["1", "2", "3"], "phase_times": [0, 40, 30]}
+        permit = {"mode": "observed_flow", "program": "7", "platform_schedule": slot,
+                  "valid_until": now + 50, "phases": ["U", "L", "R"], "checked_greens": [0, 35, 35]}
+        for key, changes, retain in (
+            (road, {}, True),  # 允许正秒阶段的自适应调整。
+            ("1300069", {}, False),
+            (road, {"mode": "withheld"}, False),
+            (road, {"valid_until": now}, False),
+            (road, {"valid_until": None}, False),
+            (road, {"checked_greens": None}, False),
+            (road, {"checked_greens": [20, 35, 35]}, False),
+            (road, {"checked_greens": [20, 35, 35],
+                    "platform_schedule": dict(slot, phase_times=[25, 40, 30])}, False),
+            (road, {"checked_greens": [0, 0, 70]}, False),
+            (road, {"phases": ["U", "R"]}, False),
+            (road, {"platform_schedule": None}, False),
+            (road, {"platform_schedule": dict(slot, program="8")}, False),
+            (road, {"platform_schedule": dict(slot, controller_program="8")}, False),
+            (road, {"platform_schedule": dict(slot, schedule_id="2")}, False),
+            (road, {"platform_schedule": dict(slot, start=None)}, False),
+            (road, {"platform_schedule": dict(slot, fixed_only=True)}, False),
+            (road, {"platform_schedule": dict(slot, phase_times=[20, 40, 30])}, False),
+            (road, {"platform_schedule": dict(slot, stage_numbers=["1", "2", "2"])}, False),
+            (road, {"platform_schedule": dict(slot, end="00:01")}, False),
+        ):
+            with self.subTest(road=key, changes=changes):
+                store = ResultWarehouse()
+                current = {**permit, **changes}
+                frame = {"id": key, "programID": 7, "phase": [
+                    {"duration": g} for g in current["checked_greens"] or [0, 35, 35]]}
+                store.replace([{"additional": {"tlLogic": frame}}], batch_id="old", flow_permissions={key: current})
+                store.withdraw_unobserved({key: {"L": now + 60, "R": now + 60}}, now)
+                self.assertEqual(bool(store.snapshot()), retain)
+                self.assertEqual(store.flow_permission(key, "old") is not None, retain)
