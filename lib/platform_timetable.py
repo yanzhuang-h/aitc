@@ -37,6 +37,35 @@ def leading_zero(stages, greens):
     )
 
 
+def observed_phases_for_withdrawal(road, permit, timestamp):
+    """撤帧时只用同批已验许可，避免在仓锁内读盘。证据不全仍检查全部阶段。"""
+    phases = permit["phases"]
+    slot = permit.get("platform_schedule")
+    if road not in TONGZHOU or permit["mode"] != "observed_flow" or not isinstance(slot, dict):
+        return phases
+    checked = permit.get("checked_greens")
+    if not isinstance(checked, list) or not checked or checked[0] != 0:
+        return phases
+
+    program = permit.get("program")
+    stages = slot.get("stage_numbers")
+    if (not isinstance(program, str) or not program.isdecimal() or slot.get("program") != program
+            or slot.get("controller_program", program) != program or slot.get("fixed_only")
+            or slot.get("schedule_id", "1") != CONTROLLER_SCHEDULE_IDS.get(road, "1")
+            or len(checked) != len(phases) or not leading_zero(stages, checked)
+            or not leading_zero(stages, slot.get("phase_times"))):
+        return phases
+
+    expiry = permit.get("valid_until")
+    start, end = slot.get("start"), slot.get("end")
+    if (type(expiry) not in (int, float) or not timestamp < expiry
+            or not isinstance(start, str) or not _CLOCK.fullmatch(start)
+            or not isinstance(end, str) or not (end == "24:00" or _CLOCK.fullmatch(end))):
+        return phases
+    minute = datetime.fromtimestamp(timestamp, _BEIJING).strftime("%H:%M")
+    return phases[1:] if _active_slot([slot], minute) else phases
+
+
 def skips_leading_stage(road, program, timestamp):
     """安全门和报文格式化只认可该口当前生效的方案。"""
     if road not in TONGZHOU:

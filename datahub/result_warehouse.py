@@ -8,6 +8,7 @@ from typing import Any, Mapping, Sequence
 
 from app.core.models import DecisionResult
 from lib.platform_flow_coverage import missing_flow
+from lib.platform_timetable import observed_phases_for_withdrawal
 
 
 class ResultWarehouse:
@@ -54,8 +55,10 @@ class ResultWarehouse:
                     # 这些帧自带时段有效期；缺测进口属于设计内，不能按缺测撤下。
                     if now >= permit["valid_until"]:
                         revoked.add(road)
-                elif missing_flow(permit["phases"], observations[road], now)[0]:
-                    revoked.add(road)
+                else:
+                    phases = observed_phases_for_withdrawal(road, permit, now)
+                    if missing_flow(phases, observations[road], now)[0]:
+                        revoked.add(road)
             self._withdraw_locked(revoked)
 
     def withdraw_changed_layouts(self, changed):
