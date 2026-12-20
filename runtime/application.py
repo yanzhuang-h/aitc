@@ -46,6 +46,7 @@ from datahub.output_store import FileRuntimeOutputStore
 from infra.logging import LoggingMixin
 
 from .decision_pipeline import PeriodicDecisionPipeline
+from .green_wave_shadow import attach_green_wave_shadow
 from .http_server import HttpRuntimeServer
 from .prediction_scheduler import PredictionScheduler
 from .prediction_service import FlowPredictionService, QueuePredictionService
@@ -315,6 +316,7 @@ def create_application(logger=None, settings: RuntimeSettings | None = None) -> 
         control_snapshot_enabled=settings.control_snapshot_enabled,
         control_snapshot_dir=settings.control_snapshot_dir, datahub=datahub,
         safety_engine=safety_engine,
+        green_wave_shadow=attach_green_wave_shadow(settings, datahub),
     )
     prediction_scheduler = PredictionScheduler(flow_job=flow_predictor.daily_prediction_job, queue_job=queue_predictor.daily_queue_prediction, hour=settings.prediction_hour, minute=settings.prediction_minute, logger=logger)
     experience_pool_scheduler = (

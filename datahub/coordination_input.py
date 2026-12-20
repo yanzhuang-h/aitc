@@ -54,6 +54,7 @@ class CorridorBatch:
     def __init__(self, batch_id, captured_at_ms, roads, extend_map, max_age_ms):
         self.batch_id = batch_id
         self.captured_at_ms = captured_at_ms
+        self.finals = []  # 仅保存本批走廊成员在人工调整前后的记录，供发布后核对。
         self.roads = {
             road: {"candidate": None, "candidate_status": "missing",
                    "feedback": _stage_feedback(extend_map.get(road, {}), captured_at_ms, max_age_ms)}

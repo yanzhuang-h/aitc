@@ -1,7 +1,6 @@
 """按同批单口候选离线对照绿波建议。仅读取快照和走廊文件，结果输出到标准输出。"""
 
 import argparse
-from datetime import time
 import json
 from pathlib import Path
 import sys
@@ -10,19 +9,7 @@ if __name__ == "__main__" and not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from control.dispatch.coordination_shadow import arbitrate_shadow
-from control.synergy.green_wave import GreenWaveController, GreenWaveCorridor, GreenWaveRoad
-
-
-def load_corridor(path: Path) -> GreenWaveCorridor:
-    config = json.loads(path.read_text(encoding="utf-8"))
-    config["roads"] = tuple(GreenWaveRoad(**road) for road in config["roads"])
-    if any(not isinstance(road.road_id, str) or not road.road_id.strip() for road in config["roads"]):
-        raise ValueError("走廊的 road_id 必须是非空字符串")
-    config["enabled_periods"] = tuple(
-        (time.fromisoformat(start), time.fromisoformat(end))
-        for start, end in config["enabled_periods"]
-    )
-    return GreenWaveCorridor(**config)
+from control.synergy.green_wave import GreenWaveController, load_corridor
 
 
 def load_batches(paths):
