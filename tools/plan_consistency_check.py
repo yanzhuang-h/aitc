@@ -12,13 +12,14 @@
 同步、`lib/platform_timetable.py` 编译为时段快照，参考方案帧的
 `phase_times` 即取自该快照。
 
-逐路口、逐方案输出四类不一致：
+逐路口、逐方案检查以下问题
 
 1. 时段表在用的方案，`lib/road_info.json` 里没有对应方案编号；
 2. 真实阶段顺序与平台方案的 `phase` 顺序不一致——`resolve_timetable`
    会因此拒用该时段，参考/自适应回退到平台边界；
 3. 真实绿时低于平台方案的 `min_pass_time`；
 4. 真实绿时高于 `platform_max_pass_time`。
+5. 阶段字段或顺序号无效。
 
 加 --no-flow-date YYYY-MM-DD 时，按所选调度的每个切换点查验平台缺流参考。
 只读，不修改配置；输出 JSON 便于贴进排查记录。
@@ -40,7 +41,7 @@ if str(ROOT) not in sys.path:
 
 SAMPLE_LIMIT = 20
 RULES = [("aligned", "已对齐"), ("missing_program", "方案缺失"),
-         ("stage_order", "阶段顺序不一致"), ("below_min", "低于最小绿"),
+         ("invalid_stages", "阶段数据无效"), ("stage_order", "阶段顺序不一致"), ("below_min", "低于最小绿"),
          ("above_max", "高于最大绿")]
 
 
@@ -66,17 +67,14 @@ def _programs(road_info, road):
             if isinstance(value, dict) and "phase" in value}
 
 
-def _directions(cross_info, road, rows):
-    stages = (cross_info.get(road) or {}).get("phase") or {}
-    return [stages.get(str(row["stageNo"])) for row in rows]
-
-
 def _non_zero(values):
     return [value for value in values if value]
 
 
 def audit(schedule, plans, cross_info, road_info):
     """按"时段表在用的方案"逐项比对；同一方案跨多个时段只算一次。"""
+    from lib.platform_timetable import _plan_stages
+
     report = {key: [] for key, _ in RULES}
     for road in sorted(schedule):
         programs = _programs(road_info, road)
@@ -91,18 +89,25 @@ def audit(schedule, plans, cross_info, road_info):
             rows = (plans.get(road) or {}).get(program)
             if not rows:
                 continue
-            real = _directions(cross_info, road, rows)
-            greens = [int(row["stageTime"]) for row in rows]
+            try:
+                stages, greens = _plan_stages(rows, road, program)
+            except ValueError as error:
+                report["invalid_stages"].append({"road": road, "program": program, "reason": str(error)})
+                continue
+            mapping = (cross_info.get(road) or {}).get("phase") or {}
+            real = [mapping.get(stage) for stage in stages]
             configured = programs[program]
             phases = _non_zero(configured.get("phase") or [])
             if real != phases:
                 report["stage_order"].append({"road": road, "program": program,
                                               "real": real, "configured": phases})
                 continue
-            minimums = _non_zero(configured.get("min_pass_time") or [])
-            maximums = _non_zero(configured.get("platform_max_pass_time") or [])
+            minimums = configured.get("min_pass_time") or []
+            maximums = configured.get("platform_max_pass_time") or []
             flagged = False
             for index, (phase, green) in enumerate(zip(phases, greens)):
+                if index == 0 and green == 0:
+                    continue
                 low = minimums[index] if index < len(minimums) else 0
                 high = maximums[index] if index < len(maximums) else 0
                 if low and green < low:

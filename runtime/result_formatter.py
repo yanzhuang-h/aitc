@@ -5,11 +5,11 @@ from __future__ import annotations
 import copy
 import random
 import time
-
-from lib.platform_timetable import skips_leading_stage
 from typing import Any
 
 from app.core.models import DecisionResult
+from lib.platform_timetable import leading_zero, skips_leading_stage
+from lib.road_groups import TONGZHOU
 
 
 def format_result(
@@ -19,16 +19,28 @@ def format_result(
     model_info_list: list[Any],
     *,
     lambdas_module: Any,
+    flow_permission: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """将已确认的方案号及阶段绿时转换为既有报文。"""
+    skip_first = False
+    if result_to_send[0] == 0 and intersection_id in TONGZHOU:
+        # 生产按本批许可保留阶段位置。跨时段失效由发布和发送重验处理，不能在此截断。
+        if flow_permission is not None:
+            slot = flow_permission.get("platform_schedule")
+            skip_first = (
+                isinstance(slot, dict)
+                and slot.get("program") == str(result_to_send[9]) == flow_permission.get("program")
+                and leading_zero(slot.get("stage_numbers"), slot.get("phase_times"))
+            )
+        else:
+            skip_first = skips_leading_stage(intersection_id, result_to_send[9], time.time())
     payload = {
         "additional": {
             "tlLogic": {
                 "id": intersection_id,
                 "type": "NoType",
                 "programID": result_to_send[9],
-                "phase": build_phase(result_to_send, skip_first=skips_leading_stage(
-                    intersection_id, result_to_send[9], time.time())),
+                "phase": build_phase(result_to_send, skip_first=skip_first),
             }
         },
         "traffic_vector": build_traffic_vector(

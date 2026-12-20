@@ -227,6 +227,7 @@ class PeriodicDecisionPipeline(LoggingMixin):
                 payload = self.select_data_to_send(
                     intersection_id, action[intersection_id],
                     result["traffic_vector"], result["model_info_list"],
+                    **({"flow_permission": permission} if permission and action[intersection_id][0] == 0 else {}),
                 )
                 additional = payload.get("additional") if isinstance(payload, dict) else None
                 tl_logic = additional.get("tlLogic") if isinstance(additional, dict) else None
