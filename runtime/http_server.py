@@ -5,13 +5,16 @@ from __future__ import annotations
 import json
 from ipaddress import ip_address
 from pathlib import Path
+import re
 import threading
-from http.server import BaseHTTPRequestHandler, HTTPServer
-from typing import Any, Mapping
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from typing import Any, Callable, Mapping
 from urllib.parse import parse_qs, urlparse
 
 from datahub.classifier import DataKind
 from infra.logging import LoggingMixin
+
+_USAGE_PATHS = {"/api/agent/usage": False, "/api/agent/usage/details": True}
 
 CONFIG_PATH_PREFIXES = (
     "/road_info",
@@ -21,6 +24,16 @@ CONFIG_PATH_PREFIXES = (
     "/online_intersection_config",
     "/floating_value",
 )
+
+
+def _usage_params(query: str) -> dict[str, str]:
+    # parse_qs 对不完整的百分号转义默认原样保留，不能把它误作合法筛选条件。
+    if re.search(r"%(?![0-9a-fA-F]{2})", query):
+        raise ValueError
+    fields = parse_qs(query, keep_blank_values=True, strict_parsing=True, errors="strict")
+    if any(not key.strip() or len(values) != 1 or not values[0].strip() for key, values in fields.items()):
+        raise ValueError
+    return {key: values[0] for key, values in fields.items()}
 
 
 class HttpRuntimeServer(LoggingMixin):
@@ -52,6 +65,8 @@ class HttpRuntimeServer(LoggingMixin):
         ingestor: Any,
         config_service: Any,
         query_service: Any,
+        ops_memory: Any | None = None,
+        session_scope: Callable[[Any], str | None] | None = None,
         agent_harness: Any | None = None,
         signal_timing_tool: Any | None = None,
         qwen_agent: Any | None = None,
@@ -65,6 +80,8 @@ class HttpRuntimeServer(LoggingMixin):
         self.ingestor = ingestor
         self.config_service = config_service
         self.query_service = query_service
+        self._ops_memory = ops_memory if session_scope is not None else None
+        self._session_scope = session_scope
         self.green_wave_service = green_wave_service
         self.logger = logger
         if agent_harness is None:
@@ -72,6 +89,7 @@ class HttpRuntimeServer(LoggingMixin):
             from agents.harness import AgentHarness
 
             agent_harness = AgentHarness(
+                query_service=query_service,
                 signal_timing_tool=signal_timing_tool,
                 qwen_agent=qwen_agent,
                 control_process_agent=control_process_agent,
@@ -81,7 +99,7 @@ class HttpRuntimeServer(LoggingMixin):
             )
         self.agent_harness = agent_harness
         self._stop_event = threading.Event()
-        self._server: HTTPServer | None = None
+        self._server: ThreadingHTTPServer | None = None
         self._thread: threading.Thread | None = None
         self._frontend_dir = Path(__file__).resolve().parent.parent / "web"
 
@@ -97,10 +115,16 @@ class HttpRuntimeServer(LoggingMixin):
         if self._server is not None:
             return
         self._stop_event.clear()
-        self._server = HTTPServer((self.host, self.port), self._build_handler())
+        self._server = ThreadingHTTPServer((self.host, self.port), self._build_handler())
         self._server.timeout = 1.0
         self._thread = threading.Thread(target=self._serve, daemon=True)
         self._thread.start()
+        if self._ops_memory is not None:
+            try:
+                self._ops_memory.start()
+            except (OSError, RuntimeError):
+                self._ops_memory = None
+                self._warning("会话整理未能启动，继续提供无状态运维查询")
         self._info("HTTP server started on %s:%s", *self.address)
 
     def stop(self) -> None:
@@ -111,6 +135,8 @@ class HttpRuntimeServer(LoggingMixin):
             self._thread.join(timeout=2)
         self._server = None
         self._thread = None
+        if self._ops_memory is not None:
+            self._ops_memory.close()
 
     def _serve(self) -> None:
         assert self._server is not None
@@ -124,6 +150,11 @@ class HttpRuntimeServer(LoggingMixin):
 
     def _build_handler(self):
         runtime_server = self
+
+        # 保留原有业务请求串行语义；历史查询读取大文件时允许接收车流。
+        business = threading.Lock()
+        investigation = threading.BoundedSemaphore(1)
+        usage_query = threading.BoundedSemaphore(1)
 
         class RuntimeRequestHandler(BaseHTTPRequestHandler):
             server_version = "AITCServer"
@@ -149,10 +180,20 @@ class HttpRuntimeServer(LoggingMixin):
                 if self._reject_cross_origin_request():
                     return
                 path = urlparse(self.path).path
+                if path in _USAGE_PATHS:
+                    self._send_json(405, {"error": "用量查询只支持 GET"})
+                    return
                 body = self._read_json_body()
                 if body is None:
                     return
 
+                if path in {"/api/agent/query", "/api/agent/tools"}:
+                    self._post_body(path, body)
+                    return
+                with business:
+                    self._post_body(path, body)
+
+            def _post_body(self, path, body):
                 if path == "/api/signal-timing":
                     self._handle_signal_timing(body)
                     return
@@ -166,7 +207,7 @@ class HttpRuntimeServer(LoggingMixin):
                     self._handle_qwen_tools(body)
                     return
                 if path == "/api/agent/query":
-                    self._handle_qwen_query(body)
+                    self._handle_ops_query(body)
                     return
                 if path == "/green_wave/validate":
                     self._handle_green_wave_post("validate", body)
@@ -194,6 +235,10 @@ class HttpRuntimeServer(LoggingMixin):
                 self._send_json(200, {"status": "success", "message": "Radar data received"})
 
             def do_PATCH(self):
+                with business:
+                    self._do_PATCH()
+
+            def _do_PATCH(self):
                 if self._reject_cross_origin_request():
                     return
                 path = urlparse(self.path).path
@@ -207,6 +252,10 @@ class HttpRuntimeServer(LoggingMixin):
                 self._send_json(404, {"error": "not found"})
 
             def do_DELETE(self):
+                with business:
+                    self._do_DELETE()
+
+            def _do_DELETE(self):
                 if self._reject_cross_origin_request():
                     return
                 path = urlparse(self.path).path
@@ -224,7 +273,40 @@ class HttpRuntimeServer(LoggingMixin):
             def do_GET(self):
                 if self._reject_cross_origin_request():
                     return
-                path = urlparse(self.path).path
+                parsed = urlparse(self.path)
+                if parsed.path in _USAGE_PATHS:
+                    self._handle_usage(parsed.query, details=_USAGE_PATHS[parsed.path])
+                    return
+                with business:
+                    self._do_GET(parsed.path)
+
+            def _handle_usage(self, query: str, *, details: bool):
+                if not ip_address(self.client_address[0]).is_loopback:
+                    self._send_json(403, {"error": "仅限本机运维查询"})
+                    return
+                meter = getattr(runtime_server.agent_harness, "model_usage", None)
+                if meter is None:
+                    self._send_json(503, {"error": "模型用量统计未启用"})
+                    return
+                try:
+                    params = _usage_params(query)
+                except ValueError:
+                    self._send_json(400, {"error": "查询参数格式错误，名称和值不能为空，参数不能重复"})
+                    return
+                if not usage_query.acquire(blocking=False):
+                    self._send_json(429, {"error": "上一次用量查询仍在处理，请稍后再试"})
+                    return
+                try:
+                    status, payload = 200, meter.query(params, details=details)
+                except ValueError as error:
+                    status, payload = 400, {"error": str(error)}
+                except Exception:
+                    status, payload = 503, {"error": "模型用量统计暂不可用"}
+                finally:
+                    usage_query.release()
+                self._send_json(status, payload)
+
+            def _do_GET(self, path: str):
                 if path in {"/", "/index.html"}:
                     self._send_html(runtime_server._read_frontend_file("index.html"))
                     return
@@ -286,21 +368,25 @@ class HttpRuntimeServer(LoggingMixin):
                     return
                 self._send_json(200, runtime_server._health_payload())
 
-            def _dispatch_generate(self, generate_fn, label: str, body: Any) -> None:
-                """统一处理「生成类」接口：校验请求体 → 调用生成函数 → 400/500/200。"""
+            def _dispatch_generate(self, generate_fn, label: str, body: Any, *, query=False) -> None:
                 if not isinstance(body, dict):
                     self._send_json(400, {"error": "Request body must be an object"})
                     return
-                try:
-                    payload = generate_fn(body)
-                except ValueError as error:
-                    self._send_json(400, {"error": str(error)})
+                if query and not investigation.acquire(blocking=False):
+                    self._send_json(429, {"error": "上一次运维查询仍在处理，请稍后再试"})
                     return
+                try:
+                    status, payload = 200, generate_fn(body)
+                except ValueError as error:
+                    status, payload = 400, {"error": str(error)}
                 except Exception:
                     runtime_server._error("生成 %s 失败", label, exc_info=True)
-                    self._send_json(500, {"error": "internal server error"})
-                    return
-                self._send_json(200, payload)
+                    status, payload = 500, {"error": "internal server error"}
+                finally:
+                    # 查询完成就释放名额，客户端读完响应立即追问时，写线程可能还没有退出。
+                    if query:
+                        investigation.release()
+                self._send_json(status, payload)
 
             def _handle_signal_timing(self, body: Any) -> None:
                 self._dispatch_generate(runtime_server._generate_signal_timing, "单路口信号方案", body)
@@ -312,10 +398,12 @@ class HttpRuntimeServer(LoggingMixin):
                 self._dispatch_generate(runtime_server._generate_control_process, "放行控制流程", body)
 
             def _handle_qwen_tools(self, body: Any) -> None:
-                self._dispatch_generate(runtime_server._generate_qwen_tools, "多工具路由", body)
+                self._dispatch_generate(runtime_server._generate_qwen_tools, "多工具路由", body, query=True)
 
-            def _handle_qwen_query(self, body: Any) -> None:
-                self._dispatch_generate(runtime_server._generate_qwen_query, "自主判断查询", body)
+            def _handle_ops_query(self, body: Any) -> None:
+                self._dispatch_generate(
+                    lambda request: runtime_server._generate_ops_query(request, self.headers), "总控只读查询", body, query=True
+                )
 
             def _handle_green_wave_post(self, action: str, body: Any) -> None:
                 if not isinstance(body, dict):
@@ -386,7 +474,7 @@ class HttpRuntimeServer(LoggingMixin):
                     "已拦截跨域请求: origin=%s host=%s path=%s",
                     origin,
                     host,
-                    self.path,
+                    self._log_path(),
                 )
                 self._send_json(403, {"error": "Cross-origin requests are not allowed"})
                 return True
@@ -394,6 +482,10 @@ class HttpRuntimeServer(LoggingMixin):
             def _send_json(self, status_code: int, payload: dict[str, Any]) -> None:
                 body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
                 self.send_response(status_code)
+                if urlparse(self.path).path in _USAGE_PATHS:
+                    self.send_header("Cache-Control", "no-store")
+                    if status_code == 405:
+                        self.send_header("Allow", "GET")
                 self.send_header("Content-Type", "application/json")
                 self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
@@ -407,8 +499,15 @@ class HttpRuntimeServer(LoggingMixin):
                 self.end_headers()
                 self.wfile.write(body)
 
+            def _log_path(self):
+                path = urlparse(self.path).path
+                return path if path in _USAGE_PATHS else self.path
+
             def log_message(self, format, *args):
-                runtime_server._info("HTTP 访问: %s", format % args)
+                message = format % args
+                if getattr(self, "path", None) and "?" in self.path:
+                    message = message.replace(self.path, self._log_path())
+                runtime_server._info("HTTP 访问: %s", message)
 
         return RuntimeRequestHandler
 
@@ -438,8 +537,19 @@ class HttpRuntimeServer(LoggingMixin):
     def _generate_qwen_tools(self, body: dict[str, Any]) -> dict[str, Any]:
         return self.agent_harness.handle("agent.tools", body)
 
-    def _generate_qwen_query(self, body: dict[str, Any]) -> dict[str, Any]:
-        return self.agent_harness.handle("autonomous", body)
+    def _generate_ops_query(self, body: dict[str, Any], headers=None) -> dict[str, Any]:
+        if "memory" in body:
+            from agents.ops_conversation import handle_conversation
+
+            scope = None
+            if self._ops_memory is not None and headers is not None:
+                try:
+                    scope = self._session_scope(headers)
+                except Exception:
+                    # 绑定验证器由宿主提供，异常时不使用历史，也不记录可能含凭据的异常文本。
+                    self._warning("总控会话绑定不可用，本轮按无状态请求处理")
+            return handle_conversation(self.agent_harness, body, self._ops_memory, scope)
+        return self.agent_harness.handle_query(body)
 
     def _agent_call_log(self, query: Mapping[str, Any] | None = None) -> dict[str, Any]:
         """返回 Agent Harness 最近调用记录（可观测性）。"""

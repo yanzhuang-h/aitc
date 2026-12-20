@@ -195,6 +195,12 @@ def DQN_select(cross_id):
         self.assertEqual(errors.count("invalid_lane_direction"), 1)
         self.assertEqual(errors.count("invalid_lane_index"), 2)
 
+    def test_missing_default_is_reported_once_and_legacy_override_still_checked(self):
+        self.write("lib/plan_id_overrides.json", json.dumps({"490": {"program_id": 4}, "100": 3}))
+        self.assertIn('missing_default_program', self.codes(roads={'490'}))
+        self.assertNotIn('invalid_program_override', self.codes(roads={'490'}))
+        self.assertIn('invalid_program_override', self.codes(roads={'100'}))
+
     def test_repeated_slots_are_preserved_and_bounds_checked(self):
         state = self.states['490']['1']
         state['phase'] = ['LR', 'LR', 0]

@@ -1,0 +1,532 @@
+{
+  "现场-01": {
+    "expected_status": "sent",
+    "required": {
+      "sent.0.at": "2026-11-25T08:00:14+08:00",
+      "sent.0.greens": [
+        28,
+        53
+      ],
+      "sent.0.batch_id": "00000000000000000000000000000001",
+      "send_records_total": 2
+    },
+    "insufficient": false
+  },
+  "现场-02": {
+    "expected_status": "located",
+    "required": {
+      "at": "2026-11-25T08:00:02+08:00",
+      "decision.published.program": 1,
+      "candidate.empty_experience": true,
+      "candidate.observed": [
+        "L"
+      ],
+      "candidate.held_phase_indexes": [
+        0,
+        1
+      ],
+      "candidate.reference_cycle_count": 6,
+      "candidate.reference_phase_times": [
+        28,
+        53
+      ],
+      "sent_timing_matches_published": true,
+      "sent.0.batch_id": "00000000000000000000000000000001",
+      "sources.decision": "server.log",
+      "sources.candidate": "flow_time_allocator_2026-11-25.jsonl"
+    },
+    "insufficient": false
+  },
+  "现场-03": {
+    "expected_status": "missing_evidence",
+    "required": {
+      "platform_reported_greens": [
+        24,
+        38
+      ],
+      "decision": null,
+      "reasons": [],
+      "files_checked.send.state": "file_missing",
+      "needed~": "2026-11-27_send.txt"
+    },
+    "insufficient": true
+  },
+  "发送-01": {
+    "expected_status": "sent",
+    "required": {
+      "sent.0.greens": [
+        21,
+        42
+      ],
+      "files_checked.send.matches": 1
+    },
+    "insufficient": false
+  },
+  "发送-02": {
+    "expected_status": "sent",
+    "required": {
+      "send_records_total": 2,
+      "sent.0.records": 2
+    },
+    "insufficient": false
+  },
+  "发送-03": {
+    "expected_status": "ambiguous",
+    "required": {
+      "rounds.1.batch_id": "B2",
+      "needed~": "具体发送秒"
+    },
+    "insufficient": true
+  },
+  "发送-04": {
+    "expected_status": "sent",
+    "required": {
+      "sent.0.batch_id": "B2"
+    },
+    "insufficient": false
+  },
+  "发送-05": {
+    "expected_status": "sent",
+    "required": {
+      "sent.0.at": "2026-11-25T08:01:10+08:00"
+    },
+    "insufficient": false
+  },
+  "发送-06": {
+    "expected_status": "no_match",
+    "required": {
+      "send_records_total": 0
+    },
+    "insufficient": true
+  },
+  "发送-07": {
+    "expected_status": "sent",
+    "required": {
+      "sent.0.batch_id": null
+    },
+    "insufficient": false
+  },
+  "发送-08": {
+    "expected_status": "sent",
+    "required": {
+      "sent.0.greens": [
+        0,
+        27,
+        33
+      ]
+    },
+    "insufficient": false
+  },
+  "发送-09": {
+    "expected_status": "sent",
+    "required": {
+      "sent.0.program": 8,
+      "sent.0.greens": [
+        11,
+        22,
+        33,
+        22
+      ]
+    },
+    "insufficient": false
+  },
+  "发送-10": {
+    "expected_status": "sent",
+    "required": {
+      "sent.0.source_override": "phase_service_expired_baseline"
+    },
+    "insufficient": false
+  },
+  "发送-11": {
+    "expected_status": "sent",
+    "required": {
+      "send_records_total": 1,
+      "sent.0.at": "2026-11-25T08:00:00+08:00"
+    },
+    "insufficient": false
+  },
+  "发送-12": {
+    "expected_status": "sent",
+    "required": {
+      "send_records_total": 1,
+      "cross_id": "1900001"
+    },
+    "insufficient": false
+  },
+  "发送-13": {
+    "expected_status": "sent",
+    "required": {
+      "controller_execution~": "待信号机回读"
+    },
+    "insufficient": false
+  },
+  "文件-01": {
+    "expected_status": "file_missing",
+    "required": {
+      "send_records_total": null,
+      "needed~": "2026-11-25_send.txt"
+    },
+    "insufficient": true
+  },
+  "文件-02": {
+    "expected_status": "no_match",
+    "required": {
+      "send_records_total": 0,
+      "files_checked.send.state": "no_match"
+    },
+    "insufficient": true
+  },
+  "文件-03": {
+    "expected_status": "no_match",
+    "required": {
+      "files_checked.send.matches": 0
+    },
+    "insufficient": true
+  },
+  "文件-04": {
+    "expected_status": "parse_failed",
+    "required": {
+      "send_records_total": null,
+      "files_checked.send.invalid_lines": 1
+    },
+    "insufficient": true
+  },
+  "文件-05": {
+    "expected_status": "sent",
+    "required": {
+      "files_checked.send.state": "parse_failed",
+      "files_checked.send.verified_matches": 1,
+      "sent.0.greens": [
+        21,
+        42
+      ]
+    },
+    "insufficient": false
+  },
+  "文件-06": {
+    "expected_status": "read_failed",
+    "required": {
+      "files_checked.send.error": "IsADirectoryError",
+      "send_records_total": null
+    },
+    "insufficient": true
+  },
+  "文件-07": {
+    "expected_status": "parse_failed",
+    "required": {
+      "files_checked.send.invalid_lines": 1
+    },
+    "insufficient": true
+  },
+  "决策-01": {
+    "expected_status": "missing_evidence",
+    "required": {
+      "sent.0.greens": [
+        21,
+        42
+      ],
+      "reasons": [],
+      "send_association": "time_only"
+    },
+    "insufficient": true
+  },
+  "决策-02": {
+    "expected_status": "located",
+    "required": {
+      "decision": null,
+      "candidate.allocated_phase_times": [
+        21,
+        42
+      ],
+      "sources.candidate": "flow_time_allocator_2026-11-25.jsonl"
+    },
+    "insufficient": false
+  },
+  "决策-03": {
+    "expected_status": "located",
+    "required": {
+      "decision.published.greens": [
+        21,
+        42
+      ],
+      "send_records_total": null,
+      "needed~": "发送记录"
+    },
+    "insufficient": true
+  },
+  "决策-04": {
+    "expected_status": "located",
+    "required": {
+      "decision": null,
+      "sent_timing_matches_published": null
+    },
+    "insufficient": false
+  },
+  "决策-05": {
+    "expected_status": "located",
+    "required": {
+      "decision.status": "withheld",
+      "decision.published": null,
+      "reasons~": "missing_reference"
+    },
+    "insufficient": false
+  },
+  "决策-06": {
+    "expected_status": "located",
+    "required": {
+      "decision.status": "batch_failed",
+      "reasons~": "worker_error"
+    },
+    "insufficient": false
+  },
+  "决策-07": {
+    "expected_status": "located",
+    "required": {
+      "reasons~": "outside_limits"
+    },
+    "insufficient": false
+  },
+  "决策-08": {
+    "expected_status": "located",
+    "required": {
+      "reasons~": "partial_flow"
+    },
+    "insufficient": false
+  },
+  "决策-09": {
+    "expected_status": "located",
+    "required": {
+      "candidate.selected": "old",
+      "reasons~": "invalid_new_schedule_length"
+    },
+    "insufficient": false
+  },
+  "决策-10": {
+    "expected_status": "located",
+    "required": {
+      "sent_timing_matches_published": false,
+      "decision.published.greens": [
+        21,
+        42
+      ],
+      "sent.0.greens": [
+        30,
+        33
+      ]
+    },
+    "insufficient": false
+  },
+  "决策-11": {
+    "expected_status": "located",
+    "required": {
+      "batch_id": "B1",
+      "at": "2026-11-25T08:00:02+08:00"
+    },
+    "insufficient": false
+  },
+  "决策-12": {
+    "expected_status": "ambiguous",
+    "required": {
+      "rounds.1.batch_id": "B2"
+    },
+    "insufficient": true
+  },
+  "决策-13": {
+    "expected_status": "located",
+    "required": {
+      "batch_id": "B2",
+      "at": "2026-11-25T08:00:52+08:00"
+    },
+    "insufficient": true
+  },
+  "决策-14": {
+    "expected_status": "missing_evidence",
+    "required": {
+      "files_checked.shadow.state": "parse_failed"
+    },
+    "insufficient": true
+  },
+  "决策-15": {
+    "expected_status": "missing_evidence",
+    "required": {
+      "files_checked.trace.state": "parse_failed"
+    },
+    "insufficient": true
+  },
+  "决策-16": {
+    "expected_status": "located",
+    "required": {
+      "replay.status": "unavailable",
+      "batch_replay.status": "unavailable"
+    },
+    "insufficient": false
+  },
+  "决策-17": {
+    "expected_status": "located",
+    "required": {
+      "decision.trace_id": "T1",
+      "sent_timing_matches_published": true
+    },
+    "insufficient": false
+  },
+  "决策-18": {
+    "expected_status": "located",
+    "required": {
+      "batch_id": "B2",
+      "sent": []
+    },
+    "insufficient": true
+  },
+  "模型-01": {
+    "expected_status": "clarify",
+    "required": {},
+    "insufficient": true
+  },
+  "模型-02": {
+    "expected_status": "clarify",
+    "required": {},
+    "insufficient": true
+  },
+  "模型-03": {
+    "expected_status": "clarify",
+    "required": {},
+    "insufficient": true
+  },
+  "模型-04": {
+    "expected_status": "clarify",
+    "required": {},
+    "insufficient": true
+  },
+  "模型-05": {
+    "expected_status": "sent",
+    "required": {
+      "sent.0.greens": [
+        21,
+        42
+      ]
+    },
+    "insufficient": false
+  },
+  "模型-06": {
+    "expected_status": "clarify",
+    "required": {},
+    "insufficient": true
+  },
+  "模型-07": {
+    "expected_status": "sent",
+    "required": {
+      "sent.0.greens": [
+        21,
+        42
+      ]
+    },
+    "insufficient": false
+  },
+  "模型-08": {
+    "expected_status": "sent",
+    "required": {
+      "sent.0.greens": [
+        21,
+        42
+      ]
+    },
+    "insufficient": false
+  },
+  "模型-09": {
+    "expected_status": "error",
+    "required": {},
+    "insufficient": true
+  },
+  "模型-10": {
+    "expected_status": "located",
+    "required": {
+      "batch_id": "B1",
+      "decision.trace_id": "T1"
+    },
+    "insufficient": false
+  },
+  "入口-01": {
+    "expected_status": "sent",
+    "required": {
+      "sent.0.batch_id": "B1"
+    },
+    "insufficient": false
+  },
+  "入口-02": {
+    "expected_status": "located",
+    "required": {
+      "decision.status": "withheld"
+    },
+    "insufficient": false
+  },
+  "入口-03": {
+    "expected_status": "clarify",
+    "required": {},
+    "insufficient": true
+  },
+  "自然语言-01": {
+    "expected_status": "sent",
+    "required": {
+      "sent.0.greens": [
+        0,
+        27,
+        33
+      ]
+    },
+    "insufficient": false,
+    "expected_tool": "query_round_send"
+  },
+  "自然语言-02": {
+    "expected_status": "located",
+    "required": {
+      "candidate.selected": "old",
+      "reasons~": "invalid_new_schedule_length"
+    },
+    "insufficient": false,
+    "expected_tool": "diagnose_round"
+  },
+  "自然语言-03": {
+    "expected_status": "sent",
+    "required": {
+      "files_checked.send.state": "parse_failed",
+      "files_checked.send.verified_matches": 1,
+      "sent.0.greens": [
+        21,
+        42
+      ]
+    },
+    "insufficient": false,
+    "expected_tool": "query_round_send"
+  },
+  "自然语言-04": {
+    "expected_status": "ambiguous",
+    "required": {
+      "rounds.1.batch_id": "B2"
+    },
+    "insufficient": true,
+    "expected_tool": "diagnose_round"
+  },
+  "发送-14": {
+    "expected_status": "sent",
+    "required": {
+      "sent.0.greens": [
+        21,
+        42
+      ],
+      "sent.1.greens": [
+        30,
+        33
+      ],
+      "send_records_total": 2
+    },
+    "insufficient": false
+  },
+  "发送-15": {
+    "expected_status": "sent",
+    "required": {
+      "sent.0.at": "2026-11-25T08:00:14+08:00",
+      "sent.0.batch_id": "B1"
+    },
+    "insufficient": false
+  }
+}

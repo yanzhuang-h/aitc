@@ -19,5 +19,9 @@ class ModelTimeoutError(ModelUnavailableError):
     """原传输层的超时，或服务端明确报告超时。"""
 
 
+class ModelRequestError(ModelGatewayError):
+    """请求在本地构造失败，未发起传输。"""
+
+
 class ModelResponseError(ModelGatewayError):
     """服务响应不是约定的 JSON/文本结构。"""

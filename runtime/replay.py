@@ -16,14 +16,15 @@ import logging
 import math
 import os
 from pathlib import Path
-
-from app.paths import LOGS_DIR
 import random
 import subprocess
 import sys
 import time
 from unittest.mock import patch
 from zoneinfo import ZoneInfo
+
+from app.paths import LOGS_DIR
+from safety.coverage import PublishedBounds
 
 
 @dataclass(frozen=True)
@@ -173,6 +174,7 @@ class _TraceSink(logging.Handler):
         super().close()
 
 
+@patch.dict(os.environ, AITC_LLM_ENABLED='false', AITC_LLM_REQUIRED='false')
 def run_worker(options, mode):
     """使用固定随机种子、虚拟接收时钟与私有输出目录回放。"""
     if options.get('model'):
@@ -222,8 +224,7 @@ def run_worker(options, mode):
                  'lib/green_wave_corridors.json', 'lib/experience_pool/online_experience.json'):
         with Path(name).open('rb') as file:
             configuration_files[name] = hashlib.file_digest(file, 'sha256').hexdigest()
-    settings = replace(settings, llm_enabled=False, llm_required=False,
-                       runtime_data_dir=root/'history', runtime_output_dir=root/'output',
+    settings = replace(settings, runtime_data_dir=root/'history', runtime_output_dir=root/'output',
                        persist_runtime_data=True,
                        prediction_data_dir=Path(options['prediction_dir']) if options['prediction_dir'] else root/'prediction',
                        control_snapshot_dir=root/'snapshots', control_snapshot_enabled=False,
@@ -235,6 +236,7 @@ def run_worker(options, mode):
     app = create_application(settings=settings, logger=logger)
     app.decision_pipeline.worker_count = 1
     rounds, cursor, published, gaps = [], 0, 0, set()
+    bounds = PublishedBounds()
     try:
         with ExitStack() as stack:
             # 回放在独立进程中运行，包含暂缓上线的离线试点。
@@ -277,9 +279,11 @@ def run_worker(options, mode):
                         or len(result_ids) != len(published_ids) or set(result_ids) != published_ids):
                     raise ReplayError('Incomplete, duplicate, or inconsistent intersection batch')
                 published += len(published_ids)
-                gaps.update((trace['intersection_id'], str(trace['final_signal_plan']['program_id']), rule)
-                            for trace in traced if trace['status'] == 'published' and trace['safety_report']
-                            for rule in trace['safety_report']['missing_rules'])
+                for trace in traced:
+                    bounds.observe(trace)
+                    if trace['status'] == 'published' and trace['safety_report']:
+                        gaps.update((trace['intersection_id'], str(trace['final_signal_plan']['program_id']), rule)
+                                    for rule in trace['safety_report']['missing_rules'])
                 rounds.append({'round': index + 1, 'decision_time': decision_time,
                                'ingested_total': cursor, 'result_count': len(result), 'withheld_count': len(withheld_ids),
                                'window_counts': {kind.value: app.datahub.cache.size(kind) for kind in
@@ -297,7 +301,7 @@ def run_worker(options, mode):
                                                          for road, program, rule in sorted(gaps)],
                   'servers_started': False, 'field_delivery_verified': False,
                   'required_unconfigured_domains': ['pedestrian_min_green', 'conflict_matrix', 'yellow_all_red'],
-                  'published_traces': published}
+                  'published_traces': published, 'bounds_coverage': bounds.summary()}
         (root / 'summary.json').write_text(json.dumps(report, ensure_ascii=False, indent=2, allow_nan=False), encoding='utf-8')
         return report
     finally:

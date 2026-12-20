@@ -23,6 +23,7 @@ from lib.cross_info_functions import CROSS_INFO_PATH
 from lib.data_ANS.experience_reader import load_json_cached
 from lib.intersection_strategy import uses_platform_phase_timing
 from lib.platform_flow_coverage import sensor_layout_digest
+from safety.coverage import bounds_check
 _config_lock = threading.RLock()
 LOGGER = logging.getLogger(__name__)
 
@@ -448,7 +449,8 @@ def phase_check(current_result, *, config_snapshot=None, checked_at=None, config
         platform = uses_platform_phase_timing(inter_id)
         states = road_info.get(str(inter_id), {})
         skipped = skips_leading_stage(str(inter_id), plan_id, checked_at)
-        if platform and (plan_id not in states or skipped):
+        synthesized = platform and plan_id not in states
+        if synthesized or (platform and skipped):
             states, slot = resolve_timetable(inter_id, states, checked_at, config_snapshot.get(inter_id))
             if skipped and (not slot or slot["program"] != plan_id or not states[plan_id].get("_skip_first_stage")):
                 res.update(check_status=2, msg="Skipped stage no longer matches active program",
@@ -473,10 +475,9 @@ def phase_check(current_result, *, config_snapshot=None, checked_at=None, config
                 report[inter_id] = res
                 continue
 
-        bounds_source = "intersection_result_config"
+        static_rules = plan_rules or {}
         if not plan_rules:
             plan_rules = road_rules
-            bounds_source = "road_info" if plan_rules else "missing"
             if plan_rules:
                 res["msg"] = "OK (road_info fallback)"
         elif platform:
@@ -491,21 +492,11 @@ def phase_check(current_result, *, config_snapshot=None, checked_at=None, config
                 plan_rules, res["controller_period"], phase_count = timed
                 if not all(phase_list[int(skipped):phase_count]) or any(phase_list[phase_count:8]):
                     raise ValueError("period requires a matching phase layout")
-                bounds_source = "controller_period"
         except (TypeError, ValueError, KeyError, NotImplementedError) as error:
             res.update(check_status=2, msg=str(error), issues=["invalid_period_phase_bounds"])
             report[inter_id] = res
             continue
 
-        if platform:
-            LOGGER.info(
-                "phase_bounds cross_id=%s plan_id=%s source=%s bounds=%s",
-                inter_id, plan_id, bounds_source,
-                {str(index): copy.deepcopy(plan_rules[str(index)])
-                 for index in range(9) if plan_rules and str(index) in plan_rules},
-            )
-
-        # 3. 两边都没有才报缺失
         if not plan_rules:
             if inter_id not in config_snapshot:
                 res["check_status"] = 1
@@ -513,30 +504,42 @@ def phase_check(current_result, *, config_snapshot=None, checked_at=None, config
             else:
                 res["check_status"] = 2
                 res["msg"] = f"Plan {plan_id} not found for this intersection"
-            report[inter_id] = res
-            continue
+            plan_rules = {}
 
-        # 4. 校验前 9 个相位时长
-        for i in range(9):
+        # 只记录本次真正比较过的边界。保留原下标，首段跳过与结尾补零都不算漏查。
+        checked, missing, from_road, zero_minimum = [], [], [], []
+        for i in range(int(skipped), 9):
             val = phase_list[i]
-            
-            # 逻辑：遇到 0 则停止后续相位校验
-            if i == 0 and skipped:
-                continue
             if val == 0:
                 break
-            
             phase_key = str(i)
-            if phase_key in plan_rules:
-                min_val, max_val = plan_rules[phase_key]
-                
-                # 边界检查与原地修正 (支持浮点数比较)
-                if val < min_val:
-                    phase_list[i] = min_val
-                    res["modifications"].append(f"Phase {i}: {val} -> {min_val}")
-                elif val > max_val:
-                    phase_list[i] = max_val
-                    res["modifications"].append(f"Phase {i}: {val} -> {max_val}")
+            if phase_key not in plan_rules:
+                missing.append(i)
+                continue
+
+            min_val, max_val = plan_rules[phase_key]
+            checked.append(i)
+            if timed is None and phase_key not in static_rules:
+                from_road.append(i)
+            if min_val == 0:
+                zero_minimum.append(i)
+            if val < min_val:
+                phase_list[i] = min_val
+                res["modifications"].append(f"Phase {i}: {val} -> {min_val}")
+            elif val > max_val:
+                phase_list[i] = max_val
+                res["modifications"].append(f"Phase {i}: {val} -> {max_val}")
+        combined = "controller_period" if timed is not None else None
+        if synthesized and from_road:
+            # 平台临时补全的边界可能锁定为时段原值，不声称已在 road_info 登记。
+            combined, from_road = "platform_timetable", []
+        res["bounds_check"] = bounds_check(checked, missing, from_road, zero_minimum, combined=combined)
+        if platform:
+            LOGGER.info(
+                "phase_bounds cross_id=%s plan_id=%s source=%s bounds=%s",
+                inter_id, plan_id, res["bounds_check"]["source"],
+                {str(i): copy.deepcopy(plan_rules[str(i)]) for i in range(9) if str(i) in plan_rules},
+            )
 
         if timed is not None and "max_total_green" in res["controller_period"]:
             greens = phase_list[:phase_count]

@@ -1,0 +1,139 @@
+"""只在宿主指定的证据目录内发现原始日志，供查询和离线建索引共用。"""
+
+import json
+import os
+from pathlib import Path
+import re
+
+from app import paths
+
+
+def archive_dirs():
+    base = Path(os.getenv("AITC_DIAGNOSTIC_LOG_DIR", paths.DATA_ROOT))
+    dirs = [base] + [
+        p for p in base.glob("*.*") if re.fullmatch(r"\d{1,2}\.\d{1,2}", p.name) and p.is_dir()
+    ]
+    if (base / "logs_data").is_dir():
+        dirs.append(base / "logs_data")
+    return dirs
+
+
+def archives(kind):
+    # 指定单日目录时，仅枚举该目录内部，绝不隐式借用相邻目录。
+    found = {}
+    for folder in archive_dirs():
+        for directory in (folder, folder / kind):
+            for f in directory.glob(f"????-??-??_{kind}.txt"):
+                found.setdefault(f.name[:10], f)
+    return found
+
+
+def _full_scan(path):
+    with path.open("rb") as stream:
+        yield from enumerate(stream, 1)
+
+
+def read_rows(path, audit, marker=None, *, lines=None):
+    """索引结果和顺序扫描共用行解析与证据状态。空列表表示已查到零条。"""
+    state = audit[str(path)] = {"state": "read_ok", "invalid": 0}
+    try:
+        if lines is None:
+            lines = _full_scan(path)
+        for n, line in lines:
+            if not line.strip() or (
+                marker and (marker not in line or b'"aitc.decision"' not in line)
+            ):
+                continue
+            try:
+                r = json.loads(line[line.find(b"{") :] if marker else line)
+                if not isinstance(r, dict):
+                    raise ValueError()
+            except (ValueError, UnicodeError):
+                state["invalid"] += 1
+                continue
+            yield n, r
+    except FileNotFoundError:
+        state["state"] = "file_missing"
+    except OSError:
+        state["state"] = "read_failed"
+    if state["invalid"] and state["state"] == "read_ok":
+        state["state"] = "parse_failed"
+
+
+def first_file(*paths):
+    return next((path for path in paths if path.is_file()), paths[0])
+
+
+def filtered_records(path, id_field, roads, *, marker=None, audit=None, lines=None):
+    """逐行读归档。诊断调用方可保留读失败与坏行；旧 CLI 仍使用快速预筛。"""
+    if audit is not None:
+        audit.update(file=path.name, state="reading", invalid_lines=0)
+    roads_pattern = "|".join(re.escape(road) for road in sorted(roads))
+    id_pattern = re.compile(rb'"' + id_field.encode() + rb'"\s*:\s*(?:"(?:' + roads_pattern.encode()
+                            + rb')"|(?:' + roads_pattern.encode() + rb')(?=\s*[,}]))')
+    try:
+        if lines is None:
+            lines = _full_scan(path)
+        for _, line in lines:
+            if not line.strip() or (marker is not None and marker not in line):
+                continue
+            hit = id_pattern.search(line)
+            if not hit and audit is None:
+                continue
+            # 大型服务日志的非本口决策只做前筛，纯 JSON 文件同时检查语法。
+            if not hit and marker == b'"aitc.decision"' and id_field.encode() in line:
+                continue
+            try:
+                value = json.loads(line[line.find(b"{") :])
+                if not isinstance(value, dict):
+                    raise ValueError("expected object")
+            except (UnicodeError, ValueError):
+                if audit is not None:
+                    audit["invalid_lines"] += 1
+                continue
+            if hit:
+                yield value
+    except FileNotFoundError:
+        if audit is not None:
+            audit["state"] = "file_missing"
+        return
+    except OSError as error:
+        if audit is None:
+            raise
+        audit.update(state="read_failed", error=type(error).__name__)
+        return
+    if audit is not None:
+        audit["state"] = "parse_failed" if audit["invalid_lines"] else "read_ok"
+
+
+def diagnostic_root(day):
+    # 整个归档根及单日取证目录均可用；显式指定目录后绝不跨目录补证。
+    root = Path(os.environ.get("AITC_DIAGNOSTIC_LOG_DIR", paths.DATA_ROOT))
+    for name in (f"{int(day[5:7])}.{int(day[8:])}", day[5:7] + "." + day[8:]):
+        dated = root / name
+        if dated.is_dir() and any(dated.glob(f"*{day}*")):
+            return dated
+    # 有些取证目录同时保存前一天的原始文件，例如 11.25 内含 11.24。
+    for dated in sorted(root.glob("*.*")):
+        if re.fullmatch(r"\d{1,2}\.\d{1,2}", dated.name) and (dated / f"{day}_flow.txt").is_file():
+            return dated
+    if (root / "logs_data").is_dir():
+        return root / "logs_data"
+    return root if "AITC_DIAGNOSTIC_LOG_DIR" in os.environ else paths.LOGS_DIR
+
+
+def daily_files(day):
+    root = diagnostic_root(day)
+    # 午夜轮转后先查该日专属日志，再兼容未轮转或跨日的 server.log。
+    # 仅在已授权目录内拼文件名，不从 server.log 的软链接目标推导其他路径。
+    roots = [root]
+    if root == paths.LOGS_DIR and "AITC_DIAGNOSTIC_LOG_DIR" not in os.environ:
+        roots.append(paths.PROJECT_ROOT)
+    server = first_file(*(folder / name for name in (f"server.log.{day}", "server.log") for folder in roots))
+    return {
+        key: first_file(root / directory / name, root / name)
+        for key, directory, name in [
+            ("shadow", "shadow", f"flow_time_allocator_{day}.jsonl"),
+            *((k, k, f"{day}_{k}.txt") for k in ("send", "flow", "extend", "queue", "stage")),
+        ]
+    } | {"trace": server}

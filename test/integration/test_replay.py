@@ -1,4 +1,5 @@
 import json
+import os
 from datetime import datetime, timezone
 from pathlib import Path
 import subprocess
@@ -12,7 +13,7 @@ from test.fixtures.v2_baseline_controller import FIXED_TIME
 
 
 class ReplayIntegrationTest(unittest.TestCase):
-    def run_replay(self, root):
+    def run_replay(self, root, *, env=None):
         tcp, http = root/'tcp.jsonl', root/'http.jsonl'
         payloads = source_payloads(FIXED_TIME)
         tcp.write_text(json.dumps(payloads[0][2] | {'AITC_SYS_TS': FIXED_TIME}) + '\n')
@@ -20,9 +21,21 @@ class ReplayIntegrationTest(unittest.TestCase):
         args = [sys.executable, '-m', 'runtime.replay', '--tcp', str(tcp), '--http', str(http),
                 '--output', str(root/'report'), '--rounds', '2', '--interval', '601']
         run = subprocess.run(args, text=True, capture_output=True, timeout=60,
-                             cwd=Path(__file__).resolve().parents[2])
+                             cwd=Path(__file__).resolve().parents[2], env=env)
         self.assertEqual(run.returncode, 0, run.stderr)
         return json.loads((root/'report/comparison.json').read_text())
+
+    def test_workers_disable_deepseek_before_validating_credentials(self):
+        env = dict(os.environ, AITC_LLM_ENABLED='true', AITC_LLM_REQUIRED='true',
+                   AITC_MODEL_PROVIDER='deepseek', AITC_MODEL_NAME='deepseek-flash',
+                   AITC_MODEL_BASE_URL='https://example.invalid/v1',
+                   AITC_MODEL_API_KEY='', AITC_LLM_API_KEY='', MODEL_API_KEY='', LLM_API_KEY='')
+        with tempfile.TemporaryDirectory() as directory:
+            report = self.run_replay(Path(directory), env=env)
+        for mode in ('baseline', 'v2'):
+            with self.subTest(mode=mode):
+                self.assertEqual(report[mode]['model_provider'], 'disabled')
+                self.assertEqual(report[mode]['model_metrics']['attempts'], 0)
 
     def test_real_worker_ingestion_windows_original_baseline_and_trace_isolation(self):
         with tempfile.TemporaryDirectory() as directory:

@@ -17,6 +17,22 @@ class DataQueryTools:
     SUMMARY = "summary"
     FULL = "full"
 
+    ROUND_PARAMS = {
+        "type": "object",
+        "additionalProperties": False,
+        "properties": {
+            "cross_id": {"type": "string"},
+            "date": {"type": "string", "description": "YYYY-MM-DD"},
+            "time": {"type": "string", "description": "北京时间 HH:MM 或 HH:MM:SS"},
+            "batch_id": {"type": "string"},
+            "platform_greens": {"type": "array", "items": {"type": "integer"}},
+        },
+        "required": ["cross_id", "date", "time"],
+    }
+    ROUND_TOOLS = {
+        "query_round_send": "按发送时刻读取服务器发往平台的出站报文，列出方案号、各阶段时长（含零秒）及发送日志质量。查询发出的内容到此即可。",
+        "diagnose_round": "按决策时间查配时计算的轮次和批次，列出候选及采纳、回退依据。同一时段有多批时返回批次供选择，可关联同批发送记录。",
+    }
     _TOOL_SCHEMAS = [
         {
             "name": "query_recent_runtime_data",
@@ -129,6 +145,7 @@ class DataQueryTools:
 
     def _register_tools(self) -> None:
         """把所有工具定义与处理函数注册进统一注册中心。"""
+        self.register_diagnostics(self.registry, self.query_service)
         handlers = {
             "query_recent_runtime_data": self.query_recent_runtime_data,
             "query_runtime_history": self.query_runtime_history,
@@ -170,6 +187,29 @@ class DataQueryTools:
             return self.registry.invoke(name, arguments)
         except (TypeError, ValueError, RuntimeError) as error:
             return self._error(str(error))
+
+    @classmethod
+    def register_diagnostics(cls, registry, service=None):
+        from .observation_queries import register
+        register(registry,service)
+        for name, description in cls.ROUND_TOOLS.items():
+            registry.register(name, description, cls.ROUND_PARAMS, getattr(cls, name))
+        return registry
+
+    @staticmethod
+    def query_round_send(cross_id, date, time, batch_id=None, platform_greens=None):
+        return DataQueryTools._round_result(cross_id, date, time, batch_id, platform_greens, "send")
+
+    @staticmethod
+    def diagnose_round(cross_id, date, time, batch_id=None, platform_greens=None):
+        return DataQueryTools._round_result(cross_id, date, time, batch_id, platform_greens, "why")
+
+    @staticmethod
+    def _round_result(cross_id, date, time, batch_id, platform_greens, question):
+        from .round_diagnosis import diagnose_round, operator_summary
+
+        data = diagnose_round(cross_id, date, time, batch_id, platform_greens, question)
+        return ToolResponse.ok(summary=operator_summary(data), data=data).to_dict()
 
     def query_recent_runtime_data(
         self,

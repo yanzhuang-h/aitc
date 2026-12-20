@@ -92,6 +92,84 @@ class InputTimebaseDiagnosticsTests(unittest.TestCase):
         self.assertIs(snapshot["flow"][0], snapshot["flow_received"][0][1])
         self.assertEqual(payload, {"jtll_ddbh": 1, "ts": STAMP * 1000})
 
+    def test_frozen_windows_preserve_passage_and_receipt_boundaries(self):
+        import Lambdas
+
+        cache = ShortTermMemory()
+        processor = RuntimeDataProcessor(cache, Lambdas)
+        # 刚到的迟报按过车时刻过滤。即使计算跨过秒边界，两个窗口仍按同一截止点计算。
+        for age in (0, 149999, 150000, 599999, 600000, -1):
+            cache.add(DataKind.FLOW, {"jtll_ddbh": 110029, "ycsb_cdbh": 1, "ts": STAMP * 1000 - age},
+                      timestamp=STAMP)
+        # 乱序入队时，超龄记录可能在队列中部。短窗接收时间恰在左边界也不计入。
+        for received in (STAMP - 150, STAMP - 601, STAMP + 1):
+            cache.add(DataKind.FLOW, {"jtll_ddbh": 110029, "ycsb_cdbh": 1, "ts": STAMP * 1000},
+                      timestamp=received)
+        with patch("time.time", return_value=STAMP):
+            snapshot = processor.snapshot()
+        primary, secondary = {}, {}
+        with patch("time.time", return_value=STAMP + 2):
+            full, _ = processor.flow(snapshot=snapshot, evidence=primary)
+            short, _ = processor.flow_duration(150, snapshot=snapshot, evidence=secondary)
+        self.assertEqual((sum(full[ROAD]), sum(short[ROAD])), (5, 2))
+        self.assertEqual((primary["cutoff_ms"], secondary["cutoff_ms"]), (STAMP * 1000,) * 2)
+
+    def test_empty_flow_batch_keeps_the_actual_two_window_boundaries(self):
+        with isolated_runtime(), acceptance_application() as (app, logger):
+            pipeline = app.decision_pipeline
+            pipeline.run_once()
+            evidence = next(row["flow_evidence"] for row in emitted(logger)
+                            if row["event"] == "aitc.decision" and row["intersection_id"] == ROAD)
+            for key, width in (("primary", app.datahub.cache.windows[DataKind.FLOW]),
+                               ("secondary", pipeline.flow_duration_seconds)):
+                self.assertEqual(evidence[key]["cutoff_ms"], int(FIXED_TIME * 1000))
+                self.assertEqual(evidence[key]["window_seconds"], width)
+                self.assertEqual(evidence[key]["accepted"], 0)
+                self.assertEqual(evidence[key]["ids"], [])
+
+    def test_arrival_between_flow_windows_waits_for_next_batch(self):
+        from datahub import cache_processor
+
+        with isolated_runtime(), acceptance_application() as (app, logger):
+            pipeline = app.decision_pipeline
+            detector = next(k for k, v in app.datahub.lambdas.location_to_intersection_lambda.items()
+                            if str(v[0]) == ROAD)
+            cache = app.datahub.cache
+
+            def receive(n):
+                cache.add(DataKind.FLOW, {
+                    "jtll_ddbh": detector, "ts": (FIXED_TIME - n) * 1000,
+                    "ycsb_cdbh": 1, "AITC_FLOW_ID": str(n) * 32,
+                }, timestamp=FIXED_TIME - 1)
+                cache.add(DataKind.EXTEND, {
+                    "CrossId": ROAD, "curStageNo": str(n), "time": (FIXED_TIME - 1) * 1000,
+                }, timestamp=FIXED_TIME - 1)
+
+            receive(1)
+            aggregate = cache_processor.process_flow_data
+
+            def between_windows(*args, **kwargs):
+                result = aggregate(*args, **kwargs)
+                if kwargs["window_seconds"] == 600:
+                    receive(2)
+                return result
+
+            with patch.object(pipeline, "dqn_select", wraps=pipeline.dqn_select) as select:
+                with patch.object(cache_processor, "process_flow_data", side_effect=between_windows):
+                    pipeline.run_once()
+                pipeline.run_once()
+            requests = [c.args[0] for c in select.call_args_list if c.args[0].cross_id == ROAD]
+            self.assertEqual([(sum(r.traffic_vector), sum(r.traffic_vector_duration2),
+                               sum(map(len, r.extend_map.values()))) for r in requests],
+                             [(1, 1, 1), (2, 2, 2)])
+            traces = [row["flow_evidence"] for row in emitted(logger)
+                      if row["event"] == "aitc.decision" and row["intersection_id"] == ROAD]
+            self.assertEqual(len(traces), 2)
+            for n, trace in enumerate(traces, 1):
+                self.assertEqual(trace["primary"]["cutoff_ms"], trace["secondary"]["cutoff_ms"])
+                for window in trace.values():
+                    self.assertEqual(window["ids"], [str(i) * 32 for i in range(1, n + 1)])
+
     def test_real_pipeline_emits_one_batch_summary_without_changing_selector_or_wire(self):
         with isolated_runtime(), acceptance_application() as (app, logger):
             detector = next(detector for detector, location in app.datahub.lambdas.location_to_intersection_lambda.items()

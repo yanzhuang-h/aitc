@@ -76,21 +76,10 @@ def _first_file(*paths):
     return next((path for path in paths if path.is_file()), paths[0])
 
 
-def _records(path, id_field, roads, *, marker=None):
-    if not path.is_file():
-        return
-    roads_pattern = "|".join(re.escape(road) for road in sorted(roads))
-    id_pattern = re.compile(rb'"' + id_field.encode() + rb'"\s*:\s*"(' + roads_pattern.encode() + rb')"')
-    with path.open("rb") as stream:
-        for line in stream:
-            if (marker is not None and marker not in line) or not id_pattern.search(line):
-                continue
-            try:
-                value = json.loads(line[line.find(b"{") :])
-            except (UnicodeError, ValueError):
-                continue
-            if isinstance(value, dict):
-                yield value
+def _records(path, id_field, roads, *, marker=None, audit=None):
+    from datahub.archive import filtered_records
+
+    yield from filtered_records(path, id_field, roads, marker=marker, audit=audit)
 
 
 def _in_window(value, start, end):

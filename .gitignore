@@ -60,3 +60,9 @@ new_online_data_map_lambda.py
 
 # 本地共享目录软链
 /logs_data
+
+# 本地取证索引、会话记忆及 SQLite 临时文件
+*.sqlite3
+*.sqlite3-*
+*.db
+*.db-*

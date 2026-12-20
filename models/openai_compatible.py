@@ -13,7 +13,9 @@ import time
 from typing import Any, Literal, Mapping, Sequence
 from urllib import error, request
 
+from .errors import ModelRequestError
 from .schemas import ChatCompletionEnvelope
+from .usage import model_attempt, response_fields
 
 
 @dataclass(frozen=True, slots=True)
@@ -91,17 +93,31 @@ class OpenAICompatibleLLMClient:
             # 显式关闭 Qwen3 思考块，防止工具 JSON 的输出预算被占用。
             payload["chat_template_kwargs"] = {"enable_thinking": self.enable_thinking}
             if extra_body:
-                payload.setdefault("extra_body", {}).update(dict(extra_body))
+                # vLLM 在 HTTP 顶层识别 response_format，保留其余既有扩展字段的位置。
+                extra = dict(extra_body)
+                if "response_format" in extra:
+                    payload["response_format"] = extra.pop("response_format")
+                if extra:
+                    payload.setdefault("extra_body", {}).update(extra)
 
         retries = self.max_retries if max_retries is None else max_retries
+        try:
+            body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise ModelRequestError("无法序列化模型请求") from exc
         attempt = 0
         while True:
             try:
-                response = (
-                    self._post_json("/chat/completions", payload)
-                    if timeout_seconds is None
-                    else self._post_json("/chat/completions", payload, timeout_seconds=timeout_seconds)
+                req = request.Request(
+                    self.base_url + "/chat/completions", data=body, headers=self._headers(), method="POST"
                 )
+            except ValueError as exc:
+                raise ModelRequestError("模型请求地址无效") from exc
+            try:
+                with model_attempt(self, attempt + 1) as observation:
+                    response = self._open_json(req, timeout_seconds=timeout_seconds, observation=observation)
+                    response_fields(observation, response)
+                    message = ChatCompletionEnvelope.model_validate(response).choices[0].message
                 break
             except LLMServiceError as exc:
                 if attempt >= retries or not self._is_retryable(exc.status_code):
@@ -109,7 +125,6 @@ class OpenAICompatibleLLMClient:
                 attempt += 1
                 time.sleep(0.5 * (2 ** (attempt - 1)))
 
-        message = ChatCompletionEnvelope.model_validate(response).choices[0].message
         return ChatCompletionResult(
             content=message.content or "",
             reasoning_content=message.reasoning_content,
@@ -119,18 +134,6 @@ class OpenAICompatibleLLMClient:
     def list_models(self) -> Mapping[str, Any]:
         return self._get_json("/models")
 
-    def _post_json(
-        self, path: str, payload: Mapping[str, Any], *, timeout_seconds: float | None = None,
-    ) -> Mapping[str, Any]:
-        body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
-        req = request.Request(
-            self.base_url + path,
-            data=body,
-            headers=self._headers(),
-            method="POST",
-        )
-        return self._open_json(req, timeout_seconds=timeout_seconds) if timeout_seconds is not None else self._open_json(req)
-
     def _get_json(self, path: str) -> Mapping[str, Any]:
         req = request.Request(
             self.base_url + path,
@@ -139,9 +142,13 @@ class OpenAICompatibleLLMClient:
         )
         return self._open_json(req)
 
-    def _open_json(self, req: request.Request, *, timeout_seconds: float | None = None) -> Mapping[str, Any]:
+    def _open_json(
+        self, req: request.Request, *, timeout_seconds: float | None = None, observation: dict | None = None,
+    ) -> Mapping[str, Any]:
         try:
             with request.urlopen(req, timeout=self.timeout_seconds if timeout_seconds is None else timeout_seconds) as response:
+                if observation is not None and isinstance(status := getattr(response, "status", None), int):
+                    observation["http_status"] = int(status)
                 return json.loads(response.read().decode("utf-8"))
         except error.HTTPError as exc:
             detail = exc.read().decode("utf-8", errors="replace")

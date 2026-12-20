@@ -3,3 +3,6 @@
 *.bat text eol=crlf
 *.cmd text eol=crlf
 *.ps1 text eol=crlf
+
+# 导出后的评测报告仍能标出源提交。
+tools/eval_ops_agent.py export-subst

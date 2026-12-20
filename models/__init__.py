@@ -3,7 +3,7 @@
 from .openai_compatible import ChatCompletionResult, OpenAICompatibleLLMClient
 from .errors import (
     ModelGatewayError, ModelDisabledError, ModelUnavailableError,
-    ModelTimeoutError, ModelResponseError,
+    ModelTimeoutError, ModelRequestError, ModelResponseError,
 )
 from .gateway import ModelGateway, as_model_gateway
 from .providers import DeepSeekProvider, DisabledProvider, MockProvider, QwenProvider
@@ -14,5 +14,6 @@ __all__ = [
     "OpenAICompatibleLLMClient",
     "ModelGateway", "as_model_gateway", "ModelMessage", "ModelRequest", "ModelResponse",
     "QwenProvider", "DeepSeekProvider", "MockProvider", "DisabledProvider", "ModelGatewayError",
+    "ModelRequestError",
     "ModelDisabledError", "ModelUnavailableError", "ModelTimeoutError", "ModelResponseError",
 ]

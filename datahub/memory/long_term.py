@@ -47,6 +47,10 @@ class LongTermMemory:
             received_at=received_at,
         )
 
+    def latest_received(self, kind, road, cutoff):
+        rows = self._repository.runtime.query(kind, intersection_id=road, end_at=cutoff, latest_received=True)
+        return rows[0] if rows else None
+
     def get_latest_runtime_data(self, kind: DataKind | str) -> dict[str, Any] | None:
         return self._repository.runtime.latest(kind)
 

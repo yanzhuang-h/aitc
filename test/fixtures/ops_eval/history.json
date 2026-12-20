@@ -1,0 +1,160 @@
+{
+  "hist-s": {
+    "path": "2026-11-25_send.txt",
+    "rows": [
+      {
+        "additional": {
+          "tlLogic": {
+            "id": "1700035",
+            "programID": 1,
+            "phase": [
+              {
+                "duration": 28
+              },
+              {
+                "duration": 53
+              }
+            ]
+          }
+        },
+        "AITC_DECISION_BATCH_ID": "00000000000000000000000000000001",
+        "AITC_SYS_TS": 1795564814,
+        "AITC_PLAN_SHA256": "182fa7888594695777392cb0377b788e1eca0cea01143883706659408564ca6e"
+      },
+      {
+        "additional": {
+          "tlLogic": {
+            "id": "1700035",
+            "programID": 1,
+            "phase": [
+              {
+                "duration": 28
+              },
+              {
+                "duration": 53
+              }
+            ]
+          }
+        },
+        "AITC_DECISION_BATCH_ID": "00000000000000000000000000000001",
+        "AITC_SYS_TS": 1795564814,
+        "AITC_PLAN_SHA256": "182fa7888594695777392cb0377b788e1eca0cea01143883706659408564ca6e"
+      }
+    ]
+  },
+  "hist-c": {
+    "path": "flow_time_allocator_2026-11-25.jsonl",
+    "rows": [
+      {
+        "road_id": "1700035",
+        "observed_at": "2026-11-25T08:00:02+08:00",
+        "batch_id": "00000000000000000000000000000001",
+        "selected_schedule_source": "new",
+        "flow_directions": [
+          "L"
+        ],
+        "experience_road_sha256": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
+        "cold_start": {
+          "status": "observed_cycle_flow_budget",
+          "reference_cycle_count": 6,
+          "matching_programs": [
+            "1"
+          ],
+          "phase_names": [
+            "LR",
+            "U"
+          ],
+          "reference_phase_times": [
+            28,
+            53
+          ],
+          "allocated_phase_times": [
+            28,
+            53
+          ],
+          "minimums": [
+            20,
+            35
+          ],
+          "maximums": [
+            200,
+            200
+          ],
+          "flow_weights": [
+            0,
+            0
+          ],
+          "held_phase_indexes": [
+            0,
+            1
+          ],
+          "cold_phase_indexes": [
+            0,
+            1
+          ],
+          "adjustable_phase_count": 0,
+          "reallocation_headroom_seconds": 0,
+          "direction_targets": {
+            "UTL": 53,
+            "U": 53,
+            "R": 28,
+            "L": 28
+          },
+          "cycle_extension_seconds": 0,
+          "unmet_minimum_cycle_seconds": 0,
+          "requested_budget": 81,
+          "bounded_budget": 81,
+          "allocated_budget": 81,
+          "unallocated_budget": 0
+        },
+        "selected_schedule": [
+          53,
+          0,
+          28,
+          28,
+          53,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "cross_info": "AITC-V3.0.1123.0/lib/cross_info.json",
+        "effective_cross_info": {
+          "jtll_ddbh": {
+            "1": "L",
+            "2": "R"
+          }
+        }
+      }
+    ]
+  },
+  "hist-d": {
+    "path": "server.log",
+    "rows": [
+      {
+        "event": "aitc.decision",
+        "intersection_id": "1700035",
+        "input_timestamp": 1795564802.3239543,
+        "batch_id": "00000000000000000000000000000001",
+        "trace_id": "00000000000000000000000000000002",
+        "status": "published",
+        "formatted_plan": {
+          "id": "1700035",
+          "type": "NoType",
+          "programID": 1,
+          "phase": [
+            {
+              "duration": 28
+            },
+            {
+              "duration": 53
+            }
+          ]
+        },
+        "fallback_reason": [],
+        "plan_sha256": "182fa7888594695777392cb0377b788e1eca0cea01143883706659408564ca6e"
+      }
+    ]
+  }
+}

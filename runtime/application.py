@@ -19,7 +19,8 @@ from lib.Global_intersection_coordinate import coordinate
 from phase_check import PeriodDispatchGuard, get_intersection_result_config, phase_check
 
 from app.config import RuntimeSettings
-from app.paths import PROJECT_ROOT
+from app.paths import LOGS_DIR, PROJECT_ROOT
+from models.usage_log import ModelUsageLog
 from lib.data_ANS.experience_reader import runtime_experience_path
 from control.policies import BaselineController
 from safety.service import ControlSafetyEngine
@@ -284,6 +285,8 @@ def create_application(logger=None, settings: RuntimeSettings | None = None) -> 
     symbolic_agent = SymbolicDataAgent(data_tools)
     green_wave_service = GreenWaveDataService(logger=logger)
     agent_harness = AgentHarness(
+        model_usage=ModelUsageLog(LOGS_DIR / "model_usage"),
+        query_service=query_service,
         signal_timing_tool=signal_timing_tool,
         symbolic_agent=symbolic_agent,
         qwen_agent=qwen_agent,

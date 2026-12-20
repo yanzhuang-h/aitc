@@ -124,6 +124,7 @@ class DecisionTrace(BaseModel):
     fallback_reason: list[str] = Field(default_factory=list)
     quality_issues: list[str] = Field(default_factory=list)
     errors: list[TraceError] = Field(default_factory=list)
+    flow_evidence: dict[str, Any] | None = None
     flow_dispatch: dict[str, Any] | None = None
     status: Literal["pending", "published", "withheld", "batch_failed"] = "pending"
     publication_target: Literal["result_warehouse"] | None = "result_warehouse"

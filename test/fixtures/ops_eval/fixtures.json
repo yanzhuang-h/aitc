@@ -1,0 +1,470 @@
+{
+  "s": {
+    "path": "2026-11-25_send.txt",
+    "rows": [
+      {
+        "additional": {
+          "tlLogic": {
+            "id": "1900001",
+            "programID": 3,
+            "phase": [
+              {
+                "duration": 21
+              },
+              {
+                "duration": 42
+              }
+            ]
+          }
+        },
+        "AITC_SYS_TS": 1795564814,
+        "AITC_DECISION_BATCH_ID": "B1"
+      }
+    ]
+  },
+  "next": {
+    "path": "2026-11-25_send.txt",
+    "rows": [
+      {
+        "additional": {
+          "tlLogic": {
+            "id": "1900001",
+            "programID": 3,
+            "phase": [
+              {
+                "duration": 23
+              },
+              {
+                "duration": 40
+              }
+            ]
+          }
+        },
+        "AITC_SYS_TS": 1795564844,
+        "AITC_DECISION_BATCH_ID": "B2"
+      }
+    ]
+  },
+  "edge": {
+    "path": "2026-11-25_send.txt",
+    "rows": [
+      {
+        "additional": {
+          "tlLogic": {
+            "id": "1900001",
+            "programID": 3,
+            "phase": [
+              {
+                "duration": 21
+              },
+              {
+                "duration": 42
+              }
+            ]
+          }
+        },
+        "AITC_SYS_TS": 1795564860,
+        "AITC_DECISION_BATCH_ID": "B3"
+      }
+    ]
+  },
+  "prev": {
+    "path": "2026-11-25_send.txt",
+    "rows": [
+      {
+        "additional": {
+          "tlLogic": {
+            "id": "1900001",
+            "programID": 3,
+            "phase": [
+              {
+                "duration": 21
+              },
+              {
+                "duration": 42
+              }
+            ]
+          }
+        },
+        "AITC_SYS_TS": 1795564799,
+        "AITC_DECISION_BATCH_ID": "B0"
+      }
+    ]
+  },
+  "first": {
+    "path": "2026-11-25_send.txt",
+    "rows": [
+      {
+        "additional": {
+          "tlLogic": {
+            "id": "1900001",
+            "programID": 3,
+            "phase": [
+              {
+                "duration": 21
+              },
+              {
+                "duration": 42
+              }
+            ]
+          }
+        },
+        "AITC_SYS_TS": 1795564800,
+        "AITC_DECISION_BATCH_ID": "B1"
+      }
+    ]
+  },
+  "zero": {
+    "path": "2026-11-25_send.txt",
+    "rows": [
+      {
+        "additional": {
+          "tlLogic": {
+            "id": "1900001",
+            "programID": 3,
+            "phase": [
+              {
+                "duration": 0
+              },
+              {
+                "duration": 27
+              },
+              {
+                "duration": 33
+              }
+            ]
+          }
+        },
+        "AITC_SYS_TS": 1795564814,
+        "AITC_DECISION_BATCH_ID": "B1"
+      }
+    ]
+  },
+  "other": {
+    "path": "2026-11-25_send.txt",
+    "rows": [
+      {
+        "additional": {
+          "tlLogic": {
+            "id": "1900002",
+            "programID": 3,
+            "phase": [
+              {
+                "duration": 21
+              },
+              {
+                "duration": 42
+              }
+            ]
+          }
+        },
+        "AITC_SYS_TS": 1795564814,
+        "AITC_DECISION_BATCH_ID": "B1"
+      }
+    ]
+  },
+  "legacy": {
+    "path": "2026-11-25_send.txt",
+    "rows": [
+      {
+        "additional": {
+          "tlLogic": {
+            "id": "1900001",
+            "programID": 3,
+            "phase": [
+              {
+                "duration": 21
+              },
+              {
+                "duration": 42
+              }
+            ]
+          }
+        },
+        "AITC_SYS_TS": 1795564814
+      }
+    ]
+  },
+  "override": {
+    "path": "2026-11-25_send.txt",
+    "rows": [
+      {
+        "additional": {
+          "tlLogic": {
+            "id": "1900001",
+            "programID": 3,
+            "phase": [
+              {
+                "duration": 30
+              },
+              {
+                "duration": 33
+              }
+            ]
+          }
+        },
+        "AITC_SYS_TS": 1795564814,
+        "AITC_TIMING_SOURCE": "phase_service_expired_baseline",
+        "AITC_DECISION_BATCH_ID": "B1"
+      }
+    ]
+  },
+  "late": {
+    "path": "2026-11-25_send.txt",
+    "rows": [
+      {
+        "additional": {
+          "tlLogic": {
+            "id": "1900001",
+            "programID": 3,
+            "phase": [
+              {
+                "duration": 21
+              },
+              {
+                "duration": 42
+              }
+            ]
+          }
+        },
+        "AITC_SYS_TS": 1795564870,
+        "AITC_DECISION_BATCH_ID": "B1"
+      }
+    ]
+  },
+  "three": {
+    "path": "2026-11-25_send.txt",
+    "rows": [
+      {
+        "additional": {
+          "tlLogic": {
+            "id": "1900001",
+            "programID": 8,
+            "phase": [
+              {
+                "duration": 11
+              },
+              {
+                "duration": 22
+              },
+              {
+                "duration": 33
+              },
+              {
+                "duration": 22
+              }
+            ]
+          }
+        },
+        "AITC_SYS_TS": 1795564814,
+        "AITC_DECISION_BATCH_ID": "B1"
+      }
+    ]
+  },
+  "broken": {
+    "path": "2026-11-25_send.txt",
+    "rows": [],
+    "raw": "{broken}\n"
+  },
+  "empty": {
+    "path": "2026-11-25_send.txt",
+    "rows": []
+  },
+  "unread": {
+    "path": "send/2026-11-25_send.txt",
+    "rows": [],
+    "directory": true
+  },
+  "schema": {
+    "path": "2026-11-25_send.txt",
+    "rows": [
+      {
+        "additional": {
+          "tlLogic": {
+            "id": "1900001",
+            "phase": [
+              {}
+            ]
+          }
+        },
+        "AITC_SYS_TS": 1795564800
+      }
+    ]
+  },
+  "c": {
+    "path": "flow_time_allocator_2026-11-25.jsonl",
+    "rows": [
+      {
+        "road_id": "1900001",
+        "batch_id": "B1",
+        "observed_at": 1795564802,
+        "selected_schedule_source": "new",
+        "flow_directions": [
+          "R"
+        ],
+        "cold_start": {
+          "phase_names": [
+            "R",
+            "U"
+          ],
+          "reference_phase_times": [
+            21,
+            42
+          ],
+          "allocated_phase_times": [
+            21,
+            42
+          ],
+          "reference_cycle_count": 3,
+          "held_phase_indexes": [
+            0,
+            1
+          ]
+        }
+      }
+    ]
+  },
+  "c2": {
+    "path": "flow_time_allocator_2026-11-25.jsonl",
+    "rows": [
+      {
+        "road_id": "1900001",
+        "batch_id": "B2",
+        "observed_at": 1795564852
+      }
+    ]
+  },
+  "old": {
+    "path": "flow_time_allocator_2026-11-25.jsonl",
+    "rows": [
+      {
+        "road_id": "1900001",
+        "batch_id": "B1",
+        "observed_at": 1795564802,
+        "selected_schedule_source": "old",
+        "selection_fallback_reason": "invalid_new_schedule_length"
+      }
+    ]
+  },
+  "d": {
+    "path": "server.log",
+    "rows": [
+      {
+        "event": "aitc.decision",
+        "intersection_id": "1900001",
+        "input_timestamp": 1795564802,
+        "batch_id": "B1",
+        "trace_id": "T1",
+        "status": "published",
+        "formatted_plan": {
+          "programID": 3,
+          "phase": [
+            {
+              "duration": 21
+            },
+            {
+              "duration": 42
+            }
+          ]
+        }
+      }
+    ]
+  },
+  "hold": {
+    "path": "server.log",
+    "rows": [
+      {
+        "event": "aitc.decision",
+        "intersection_id": "1900001",
+        "input_timestamp": 1795564802,
+        "batch_id": "B1",
+        "trace_id": "T1",
+        "status": "withheld",
+        "fallback_reason": [
+          "missing_reference"
+        ]
+      }
+    ]
+  },
+  "fail": {
+    "path": "server.log",
+    "rows": [
+      {
+        "event": "aitc.decision",
+        "intersection_id": "1900001",
+        "input_timestamp": 1795564802,
+        "batch_id": "B1",
+        "trace_id": "T1",
+        "status": "batch_failed",
+        "fallback_reason": [
+          "worker_error"
+        ]
+      }
+    ]
+  },
+  "safe": {
+    "path": "server.log",
+    "rows": [
+      {
+        "event": "aitc.decision",
+        "intersection_id": "1900001",
+        "input_timestamp": 1795564802,
+        "batch_id": "B1",
+        "trace_id": "T1",
+        "status": "published",
+        "safety_report": {
+          "fallback_reason": "outside_limits"
+        }
+      }
+    ]
+  },
+  "dispatch": {
+    "path": "server.log",
+    "rows": [
+      {
+        "event": "aitc.decision",
+        "intersection_id": "1900001",
+        "input_timestamp": 1795564802,
+        "batch_id": "B1",
+        "trace_id": "T1",
+        "status": "published",
+        "flow_dispatch": {
+          "reason": "partial_flow"
+        }
+      }
+    ]
+  },
+  "invalidshadow": {
+    "path": "flow_time_allocator_2026-11-25.jsonl",
+    "rows": [],
+    "raw": "no-json\n"
+  },
+  "invalidtrace": {
+    "path": "server.log",
+    "rows": [],
+    "raw": "{\"event\":\"aitc.decision\",\"intersection_id\":\"1900001\"\n"
+  },
+  "utc": {
+    "path": "2026-11-25_send.txt",
+    "rows": [
+      {
+        "additional": {
+          "tlLogic": {
+            "id": "1900001",
+            "programID": 3,
+            "phase": [
+              {
+                "duration": 21
+              },
+              {
+                "duration": 42
+              }
+            ]
+          }
+        },
+        "AITC_SYS_TS": "2026-11-25T00:00:14Z",
+        "AITC_DECISION_BATCH_ID": "B1"
+      }
+    ]
+  }
+}

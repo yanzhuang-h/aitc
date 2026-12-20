@@ -4,7 +4,7 @@
 
 V2 运行交通状态统一通过 `TrafficDataHub` 写入；复用原缓存和聚合，新增按路口隔离的
 当前事件、最近 N 轮决策输入及质量查询。接口、配置和兼容边界见
-[Phase 3 DataHub](../../docs/v2_datahub.md)。
+[Phase 3 DataHub](../docs/v2_datahub.md)。
 
 ## 记忆层
 
@@ -25,6 +25,10 @@ V2 运行交通状态统一通过 `TrafficDataHub` 写入；复用原缓存和�
 - `config.py`、`config_sync.py`：配置访问与配置同步边界。
 
 这些组件按接入、校验、存储、处理和输出职责组织在 `datahub` 中；它们是记忆层的工具实现，不承担长短期记忆语义。
+
+## 历史取证
+
+[archive.py](archive.py) 负责只读归档发现、行解析及文件状态。[archive_index.py](archive_index.py) 负责原文件版本核对、只读行定位和候选、决策、发送记录的检索。[flow_index.py](flow_index.py) 复用同一套存取逻辑，按过车时间、原始行号和接收标识定位 FLOW。详见[统一归档目录与查证](../docs/ops_round_diagnosis.md#统一归档目录与查证)。历史归档与索引均独立于实时窗口、经验池和[总控会话记忆设计](../docs/ops_memory_design.md)。
 
 ## 设计原则
 

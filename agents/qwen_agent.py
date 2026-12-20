@@ -12,6 +12,7 @@ from typing import Any, Mapping
 
 from app.core.models import ToolResponse
 from models import ModelRequest, as_model_gateway
+from models.usage import model_stage
 
 from .tools import DataQueryTools
 
@@ -149,6 +150,7 @@ class QwenSignalTimingAgent:
             },
         ).to_dict()
 
+    @model_stage("model.select")
     def _choose_action(self, request_text: str, cross_id: str) -> dict[str, Any]:
         messages = [
             {
@@ -177,6 +179,7 @@ class QwenSignalTimingAgent:
             pass
         return {"action": "signal.timing.single", "arguments": {"cross_id": cross_id, "request_text": request_text}}
 
+    @model_stage("model.summary")
     def _summarize_answer(self, request_text: str, cross_id: str, action: str, tool_result: dict[str, Any]) -> str:
         messages = [
             {
@@ -234,14 +237,20 @@ class QwenToolRouterAgent:
         cross_id = request.get("cross_id")
         cross_id = cross_id.strip() if isinstance(cross_id, str) and cross_id.strip() else None
 
-        choice = self._choose_tool(request_text, cross_id)
+        stages = {
+            "selection": {"model": self.model_gateway.model},
+            "tool": {"status": "not_run"},
+            "summary": {"status": "not_run"},
+        }
+        choice = self._choose_tool(request_text, cross_id, stages["selection"])
         tool_name = choice.get("tool_name")
         arguments = choice.get("arguments")
         if not isinstance(tool_name, str) or not tool_name.strip():
-            return ToolResponse.error("模型未能从工具中选择可用工具").to_dict()
+            return ToolResponse.error("模型未能从工具中选择可用工具",meta={"stages":stages}).to_dict()
         tool_name = tool_name.strip()
         if tool_name not in self.tools.registry:
-            return ToolResponse.error(f"模型选择了未知工具：{tool_name}").to_dict()
+            stages["selection"].update(status="failed", error="unknown_tool")
+            return ToolResponse.error(f"模型选择了未知工具：{tool_name}",meta={"stages":stages}).to_dict()
         if not isinstance(arguments, Mapping):
             arguments = {}
 
@@ -253,7 +262,20 @@ class QwenToolRouterAgent:
             tool_arguments.setdefault("cross_id", cross_id)
 
         tool_result = self.tools.invoke(tool_name, tool_arguments)
-        answer = self._summarize_answer(request_text, tool_name, tool_result)
+        stages["tool"] = {
+            "status": tool_result.get("status"),
+            "name": tool_name,
+            "arguments": {
+                k: v
+                for k, v in tool_arguments.items()
+                if k in ("cross_id", "date", "time", "batch_id", "limit")
+            },
+        }
+        if tool_result.get("status") == "error":
+            return ToolResponse.error(
+                tool_result.get("summary", "工具执行失败"), meta={"stages": stages}
+            ).to_dict()
+        answer = self._summarize_answer(request_text, tool_name, tool_result, stages["summary"])
         return ToolResponse.ok(
             summary=answer,
             data={
@@ -265,11 +287,12 @@ class QwenToolRouterAgent:
             },
             meta={
                 "tool_name": tool_name,
-                "llm_model": getattr(self.llm_client, "model", None),
+                "llm_model": getattr(self.llm_client, "model", None),"stages":stages,
             },
         ).to_dict()
 
-    def _choose_tool(self, request_text: str, cross_id: str | None) -> dict[str, Any]:
+    @model_stage("model.select")
+    def _choose_tool(self, request_text: str, cross_id: str | None, stage: dict) -> dict[str, Any]:
         schemas = json.dumps(self.tools.tool_schemas(), ensure_ascii=False)
         messages = [
             {
@@ -290,21 +313,25 @@ class QwenToolRouterAgent:
             result = self.model_gateway.invoke_sync(ModelRequest(
                 messages=messages, temperature=0.2, top_p=0.9, max_tokens=1024,
             ))
-            logger.info("Qwen 工具选择原始返回: %s", result.content[:200])
             parsed = self._parse_json(result.content)
             if isinstance(parsed, dict) and isinstance(parsed.get("tool_name"), str):
+                stage.update(status="ok",model=result.raw.get("model") or self.model_gateway.model)
                 parsed.setdefault("arguments", {})
                 return parsed
-            logger.warning("Qwen 工具选择返回无法解析: %s", result.content[:200])
+            stage.update(status="failed",error="invalid_selection")
+            logger.warning("Qwen 工具选择返回无法解析")
         except Exception as exc:
-            logger.warning("Qwen 工具选择调用异常: %s", exc)
+            stage.update(status="failed",error=type(exc).__name__)
+            logger.warning("Qwen 工具选择调用异常: %s", type(exc).__name__)
         return {"tool_name": "", "arguments": {}}
 
+    @model_stage("model.summary")
     def _summarize_answer(
         self,
         request_text: str,
         tool_name: str,
         tool_result: dict[str, Any],
+        stage: dict,
     ) -> str:
         messages = [
             {
@@ -325,7 +352,16 @@ class QwenToolRouterAgent:
                 messages=messages, temperature=0.4, top_p=0.9, max_tokens=1024,
             ))
             if result.content.strip():
+                stage.update(status="ok",source="model",model=result.raw.get("model") or self.model_gateway.model)
                 return result.content.strip()
-        except Exception:
-            pass
+            stage.update(
+                status="failed", source="tool", error="empty_summary", model=self.model_gateway.model
+            )
+        except Exception as exc:
+            stage.update(
+                status="timeout" if "timeout" in type(exc).__name__.lower() else "failed",
+                source="tool",
+                model=self.model_gateway.model,
+                error=type(exc).__name__,
+            )
         return tool_result.get("summary", "已生成结果。") if isinstance(tool_result, dict) else "已生成结果。"

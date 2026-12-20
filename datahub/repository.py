@@ -78,6 +78,7 @@ class RuntimeRepository:
         intersection_id: str | None = None,
         start_at: str | None = None,
         end_at: str | None = None,
+        *, latest_received: bool = False,
     ) -> list[dict[str, Any]]:
         """按路口和接收时间范围查询已持久化的运行记录。"""
         kind_name = kind.value if isinstance(kind, DataKind) else str(kind)
@@ -97,6 +98,8 @@ class RuntimeRepository:
             if end_time is not None and received_at > end_time:
                 continue
             filtered.append(record)
+        if latest_received and filtered:
+            return [max(filtered, key=lambda r: self._parse_timestamp(r["received_at"]))]
         return filtered[-limit:] if limit > 0 else []
 
     @staticmethod

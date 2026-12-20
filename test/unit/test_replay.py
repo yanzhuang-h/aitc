@@ -3,6 +3,7 @@ from pathlib import Path
 import tempfile
 import unittest
 
+from safety.coverage import PublishedBounds
 from runtime.replay import compare_results, load_capture, summarize_model_attempts
 from runtime.safety_audit import audit_schedules
 
@@ -72,6 +73,41 @@ class CaptureReplayTest(unittest.TestCase):
         cost = summarize_model_attempts([{'model_attempts': attempts[:1]}], prices)
         self.assertEqual(cost['estimated_cost'], '0.00017')
         self.assertIsNone(summarize_model_attempts([])['valid_action_rate'])
+
+    def test_published_bounds_count_only_final_plans_and_group_missing_by_phase_and_program(self):
+        def plan(road, program, source, status, checked, missing):
+            bounds = dict(source=source, status=status, checked_indexes=checked, missing_indexes=missing,
+                          road_info_indexes=checked if source == 'road_info' else [], zero_minimum_indexes=[])
+            return dict(intersection_id=road, status='published', final_signal_plan={'program_id': program},
+                        safety_report={'safety_status': 'partial', 'missing_rules': ['intersection_config'],
+                                       'bounds_check': bounds})
+
+        coverage = PublishedBounds()
+        incomplete = plan('1', 2, 'road_info', 'incomplete', [0], [1])
+        missing = plan('2', 0, 'missing', 'missing', [], [0, 1])
+        for trace in (incomplete, missing, plan('3', 3, 'road_info', 'checked', [0, 1], []),
+                      incomplete, dict(missing, status='withheld', final_signal_plan=None),
+                      plan('1', 5, 'road_info', 'incomplete', [0], [1]),
+                      plan('1', 2, 'road_info', 'incomplete', [1], [0])):
+            coverage.observe(trace)
+        summary = coverage.summary()
+        self.assertEqual(summary['counts'], {'road_info': {'checked': 1, 'incomplete': 4},
+                                             'missing': {'missing': 1}})
+        self.assertEqual([(gap['intersection_id'], gap['program_id'], gap['source'], gap['status'],
+                           gap['missing_indexes'], gap['count']) for gap in summary['gaps']], [
+            ('1', '2', 'road_info', 'incomplete', [0], 1),
+            ('1', '2', 'road_info', 'incomplete', [1], 2),
+            ('1', '5', 'road_info', 'incomplete', [1], 1),
+            ('2', '0', 'missing', 'missing', [0, 1], 1),
+        ])
+
+    def test_legacy_road_info_fallback_is_not_proof_of_checked_or_missing_phases(self):
+        coverage = PublishedBounds()
+        coverage.observe({'status': 'published', 'safety_report': {
+            'msg': 'OK (road_info fallback)', 'safety_status': 'partial',
+            'missing_rules': ['intersection_config'],
+        }})
+        self.assertEqual(coverage.summary(), {'counts': {'road_info': {'unknown': 1}}, 'gaps': []})
 
     def test_compare_reports_missing_and_changed_roads(self):
         def payload(road, value):
