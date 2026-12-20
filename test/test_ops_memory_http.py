@@ -293,6 +293,109 @@ class OpsMemoryHTTPTests(unittest.TestCase):
         self.assertNotIn("tool", [s["name"] for s in conflict["meta"]["trace"]["steps"]])
         self.assertEqual(self.post("批次 B2", memory=self.resume(conflict))["data"]["sent"][0]["batch_id"], "B2")
 
+    def test_pick_displayed_round_and_follow_the_same_batch(self):
+        self.send(58, "B2")  # 绿时相同，不能按绿时推断是否同批。
+        for answer, batch, at in (("第一轮", "B1", "08:00:14"), ("看第2轮", "B2", "08:00:58"),
+                                  ("查 58 秒那轮", "B2", "08:00:58"), ("08:00:14", "B1", "08:00:14")):
+            with self.subTest(answer=answer):
+                first = self.first()
+                picked = self.post(answer, memory=self.resume(first))
+                self.assertEqual(picked["data"]["status"], "sent")
+                self.assertEqual(picked["data"]["sent"][0]["batch_id"], batch)
+                steps = picked["meta"]["trace"]["steps"]
+                self.assertFalse(any(s["name"].startswith("model.") or "replay" in s["name"] for s in steps))
+                call, = [s for s in steps if s["name"] == "tool"]
+                self.assertEqual(call["arguments"], dict(cross_id=self.road, date=self.day, time=at, batch_id=batch))
+                why = self.post("为什么这么发？", memory=self.resume(picked))
+                self.assertEqual(why["data"]["sent"][0]["batch_id"], batch)
+                self.assertEqual(why["data"]["status"], "located" if batch == "B1" else "missing_evidence")
+        self.assertIn("第1轮", first["summary"])
+        self.assertIn("第2轮", first["summary"])
+
+    def test_pick_and_investigate_in_one_turn(self):
+        self.send(58, "B2")
+        for text, tool in (("第一轮为什么这么发？", "diagnose_round"),
+                           ("14 秒那轮为什么没用绿波？", "query_round_green_wave")):
+            with self.subTest(text=text):
+                reply = self.post(text, memory=self.resume(self.first()))
+                call, = [s for s in reply["meta"]["trace"]["steps"] if s["name"] == "tool"]
+                self.assertEqual(call["tool"], tool)
+                self.assertEqual(call["arguments"]["batch_id"], "B1")
+                self.assertEqual(reply["data"]["decision"]["trace_id"], "D1")
+
+    def test_round_choice_requires_consistency_and_keeps_options_for_retry(self):
+        self.send(58, "B2")
+        for text, params in (("14秒那轮，批次 B2", {}), ("第3轮", {}), ("第0轮", {}), ("第一轮还是第二轮", {}),
+                             ("不要看第一轮", {}), ("不是第一轮", {}), ("第二轮", {"batch_id": "B1"}),
+                             ("第二轮", {"cross_id": "1700125"}), ("第二轮", {"date": "2026-11-26"}),
+                             ("第二轮", {"time": "08:00:14"}), ("查 37 秒那轮", {})):
+            with self.subTest(text=text, params=params):
+                reply = self.post(text, memory=self.resume(self.first()), **params)
+                self.assertEqual(reply["data"]["status"], "clarify")
+                self.assertNotIn("tool", [s["name"] for s in reply["meta"]["trace"]["steps"]])
+                fixed = self.post("第二轮", memory=self.resume(reply))
+                self.assertEqual(fixed["data"]["sent"][0]["batch_id"], "B2")
+
+    def test_same_second_and_updated_log_never_substitute_a_different_batch(self):
+        self.send(14, "B2")
+        first = self.first()
+        same = self.post("14 秒那轮", memory=self.resume(first))
+        self.assertEqual(same["data"]["status"], "clarify")
+        self.assertNotIn("tool", [s["name"] for s in same["meta"]["trace"]["steps"]])
+        selected = self.post("第2轮", memory=self.resume(same))
+        self.assertEqual(selected["data"]["sent"][0]["batch_id"], "B2")
+        first = self.first()
+        self.sendfile.write_text("")
+        self.send(14, "B3")
+        later = self.post("第一轮", memory=self.resume(first))
+        self.assertEqual(later["data"]["status"], "no_match")
+        self.assertFalse(later["data"]["sent"])
+
+    def test_ambiguous_trace_does_not_link_a_truncated_send_list(self):
+        for offset in range(15, 27):
+            self.send(offset, "B1")
+        self.send(58, "B2")
+        for question in ("实际发了什么？", "为什么这么发？"):
+            with self.subTest(question=question):
+                reply = self.post(f"{self.road} {self.day} 08:00 {question}", memory={"new": True})
+                self.assertEqual(reply["data"]["status"], "ambiguous")
+                self.assertEqual([r["batch_id"] for r in reply["data"]["rounds"]], ["B1", "B2"])
+                steps = reply["meta"]["trace"]["steps"]
+                for step in steps:
+                    if step["name"] in ("tool", "return", "batch_link"):
+                        self.assertIsNone(step.get("batch_id"))
+                self.assertNotIn("candidate_replay", [s["name"] for s in steps])
+                second = self.post("第二轮为什么这么发？", memory=self.resume(reply))
+                self.assertEqual(second["data"]["status"], "missing_evidence")
+                self.assertEqual(second["data"]["sent"][0]["batch_id"], "B2")
+
+    def test_selected_decision_and_send_do_not_have_to_share_a_second(self):
+        self.send(58, "B2")
+        first = self.post(f"{self.road} {self.day} 08:00 为什么这么发？", memory={"new": True})
+        self.assertEqual(first["data"]["rounds"][0]["at"][11:19], "08:00:02")
+        picked = self.post("2 秒那轮实际发了什么？", memory=self.resume(first))
+        self.assertEqual(picked["data"]["sent"][0]["at"][11:19], "08:00:14")
+        self.assertEqual(picked["data"]["sent"][0]["batch_id"], "B1")
+        stale = self.post("第二轮为什么这么发？", memory=self.resume(picked))
+        self.assertEqual(stale["data"]["status"], "clarify")
+        self.assertNotIn("tool", [s["name"] for s in stale["meta"]["trace"]["steps"]])
+
+    def test_new_question_with_green_durations_does_not_select_an_old_round(self):
+        self.send(58, "B2")
+        other = self.post(f"1700125 {self.day} 08:00 为什么给28秒和53秒？", memory=self.resume(self.first()))
+        tool, = [s for s in other["meta"]["trace"]["steps"] if s["name"] == "tool"]
+        self.assertEqual(tool["arguments"], {"cross_id": "1700125", "date": self.day, "time": "08:00"})
+        self.assertEqual(other["data"]["status"], "missing_evidence")
+
+    def test_unverified_batch_is_an_argument_not_a_confirmed_link(self):
+        reply = self.post(f"{self.road} {self.day} 08:00 批次 B404 为什么没用绿波？")
+        self.assertEqual(reply["data"]["status"], "missing_evidence")
+        steps = reply["meta"]["trace"]["steps"]
+        call, = [s for s in steps if s["name"] == "tool"]
+        self.assertEqual(call["arguments"]["batch_id"], "B404")
+        self.assertIsNone(call.get("batch_id"))
+        self.assertIsNone(steps[-1].get("batch_id"))
+
     def test_time_choices_are_bound_to_one_date_and_road(self):
         self.send(58, "B2")
         ask = self.post(f"{self.road} {self.day} 08:00:14 还是 08:00:58 实际发了什么？", memory={"new": True})
