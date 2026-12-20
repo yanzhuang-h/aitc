@@ -1,16 +1,14 @@
 """在独立进程中试用单用户会话。仅开放本机的只读 ops_query。"""
 
 import argparse
-from contextlib import closing, contextmanager
-from hashlib import sha256
+from contextlib import contextmanager
 import os
 from pathlib import Path
 import re
-from secrets import compare_digest
 from threading import Event
 
-from agents.ops_memory import OpsMemory
 from runtime.http_server import HttpRuntimeServer
+from runtime.ops_session import local_session
 
 
 class _LocalQueries(HttpRuntimeServer):
@@ -56,46 +54,15 @@ class _LocalQueries(HttpRuntimeServer):
         return LocalHandler
 
 
-def _binding(archive):
-    token = os.environ.get("AITC_OPS_LOCAL_TOKEN", "")
-    if not re.fullmatch("[a-f0-9]{64}", token) or len(set(token)) < 10:
-        raise ValueError("请用 secrets.token_hex(32) 为 AITC_OPS_LOCAL_TOKEN 设置随机令牌")
-    expected = sha256(f"Bearer {token}".encode()).digest()
-    scope = sha256(expected + os.fsencode(archive)).hexdigest()
-
-    def authorize(headers):
-        fields = headers.get_all("Authorization", [])
-        if len(fields) == 1 and compare_digest(sha256(fields[0].encode()).digest(), expected):
-            return scope
-        return None
-
-    return authorize
-
-
 @contextmanager
 def local_server(*, archive: Path, db: Path, ttl_seconds: int, port: int = 18089):
     """仅供本机独立进程使用，进程环境绑定一个归档和一个用户。"""
-    archive, db = archive.resolve(), db.resolve()
-    authorize = _binding(archive)
-    if not archive.is_dir():
-        raise ValueError("请指定现有的归档目录")
-    if db.is_relative_to(archive) or db.suffix not in {".sqlite3", ".db"} or db.is_dir():
-        raise ValueError("会话库须是归档目录以外的独立 .sqlite3 或 .db 文件")
-    try:
-        import sqlite3
-    except ImportError:
-        raise ValueError("本机会话试用需要 Python SQLite 支持") from None
-    if db.exists():
-        try:
-            with closing(sqlite3.connect(db.as_uri() + "?mode=ro", uri=True)) as con:
-                tables = {row[0] for row in con.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-        except sqlite3.Error:
-            raise ValueError("不能读取本机会话库") from None
-        if tables and tables != {"conversations", "turns", "digests"}:
-            raise ValueError("禁止将其他数据库用作会话库")
+    archive = archive.resolve()
+    memory, authorize = local_session(
+        archive=archive, db=db, ttl_seconds=ttl_seconds, token_env="AITC_OPS_LOCAL_TOKEN",
+    )
     if not 0 <= port <= 65535:
         raise ValueError("端口无效")
-    memory = OpsMemory(db, ttl_seconds=ttl_seconds)
     settings = {
         "AITC_DIAGNOSTIC_LOG_DIR": str(archive),
         "AITC_OPS_FALLBACK_MODEL": "",

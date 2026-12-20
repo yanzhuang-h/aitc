@@ -48,6 +48,7 @@ from infra.logging import LoggingMixin
 from .decision_pipeline import PeriodicDecisionPipeline
 from .green_wave_shadow import attach_green_wave_shadow
 from .http_server import HttpRuntimeServer
+from .ops_session import dev_session
 from .prediction_scheduler import PredictionScheduler
 from .prediction_service import FlowPredictionService, QueuePredictionService
 from .result_formatter import format_result
@@ -297,7 +298,12 @@ def create_application(logger=None, settings: RuntimeSettings | None = None) -> 
         logger=logger,
     )
     # ── ③ 服务与调度：HTTP / TCP 服务、周期决策管线、预测与经验池调度 ──
-    http_server = HttpRuntimeServer(host=settings.http_host, port=settings.http_port, ingestor=ingestor, config_service=config_service, query_service=query_service, agent_harness=agent_harness, green_wave_service=green_wave_service, logger=logger)
+    ops_memory, session_scope = dev_session(settings.http_host)
+    http_server = HttpRuntimeServer(
+        host=settings.http_host, port=settings.http_port, ingestor=ingestor, config_service=config_service,
+        query_service=query_service, agent_harness=agent_harness, green_wave_service=green_wave_service,
+        ops_memory=ops_memory, session_scope=session_scope, logger=logger,
+    )
     tcp_server = TcpRuntimeServer(host=settings.tcp_host, port=settings.tcp_port, buffer_size=settings.tcp_buffer_size, ingestor=ingestor, result_warehouse=warehouse, result_sender=sender, send_interval=settings.result_send_interval_seconds, logger=logger)
     control_policy = BaselineController(selector=call_dqn_select, coordinator=coordinate)
     safety_engine = ControlSafetyEngine(
