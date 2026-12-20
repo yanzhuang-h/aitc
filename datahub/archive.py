@@ -124,9 +124,12 @@ def diagnostic_root(day):
 
 def daily_files(day):
     root = diagnostic_root(day)
-    server = root / "server.log"
+    # 午夜轮转后先查该日专属日志，再兼容未轮转或跨日的 server.log。
+    # 仅在已授权目录内拼文件名，不从 server.log 的软链接目标推导其他路径。
+    roots = [root]
     if root == paths.LOGS_DIR and "AITC_DIAGNOSTIC_LOG_DIR" not in os.environ:
-        server = first_file(server, paths.PROJECT_ROOT / "server.log")
+        roots.append(paths.PROJECT_ROOT)
+    server = first_file(*(folder / name for name in (f"server.log.{day}", "server.log") for folder in roots))
     return {
         key: first_file(root / directory / name, root / name)
         for key, directory, name in [

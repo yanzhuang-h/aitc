@@ -409,6 +409,55 @@ class RoundDiagnosisTests(unittest.TestCase):
         self.assertIn("未核实", result["controller_execution"])
         self.assertEqual(self.query("08:00:14")["status"], "ambiguous")
 
+    def test_rotated_trace_wins_for_requested_date_only(self):
+        self.candidate(2, "previous")
+        self.send(14, "previous", [28, 53])
+        self.decision("previous", {})
+        name = f"server.log.{self.date}"
+        (self.root / "server.log").rename(self.root / name)
+        self.append("server.log", event="aitc.decision", intersection_id=self.road,
+                    input_timestamp=self.t0 + 86402, batch_id="today", status="published")
+        result = self.query("08:00:14")
+        self.assertEqual(result["sources"]["decision"], name)
+        self.assertEqual(result["batch_id"], "previous")
+        self.assertEqual(result["decision"]["status"], "published")
+        self.assertEqual(result["sent"][0]["greens"], [28, 53])
+        current = self.query(date="2026-11-26")
+        self.assertEqual(current["sources"]["decision"], "server.log")
+        self.assertEqual(current["batch_id"], "today")
+
+    def test_trace_search_stays_in_explicit_directory_without_following_link_to_siblings(self):
+        from datahub.archive import daily_files
+
+        self.decision("outside", {})
+        active = self.root / "server.log"
+        rotated = active.with_name(f"server.log.{self.date}")
+        active.rename(rotated)
+        active.touch()
+        evidence = self.root / "evidence"
+        evidence.mkdir()
+        (evidence / "server.log").symlink_to(active)
+        with patch("app.paths.PROJECT_ROOT", self.root), patch.dict(
+            os.environ, AITC_DIAGNOSTIC_LOG_DIR=str(evidence)
+        ):
+            self.assertEqual(daily_files(self.date)["trace"], evidence / "server.log")
+            self.assertEqual(self.query()["status"], "missing_evidence")
+
+    def test_default_trace_prefers_matching_rotation_then_log_directory(self):
+        from datahub.archive import daily_files
+
+        logs = self.root / "logs_data"
+        logs.mkdir()
+        name = f"server.log.{self.date}"
+        (logs / "server.log").touch()
+        (self.root / name).touch()
+        with patch.multiple("app.paths", DATA_ROOT=self.root, LOGS_DIR=logs, PROJECT_ROOT=self.root):
+            os.environ.pop("AITC_DIAGNOSTIC_LOG_DIR")
+            self.assertEqual(daily_files(self.date)["trace"], self.root / name)
+            (logs / name).touch()
+            self.assertEqual(daily_files(self.date)["trace"], logs / name)
+            self.assertEqual(daily_files("2026-11-26")["trace"], logs / "server.log")
+
     def test_indexed_diagnosis_keeps_audit_and_broadcasts_across_seconds(self):
         from datahub.archive import daily_files
         from datahub.archive_index import build_evidence_index, index_status
