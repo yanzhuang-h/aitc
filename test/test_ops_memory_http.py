@@ -145,6 +145,29 @@ class OpsMemoryHTTPTests(unittest.TestCase):
                 self.assertNotIn("B1", json.dumps(result))
                 self.assertIn(result["data"]["status"], {"clarify", "missing_evidence"})
 
+    def test_completed_query_frees_slot_before_http_writer_returns(self):
+        from threading import Event
+
+        handler = self.server._server.RequestHandlerClass
+        original = handler._send_json
+        writing, release = Event(), Event()
+
+        def hold_first_writer(request, status, payload):
+            if not writing.is_set():
+                writing.set()
+                original(request, status, payload)
+                release.wait(10)
+            else:
+                original(request, status, payload)
+
+        with patch.object(handler, "_send_json", hold_first_writer):
+            try:
+                self.first()
+                self.assertTrue(writing.is_set())
+                self.first()
+            finally:
+                release.set()
+
     def test_select_only_listed_batch_or_second(self):
         self.send(58, "B2")
         for answer, expected in (("B1", "B1"), ("看 B2 那轮", "B2"), ("就查 58 秒那轮", "B2")):

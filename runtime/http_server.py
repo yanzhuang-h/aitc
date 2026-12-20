@@ -188,13 +188,7 @@ class HttpRuntimeServer(LoggingMixin):
                     return
 
                 if path in {"/api/agent/query", "/api/agent/tools"}:
-                    if not investigation.acquire(blocking=False):
-                        self._send_json(429, {"error": "上一次运维查询仍在处理，请稍后再试"})
-                        return
-                    try:
-                        self._post_body(path, body)
-                    finally:
-                        investigation.release()
+                    self._post_body(path, body)
                     return
                 with business:
                     self._post_body(path, body)
@@ -303,15 +297,14 @@ class HttpRuntimeServer(LoggingMixin):
                     self._send_json(429, {"error": "上一次用量查询仍在处理，请稍后再试"})
                     return
                 try:
-                    payload = meter.query(params, details=details)
+                    status, payload = 200, meter.query(params, details=details)
                 except ValueError as error:
-                    self._send_json(400, {"error": str(error)})
+                    status, payload = 400, {"error": str(error)}
                 except Exception:
-                    self._send_json(503, {"error": "模型用量统计暂不可用"})
-                else:
-                    self._send_json(200, payload)
+                    status, payload = 503, {"error": "模型用量统计暂不可用"}
                 finally:
                     usage_query.release()
+                self._send_json(status, payload)
 
             def _do_GET(self, path: str):
                 if path in {"/", "/index.html"}:
@@ -375,21 +368,25 @@ class HttpRuntimeServer(LoggingMixin):
                     return
                 self._send_json(200, runtime_server._health_payload())
 
-            def _dispatch_generate(self, generate_fn, label: str, body: Any) -> None:
-                """统一处理「生成类」接口：校验请求体 → 调用生成函数 → 400/500/200。"""
+            def _dispatch_generate(self, generate_fn, label: str, body: Any, *, query=False) -> None:
                 if not isinstance(body, dict):
                     self._send_json(400, {"error": "Request body must be an object"})
                     return
-                try:
-                    payload = generate_fn(body)
-                except ValueError as error:
-                    self._send_json(400, {"error": str(error)})
+                if query and not investigation.acquire(blocking=False):
+                    self._send_json(429, {"error": "上一次运维查询仍在处理，请稍后再试"})
                     return
+                try:
+                    status, payload = 200, generate_fn(body)
+                except ValueError as error:
+                    status, payload = 400, {"error": str(error)}
                 except Exception:
                     runtime_server._error("生成 %s 失败", label, exc_info=True)
-                    self._send_json(500, {"error": "internal server error"})
-                    return
-                self._send_json(200, payload)
+                    status, payload = 500, {"error": "internal server error"}
+                finally:
+                    # 查询完成就释放名额，客户端读完响应立即追问时，写线程可能还没有退出。
+                    if query:
+                        investigation.release()
+                self._send_json(status, payload)
 
             def _handle_signal_timing(self, body: Any) -> None:
                 self._dispatch_generate(runtime_server._generate_signal_timing, "单路口信号方案", body)
@@ -401,11 +398,11 @@ class HttpRuntimeServer(LoggingMixin):
                 self._dispatch_generate(runtime_server._generate_control_process, "放行控制流程", body)
 
             def _handle_qwen_tools(self, body: Any) -> None:
-                self._dispatch_generate(runtime_server._generate_qwen_tools, "多工具路由", body)
+                self._dispatch_generate(runtime_server._generate_qwen_tools, "多工具路由", body, query=True)
 
             def _handle_ops_query(self, body: Any) -> None:
                 self._dispatch_generate(
-                    lambda request: runtime_server._generate_ops_query(request, self.headers), "总控只读查询", body
+                    lambda request: runtime_server._generate_ops_query(request, self.headers), "总控只读查询", body, query=True
                 )
 
             def _handle_green_wave_post(self, action: str, body: Any) -> None:
