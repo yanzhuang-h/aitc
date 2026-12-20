@@ -1,0 +1,639 @@
+"""构造隔离归档，经真实 HTTP、Harness 及总控只读工具验证同会话追问。"""
+
+import json
+import os
+from datetime import datetime
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import unittest
+from unittest.mock import patch
+from urllib.error import HTTPError
+from urllib.request import Request, urlopen
+
+from agents.ops_memory import MemoryUnavailable, OpsMemory
+from agents.round_diagnosis import BJ
+from runtime.http_server import HttpRuntimeServer
+
+
+class OpsMemoryHTTPTests(unittest.TestCase):
+    def setUp(self):
+        tmp = TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        env = patch.dict(os.environ, {"AITC_DIAGNOSTIC_LOG_DIR": tmp.name})
+        env.start()
+        self.addCleanup(env.stop)
+        self.now = 1000
+        self.store = OpsMemory(self.root / "ops.sqlite3", ttl_seconds=20, clock=lambda: self.now)
+        self.server = HttpRuntimeServer(
+            host="127.0.0.1",
+            port=0,
+            ingestor=None,
+            config_service=None,
+            query_service=None,
+            ops_memory=self.store,
+            session_scope=lambda headers: {
+                "fixture1": "server-assigned-scope-1",
+                "fixture2": "server-assigned-scope-2",
+            }.get(headers.get("Authorization")),
+        )
+        self.server.start()
+        self.addCleanup(self.server.stop)
+        self.day = "2026-11-25"
+        self.road = "1700035"
+        self.t0 = datetime(2026, 11, 25, 8, tzinfo=BJ).timestamp()
+        self.sendfile = self.root / f"{self.day}_send.txt"
+        self.send(14, "B1")
+        self.trace = self.root / "server.log"
+        self.trace.write_text(
+            json.dumps(
+                dict(
+                    event="aitc.decision",
+                    intersection_id=self.road,
+                    input_timestamp=self.t0 + 2,
+                    trace_id="D1",
+                    batch_id="B1",
+                    status="published",
+                )
+            )
+            + "\n"
+        )
+
+    def send(self, delta, batch):
+        frame = dict(id=self.road, programID=1, phase=[dict(duration=28), dict(duration=53)])
+        with self.sendfile.open("a") as out:
+            print(
+                json.dumps(
+                    dict(
+                        AITC_DECISION_BATCH_ID=batch,
+                        AITC_SYS_TS=self.t0 + delta,
+                        additional={"tlLogic": frame},
+                    )
+                ),
+                file=out,
+            )
+
+    def post(self, text=None, *, token="fixture1", expect=200, **body):
+        body.setdefault("intent", "ops_query")
+        if text is not None:
+            body["request_text"] = text
+        request = Request(
+            "http://%s:%d/api/agent/query" % self.server.address,
+            data=json.dumps(body).encode(),
+            headers={"Content-Type": "application/json", "Authorization": token},
+        )
+        try:
+            response = urlopen(request, timeout=15)
+        except HTTPError as exc:
+            response = exc
+        with response:
+            result = json.load(response)
+            self.assertEqual(response.status, expect, result)
+        return result
+
+    def first(self, **kw):
+        return self.post(
+            "实际发了什么？",
+            cross_id=self.road,
+            date=self.day,
+            time="08:00",
+            memory={"new": True},
+            **kw,
+        )
+
+    @staticmethod
+    def resume(result):
+        saved = result["meta"]["memory"]
+        return dict(conversation_id=saved["conversation_id"], after_turn=saved["turn"])
+
+    def test_answer_only_missing_conditions_and_keep_unfinished_sessions_separate(self):
+        a = self.post(f"{self.day} 08:00 实际发了什么？PRIVATE_NOTE", memory={"new": True})
+        b = self.post(f"{self.road} {self.day} 为什么这么发？", memory={"new": True})
+        self.assertIn("路口", a["summary"])
+        self.assertIn("时刻", b["summary"])
+        self.assertEqual(self.post(self.road, memory=self.resume(a))["data"]["status"], "sent")
+        self.assertEqual(self.post("早上八点", memory=self.resume(b))["data"]["batch_id"], "B1")
+        self.assertNotIn(b"PRIVATE_NOTE", self.store.path.read_bytes())
+        self.assertEqual(self.post(self.road)["meta"]["trace"]["steps"][1]["tool"], "query_latest_report")
+
+    def test_partial_dates_and_new_intent_do_not_mix_queries(self):
+        first = self.post(f"{self.road} 实际发了什么？", memory={"new": True})
+        date = self.post(self.day, memory=self.resume(first))
+        self.assertIn("时刻", date["summary"])
+        self.assertEqual(self.post("8:00", memory=self.resume(date))["data"]["status"], "sent")
+        other = self.post(f"{self.day} 08:00 发了什么", memory={"new": True})
+        last = self.post(f"{self.road} 最近一次实际发了什么？", memory=self.resume(other))
+        step = next(s for s in last["meta"]["trace"]["steps"] if s["name"] == "tool")
+        self.assertEqual(step["arguments"], {"cross_id": self.road})
+        self.assertEqual(step["tool"], "query_latest_send")
+
+    def test_peak_context_needs_a_clock_but_accepts_a_precise_minute(self):
+        params = dict(cross_id=self.road, date=self.day)
+        text = "核对早高峰的过车记录，这一分钟一共多少辆？"
+        ask = self.post(text, **params, memory={"new": True})
+        self.assertEqual(ask["data"]["status"], "clarify")
+        self.assertNotIn("tool", [s["name"] for s in ask["meta"]["trace"]["steps"]])
+        for reply in (self.post(text, **params, time="08:00"), self.post("08:00", memory=self.resume(ask))):
+            tool = next(s for s in reply["meta"]["trace"]["steps"] if s["name"] == "tool")
+            self.assertEqual(tool["tool"], "query_flow_passages")
+            self.assertEqual(tool["arguments"], dict(params, time="08:00"))
+
+    def test_time_switch_does_not_reuse_morning_batch(self):
+        for text in ("中午十二点这个路口为什么这么发？", "下午三点这个路口为什么这么发？", "今晚这个路口为什么这么发？"):
+            with self.subTest(text=text):
+                result = self.post(text, memory=self.resume(self.first()))
+                self.assertNotIn("B1", json.dumps(result))
+                self.assertIn(result["data"]["status"], {"clarify", "missing_evidence"})
+
+    def test_select_only_listed_batch_or_second(self):
+        self.send(58, "B2")
+        for answer, expected in (("B1", "B1"), ("看 B2 那轮", "B2"), ("就查 58 秒那轮", "B2")):
+            with self.subTest(answer=answer):
+                result = self.post(answer, memory=self.resume(self.first()))
+                self.assertEqual(result["data"]["sent"][0]["batch_id"], expected)
+        conflict = self.post("08:00:58 批次 B1", memory=self.resume(self.first()))
+        self.assertEqual(conflict["data"]["status"], "clarify")
+        self.assertNotIn("tool", [s["name"] for s in conflict["meta"]["trace"]["steps"]])
+        self.assertEqual(self.post("批次 B2", memory=self.resume(conflict))["data"]["sent"][0]["batch_id"], "B2")
+
+    def test_time_choices_are_bound_to_one_date_and_road(self):
+        self.send(58, "B2")
+        ask = self.post(f"{self.road} {self.day} 08:00:14 还是 08:00:58 实际发了什么？", memory={"new": True})
+        self.assertEqual(ask["data"]["status"], "clarify")
+        follow = self.post("按交班本就查 58 秒那轮", memory=self.resume(ask))
+        self.assertEqual(follow["data"]["sent"][0]["batch_id"], "B2")
+        ask = self.post(f"{self.road} {self.day} 08:00:14 还是 09:00:14 实际发了什么？", memory={"new": True})
+        self.assertEqual(self.post("14 秒那轮", memory=self.resume(ask))["data"]["status"], "clarify")
+
+    def test_no_unintended_scope_expansion_on_follow_up(self):
+        ask = self.post(f"{self.day} 整个归档的过车数", memory={"new": True})
+        reply = self.post("08:00 只看这个路口", memory=self.resume(ask))
+        self.assertEqual(reply["data"]["status"], "clarify")
+        self.assertIn("路口", reply["summary"])
+        self.assertNotIn("tool", [s["name"] for s in reply["meta"]["trace"]["steps"]])
+        self.send(58, "B2")
+        for params in ({"cross_id": "1700036"}, {"batch_id": "B2"}):
+            reply = self.post("B1", memory=self.resume(self.first()), **params)
+            self.assertEqual(reply["data"]["status"], "clarify")
+            self.assertNotIn("tool", [s["name"] for s in reply["meta"]["trace"]["steps"]])
+
+    def test_missing_road_for_flow_requires_explicit_archive_scope(self):
+        (self.root / f"{self.day}_flow.txt").write_text("".join(
+            json.dumps(dict(CrossId=road, ts=int(self.t0 * 1000), AITC_SYS_TS=self.t0)) + "\n"
+            for road in (self.road, "1700036")
+        ))
+        (self.root / "2026-11-26_flow.txt").touch()
+        (self.root / "cross_info.json").write_text(json.dumps({self.road: {"jtll_ddbh": {}}}))
+        for answer, total in [(self.road, 1), ("所有路口", 2), ("全量", 2), ("所有路口的过车数", 2)]:
+            first = self.post(f"{self.day} 08:00 一分钟过车多少？", memory={"new": True})
+            self.assertIn("路口", first["summary"])
+            self.assertFalse(any(s["name"] == "tool" for s in first["meta"]["trace"]["steps"]))
+            follow = self.post(answer, memory=self.resume(first))
+            self.assertEqual(follow["data"]["total"], total)
+        q = self.post(f"{self.day} 8:00 到 8:01 整个归档一共过了多少辆车？")
+        self.assertEqual(q["data"]["total"], 2)
+        for scope, total in (("查全量", 2), (self.road + "的全量", 1)):
+            reply = self.post(f"{self.day} 08:00 {scope}过车记录")
+            self.assertEqual(reply["data"]["total"], total)
+        for bad in ("不要查全部路口", "这个路口所有车辆", "仅限单口", "别查所有路口",
+                    "这个路口的全量过车记录", "19组所有路口", "通州区全部路口", self.road + "和所有路口"):
+            self.assertEqual(self.post(f"{self.day} 08:00 {bad} 过车数")["data"]["status"], "clarify")
+
+    def test_no_implicit_scope_from_partial_area_or_unresolved_time(self):
+        for reply in ("只看中山路所有路口", "我负责的所有路口", "上一分钟所有路口的过车数",
+                      "昨天所有路口的过车数", "换个路口，查看这一分钟的过车数"):
+            with self.subTest(reply=reply):
+                first = self.post(f"{self.day} 08:00 过车数", memory={"new": True})
+                result = self.post(reply, memory=self.resume(first))
+                self.assertEqual(result["data"]["status"], "clarify")
+                self.assertNotIn("tool", [s["name"] for s in result["meta"]["trace"]["steps"]])
+        for text in ("换个路口，为什么这么发？", "这个路口最近一轮为什么这么发？"):
+            with self.subTest(text=text):
+                reply = self.post(text, memory=self.resume(self.first()))
+                self.assertEqual(reply["data"]["status"], "clarify")
+                self.assertNotIn("B1", json.dumps(reply))
+        reply = self.post(f"{self.day} 08:00 它的全量过车记录", memory=self.resume(self.first()))
+        call = next(s for s in reply["meta"]["trace"]["steps"] if s["name"] == "tool")
+        self.assertEqual(call["arguments"]["cross_id"], self.road)
+
+    def test_changing_or_rejecting_scope_does_not_reuse_old_evidence(self):
+        for text in ("下个路口为什么这么发", "隔壁路口为什么这么发", "上一次为什么这么发",
+                     "B2批次为什么这么发", "B2那轮为什么这么发"):
+            with self.subTest(text=text):
+                result = self.post(text, memory=self.resume(self.first()))
+                self.assertEqual(result["data"]["status"], "clarify")
+                self.assertNotIn("B1", json.dumps(result))
+        for text in ("别查1700125", "1700125以外"):
+            start = self.post(f"{self.day} 08:00 过车数", memory={"new": True})
+            result = self.post(text, memory=self.resume(start))
+            self.assertEqual(result["data"]["status"], "clarify")
+        self.send(58, "B2")
+        for text in ("不要14秒那轮，查58秒那轮", "14秒还是58秒那轮"):
+            result = self.post(text, memory=self.resume(self.first()))
+            self.assertEqual(result["data"]["status"], "clarify")
+            self.assertNotIn("tool", [s["name"] for s in result["meta"]["trace"]["steps"]])
+
+    def test_flow_scope_survives_clarification(self):
+        question = f"{self.day} 08:00 过车记录"
+        first = self.post(question, archive_end=self.day, memory={"new": True})
+        follow = self.post(self.road, memory=self.resume(first))
+        call = next(s for s in follow["meta"]["trace"]["steps"] if s["name"] == "tool")
+        self.assertEqual(call["tool"], "query_flow_passages")
+        self.assertEqual(call["arguments"]["archive_end"], self.day)
+        scoped = self.post(f"{self.day} 08:00 全量过车记录", cross_id=self.road)
+        call = next(s for s in scoped["meta"]["trace"]["steps"] if s["name"] == "tool")
+        self.assertEqual(call["arguments"]["cross_id"], self.road)
+        self.assertNotIn("all_roads", call["arguments"])
+        for end in ("2026-11-24", "2026-12-27"):
+            rejected = self.post(question, archive_end=end, cross_id=self.road, expect=400)
+            self.assertIn("31", rejected["error"])
+
+    def test_never_discard_user_filters_to_call_an_incompatible_tool(self):
+        for text, kwargs in (
+            (f"{self.road} {self.day} 08:00 批次 B1 的过车记录", {}),
+            (f"{self.road} {self.day} 08:00 过车数", {"observation_id": "a" * 32}),
+            ("", dict(intent="query_round_send", cross_id=self.road, date=self.day, time="08:00", kind="flow")),
+            (f"{self.road} 最近一次上报", {"archive_end": self.day}),
+        ):
+            with self.subTest(text=text, kwargs=kwargs):
+                r = self.post(text, **kwargs)
+                self.assertEqual(r["data"]["status"], "clarify")
+                self.assertFalse(any(s["name"] == "tool" for s in r["meta"]["trace"]["steps"]))
+
+    def test_bad_parameters_and_internal_tool_failures_do_not_leak(self):
+        args = dict(intent="query_flow_passages", cross_id=self.road, time="08:00")
+        for fields in ({"date": 123}, {"date": "PRIVATE_FIXTURE"}, {"date": "2026-02-31"},
+                       {"date": self.day, "all_roads": "false"}):
+            with self.subTest(fields=fields):
+                response = self.post(**args, **fields, expect=400)
+                self.assertNotIn("PRIVATE_FIXTURE", str(response))
+        registry = self.server.agent_harness.ops_agent.registry
+        for err in (TypeError, ValueError):
+            with self.subTest(error=err), patch.object(registry, "invoke", side_effect=err("PRIVATE_FIXTURE")):
+                reply = self.post(**args, date=self.day)
+                self.assertEqual(reply["status"], "error")
+                steps = reply["meta"]["trace"]["steps"]
+                self.assertEqual(steps[-1]["stop_reason"], "tool_failed")
+                self.assertEqual(steps[-2]["error"], err.__name__)
+                self.assertNotIn("PRIVATE_FIXTURE", str(reply))
+        self.assertNotIn("PRIVATE_FIXTURE", str(self.server.agent_harness.recent_calls()))
+
+    def test_explicit_archive_scope_type_and_conflicts(self):
+        params = dict(intent="query_flow_passages", date=self.day, time="08:00")
+        for fields in ({}, {"all_roads": False}, {"all_roads": True, "cross_id": self.road}):
+            response = self.post(**params, **fields)
+            self.assertEqual(response["data"]["status"], "clarify")
+            self.assertNotIn("tool", [s["name"] for s in response["meta"]["trace"]["steps"]])
+        self.assertIn("全部路口", self.post("08:00 过车多少", **params, all_roads=True)["summary"])
+        response = self.post(**params, all_roads=True)
+        self.assertIn("全部路口", response["summary"])
+        tool = next(s for s in response["meta"]["trace"]["steps"] if s["name"] == "tool")
+        self.assertTrue(tool["arguments"]["all_roads"])
+        self.assertNotIn("cross_id", tool["arguments"])
+
+    def test_followup_rechecks_original_sources_and_uses_new_trace(self):
+        first = self.first()
+        self.assertEqual(first["data"]["sent"][0]["greens"], [28, 53])
+        self.assertEqual(first["meta"]["memory"]["turn"], 1)
+        self.assertEqual(
+            [s["tool"] for s in first["meta"]["trace"]["steps"] if s["name"] == "tool"],
+            ["query_round_send"],
+        )
+        second = self.post("为什么这么发？", memory=self.resume(first))
+        self.assertEqual(second["data"]["status"], "located")
+        self.assertEqual(second["data"]["batch_id"], "B1")
+        self.assertEqual(second["data"]["decision"]["trace_id"], "D1")
+        self.assertEqual(second["data"]["at"][11:19], "08:00:02")
+        self.assertEqual(second["data"]["sent"][0]["at"][11:19], "08:00:14")
+        trace = second["meta"]["trace"]
+        self.assertNotEqual(trace["query_trace_id"], first["meta"]["trace"]["query_trace_id"])
+        self.assertIn("batch_id", trace["steps"][0]["inherited"])
+        self.assertNotIn("conversation_id", json.dumps(trace))
+        self.assertEqual(second["meta"]["memory"]["turn"], 2)
+        self.trace.rename(self.root / "missing")
+        self.sendfile.rename(self.root / "unavailable")
+        third = self.post("为什么这么发？", memory=self.resume(second))
+        self.assertEqual(third["data"]["status"], "missing_evidence")
+        self.assertFalse(third["data"]["sent"])
+
+    def test_scope_missing_expiry_conflict_and_delete(self):
+        key = self.resume(self.first())
+        bad = self.post("为什么这么发？", token="fixture2", memory=key)
+        self.assertEqual(bad["meta"]["memory"], {"state": "not_found"})
+        lost = self.post("为什么这么发？", token="invalid", memory=key)
+        self.assertEqual(lost["meta"]["memory"], {"state": "unavailable"})
+        self.assertEqual(lost["data"]["status"], "clarify")
+        self.assertNotIn(self.road, json.dumps(lost))
+        advanced = self.post("为什么这么发？", memory=key)
+        stale = self.post("为什么这么发？", memory=key)
+        self.assertEqual(stale["meta"]["memory"]["state"], "conflict")
+        key2 = self.resume(advanced)
+        self.assertEqual(self.post(memory=dict(key2, delete=True))["data"]["status"], "deleted")
+        self.assertEqual(self.post("为什么这么发？", memory=key2)["summary"], bad["summary"])
+        current = self.resume(self.first())
+        self.now += 21
+        expired = self.post("为什么这么发？", memory=current)
+        self.assertEqual(expired["summary"], bad["summary"])
+
+    def test_untrusted_fields_and_disabled_memory(self):
+        self.post("为什么", memory={"new": True}, intent="diagnose_round", expect=400)
+        self.post("为什么", memory={"new": True, "scope": "fake"}, expect=400)
+        self.post("为什么", memory={"new": True}, scope="fake", expect=400)
+        self.post("为什么", memory={"new": True, "after_turn": 2}, expect=400)
+        self.post("为什么", memory={"conversation_id": "1" * 32, "after_turn": True}, expect=400)
+        self.assertFalse(self.store.path.exists())
+        plain = self.post(f"{self.road} {self.day} 08:00 发了什么")
+        self.assertNotIn("memory", plain["meta"])
+        self.assertFalse(self.store.path.exists())
+        with patch.object(self.server, "_ops_memory", None):
+            unbound = self.first()
+            self.assertEqual(unbound["data"]["status"], "sent")
+            self.assertEqual(unbound["meta"]["memory"]["state"], "unavailable")
+        with patch.object(self.server, "_session_scope", side_effect=ValueError("secret")):
+            unbound = self.first()
+            self.assertNotIn("secret", json.dumps(unbound))
+        self.assertFalse(self.store.path.exists())
+
+    def test_busy_memory_does_not_repeat_or_invalidate_a_query(self):
+        registry = self.server.agent_harness.ops_agent.registry
+        with (
+            patch.object(self.store, "_append", side_effect=MemoryUnavailable()),
+            patch.object(registry, "invoke", wraps=registry.invoke) as invoke,
+        ):
+            first = self.first()
+        self.assertEqual(invoke.call_count, 1)
+        self.assertEqual(first["data"]["status"], "sent")
+        self.assertEqual(first["meta"]["memory"], {"state": "unavailable"})
+
+    def test_no_cross_date_road_or_time_leakage_and_no_mutations(self):
+        for text, fields in [
+            ("1700036 为什么这么发", {}),
+            ("2026-11-27 为什么这么发", {}),
+            ("09:00 为什么这么发", {}),
+            ("9:00 为什么这么发？", {}),
+            ("2026/11/27 这轮为什么这么发？", {}),
+            ("下一个批次为什么这么发？", {}),
+            ("下一轮为什么这么发？", {}),
+            ("修改这个路口的绿时", {}),
+            ("昨天这个路口为什么这么发", {}),
+            ("1700036 为什么这么发", {"cross_id": self.road}),
+        ]:
+            with self.subTest(text=text):
+                result = self.post(text, memory=self.resume(self.first()), **fields)
+                self.assertNotIn("B1", json.dumps(result))
+                self.assertNotEqual(result["data"]["status"], "located")
+        self.send(42, "B2")
+        latest = self.post(
+            "该路口最近一次实际发了什么",
+            memory=self.resume(
+                self.post(f"{self.road} {self.day} 08:00:14 发了什么", memory={"new": True})
+            ),
+        )
+        self.assertEqual(latest["data"]["batch_id"], "B2")
+
+    def test_ambiguous_followup_waits_for_explicit_batch(self):
+        self.send(42, "B2")
+        first = self.first()
+        self.assertEqual(first["data"]["status"], "ambiguous")
+        clarify = self.post("为什么这么发？", memory=self.resume(first))
+        self.assertEqual(clarify["data"]["status"], "clarify")
+        self.assertNotIn("tool", [s["name"] for s in clarify["meta"]["trace"]["steps"]])
+        answer = self.post("批次 B1", memory=self.resume(clarify))
+        self.assertEqual(answer["data"]["decision"]["trace_id"], "D1")
+
+    def test_follow_up_survives_removed_trace_and_ambiguous_choice(self):
+        # 展示层可以裁剪 Trace，续问仍须按真实工具参数查证。
+        harness = self.server.agent_harness
+        call = harness.handle_query
+
+        def without_trace(*args, **kwargs):
+            result = call(*args, **kwargs)
+            result["meta"].pop("trace", None)
+            return result
+
+        self.send(58, "B2")
+        with patch.object(harness, "handle_query", side_effect=without_trace):
+            first = self.post(f"{self.day} 08:00 发了什么？", memory={"new": True})
+            choices = self.post(self.road, memory=self.resume(first))
+            self.assertEqual(choices["data"]["status"], "ambiguous")
+            selected = self.post("14 秒那轮", memory=self.resume(choices))
+            self.assertEqual(selected["data"]["sent"][0]["batch_id"], "B1")
+            self.assertNotIn("turn_state", selected["meta"])
+        follow = self.post("为什么这么发", memory=self.resume(selected))
+        self.assertEqual(follow["data"]["batch_id"], "B1")
+        self.assertEqual(follow["data"]["decision"]["trace_id"], "D1")
+
+    def test_loop_remembers_actual_last_tool_despite_summary_timeout(self):
+        from tools.eval_ops_agent import ScriptedProvider, SEND
+        from models import ModelGateway
+
+        agent = self.server.agent_harness.ops_agent
+        agent.gateway = ModelGateway(ScriptedProvider([SEND, "follow", "timeout"], "stub"))
+        agent.backup = None
+        harness = self.server.agent_harness
+        call = harness.handle_query
+
+        def redact(*args, **kwargs):
+            result = call(*args, **kwargs)
+            result["meta"]["trace"]["steps"].clear()
+            return result
+
+        with patch.object(harness, "handle_query", side_effect=redact):
+            reply = self.post("核查这笔记录", cross_id=self.road, date=self.day, time="08:00", memory={"new": True})
+        self.assertEqual(reply["meta"]["stop_reason"], "use_tool_result")
+        self.assertEqual(reply["data"]["status"], "located")
+        with self.store.query("server-assigned-scope-1", **self.resume(reply)) as session:
+            self.assertEqual(session.previous["tool"], "diagnose_round")
+            self.assertEqual(session.previous["batch_id"], "B1")
+            self.assertEqual(session.previous["decision_trace_id"], "D1")
+            self.assertNotIn("核查这笔", str(session.previous))
+        result = self.post("这轮发了什么？", memory=self.resume(reply))
+        self.assertEqual(result["data"]["sent"][0]["greens"], [28, 53])
+
+    def test_qwen_http_round_usage_keeps_missing_summary_unknown(self):
+        from models.usage_log import ModelUsageLog
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+        from threading import Thread
+        from agents.endpoint_breaker import EndpointBreakers
+        from models import ModelGateway
+        from models.openai_compatible import OpenAICompatibleLLMClient
+        from models.providers import QwenProvider
+
+        self.server.agent_harness.model_usage = ModelUsageLog(self.root / "meter")
+
+        def report(path):
+            with urlopen("http://%s:%d/api/agent/usage" % self.server.address + path, timeout=5) as rx:
+                return json.load(rx)
+
+        requests = []
+
+        class Endpoint(BaseHTTPRequestHandler):
+            def do_POST(self):
+                body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                requests.append((self.path, body["model"]))
+                selection = len(requests) % 2 == 1
+                count = 12 if selection else 7
+                if len(requests) == 4:
+                    self.send_error(504)
+                    return
+                answer = {"tool_name": "query_round_send"} if selection else {"use_summary": True}
+                payload = dict(
+                    model="served-qwen",
+                    choices=[{"message": {"role": "assistant", "content": json.dumps(answer)}}],
+                    usage={"prompt_tokens": count, "completion_tokens": 2, "total_tokens": count + 2},
+                )
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(json.dumps(payload).encode())
+
+            def log_message(self, *args):
+                pass
+
+        with ThreadingHTTPServer(("127.0.0.1", 0), Endpoint) as endpoint:
+            worker = Thread(target=endpoint.serve_forever, daemon=True)
+            worker.start()
+            try:
+                agent = self.server.agent_harness.ops_agent
+                client = OpenAICompatibleLLMClient(base_url="http://%s:%d/v1" % endpoint.server_address, model="qwen")
+                agent.gateway = ModelGateway(QwenProvider(client))
+                agent.breakers = EndpointBreakers()
+                agent.backup = None
+                direct = self.first()
+                usage = direct["meta"]["trace"]["model_usage"]
+                self.assertEqual((usage["calls"], usage["total_tokens"], requests), (0, 0, []))
+                self.assertFalse((self.root / "meter").exists())
+                args = dict(cross_id=self.road, date=self.day, time="08:00")
+                success = self.post("核查这笔记录", **args)
+                trace = success["meta"]["trace"]
+                stages = [s for s in trace["steps"] if s["name"].startswith("model.")]
+                self.assertEqual([s["model"] for s in stages], ["served-qwen"] * 2)
+                self.assertEqual([s["usage"]["total_tokens"] for s in stages], [14, 9])
+                usage = trace["model_usage"]
+                self.assertEqual((usage["calls"], usage["network_attempts"], usage["total_tokens"]), (2, 2, 23))
+                query = "?query_trace_id=" + trace["query_trace_id"]
+                rows = report("/details" + query)["calls"]
+                self.assertEqual({r["call_id"] for r in rows}, {r["call_id"] for r in stages})
+                self.assertEqual(report(query)["total"]["total_tokens"], 23)
+                failed = self.post("核查这笔记录", **args)
+                trace = failed["meta"]["trace"]
+                usage = trace["model_usage"]
+                self.assertEqual((usage["known_total_tokens"], usage["missing_usage"]), (14, 1))
+                self.assertIsNone(usage["total_tokens"])
+                self.assertEqual(failed["data"]["sent"][0]["greens"], [28, 53])
+                self.assertEqual(failed["meta"]["summary_source"], "tool")
+                self.assertEqual(sum(s["name"] == "tool" for s in trace["steps"]), 1)
+                total = report("?bucket=minute")["total"]
+                self.assertEqual((total["calls"], total["timeouts"], total["known_total_tokens"]), (4, 1, 37))
+                self.assertIsNone(total["total_tokens"])
+                self.assertEqual(total["degradations"], {"use_tool_result": 1})
+                self.assertEqual(report("/details?status=timeout")["calls"][0]["query_trace_id"], trace["query_trace_id"])
+                self.assertEqual(requests, [("/v1/chat/completions", "qwen")] * 4)
+            finally:
+                endpoint.shutdown()
+                worker.join()
+
+    def test_damaged_send_can_display_a_record_but_cannot_pin_follow_up(self):
+        with self.sendfile.open("a") as f:
+            print("broken", file=f)
+        result = self.first()
+        self.assertEqual(result["data"]["status"], "sent")
+        self.assertEqual(result["data"]["sent"][0]["batch_id"], "B1")
+        self.assertNotEqual(result["data"]["files_checked"]["send"]["state"], "matched")
+        follow = self.post("为什么这么发？", memory=self.resume(result))
+        self.assertEqual(follow["data"]["status"], "clarify")
+        self.assertNotIn("tool", [s["name"] for s in follow["meta"]["trace"]["steps"]])
+
+    def test_same_time_without_a_batch_is_not_a_join(self):
+        self.sendfile.write_bytes(b"")
+        self.send(14, None)
+        result = self.post("为什么这么发？", memory=self.resume(self.first()))
+        self.assertEqual(result["data"]["status"], "clarify")
+        self.assertFalse(any(s["name"] == "tool" for s in result["meta"]["trace"]["steps"]))
+
+    def test_digest_is_private_bounded_and_does_not_advance_turn(self):
+        first = self.post(f"{self.road} {self.day} 08:00 发了什么？敏感原文", memory={"new": True})
+        key = self.resume(first)
+        request = dict(key, digest=True)
+        pending = self.post(memory=request)
+        self.assertEqual(pending["meta"]["memory"]["state"], "pending")
+        self.assertEqual(pending["data"]["topics"], [])
+        self.assertEqual(pending["data"]["through_turn"], 0)
+        self.assertTrue(self.store.compact_once())
+        other = self.post(token="fixture2", memory=request)
+        self.assertEqual(other["meta"]["memory"]["state"], "not_found")
+        self.assertNotIn("topics", other["data"])
+        ready = self.post(memory=request)
+        self.assertEqual(ready["meta"]["memory"]["state"], "ready")
+        self.assertEqual(ready["data"]["through_turn"], 1)
+        self.assertEqual(ready["data"]["topics"][0]["batch_id"], "B1")
+        self.assertNotIn("敏感原文", json.dumps(ready, ensure_ascii=False))
+        self.assertNotIn("server-assigned", json.dumps(ready))
+        self.assertNotIn("tool", [s["name"] for s in ready["meta"]["trace"]["steps"]])
+        second = self.post("为什么这么发？", memory=key)
+        self.assertEqual(second["meta"]["memory"]["turn"], 2)
+        self.assertEqual(self.post(memory=request)["meta"]["memory"]["state"], "conflict")
+        waiting = self.post(memory=dict(self.resume(second), digest=True))
+        self.assertEqual(waiting["data"]["status"], "pending")
+        self.assertEqual(waiting["data"]["through_turn"], 1)
+        self.post("发了什么", memory=request, expect=400)
+        self.post(memory=dict(request, delete=True), expect=400)
+
+    def test_unique_flow_reference_is_checked_against_batch(self):
+        flow = self.root / f"{self.day}_flow.txt"
+        row = dict(
+            CrossId=self.road,
+            ts=int(self.t0 * 1000),
+            AITC_SYS_TS=self.t0,
+            AITC_FLOW_ID="f" * 32,
+            ycsb_cthphm="隐私牌照",
+        )
+        flow.write_text(json.dumps(row) + "\n")
+        (self.root / "2026-11-26_flow.txt").touch()
+        (self.root / "cross_info.json").write_text(json.dumps({self.road: {"jtll_ddbh": {}}}))
+        first = self.post(f"{self.road} {self.day} 08:00 有哪些过车记录？", memory={"new": True})
+        self.assertEqual(first["data"]["total"], 1)
+        # 重新整理归档，第一行被另一条接收记录占据。追问必须仍定位原 FLOW。
+        flow.write_text(json.dumps(dict(row, AITC_FLOW_ID="e" * 32)) + "\n" + flow.read_text())
+        follow = self.post("这条 FLOW 是否参与批次 B1？", memory=self.resume(first))
+        self.assertEqual(follow["data"]["status"], "unknown")
+        self.assertEqual(follow["data"]["raw"]["record"], flow.name + "#L2")
+        self.assertEqual(follow["data"]["raw"]["observation_id"], "f" * 32)
+        self.assertNotIn("隐私牌照", json.dumps(follow, ensure_ascii=False))
+        self.assertTrue(self.store.compact_once())
+        digest = self.post(memory=dict(self.resume(follow), digest=True))
+        self.assertNotIn("隐私牌照", json.dumps(digest, ensure_ascii=False))
+        self.assertNotIn("batch_id", digest["data"]["topics"][-1])
+
+    def test_digest_distinguishes_archive_from_a_live_report(self):
+        file = self.root / f"{self.day}_flow.txt"
+        row = dict(CrossId=self.road, ts=int(self.t0 * 1000), AITC_SYS_TS=self.t0)
+        file.write_text(json.dumps(row) + "\n")
+        (self.root / "cross_info.json").write_text(json.dumps({self.road: {"jtll_ddbh": {}}}))
+        answer = self.post(f"{self.road} 最近一次上报", kind="flow", memory={"new": True})
+        self.assertTrue(self.store.compact_once())
+        topic = self.post(memory=dict(self.resume(answer), digest=True))["data"]["topics"][0]
+        self.assertEqual((topic["source"], topic["time_field"]), ("archive", "AITC_SYS_TS"))
+        self.assertNotIn(str(self.root), json.dumps(topic))
+
+    def test_without_stable_flow_id_never_implicitly_uses_a_moved_line(self):
+        file = self.root / f"{self.day}_flow.txt"
+        row = dict(CrossId=self.road, ts=int(self.t0 * 1000), AITC_SYS_TS=self.t0)
+        file.write_text(json.dumps(row) + "\n")
+        (self.root / "2026-11-26_flow.txt").touch()
+        (self.root / "cross_info.json").write_text(json.dumps({self.road: {"jtll_ddbh": {}}}))
+        first = self.post(f"{self.road} {self.day} 08:00 有哪些过车记录？", memory={"new": True})
+        self.assertEqual(first["data"]["total"], 1)
+        file.write_text(json.dumps(dict(row, AITC_FLOW_ID="e" * 32)) + "\n")
+        answer = self.post("这条 FLOW 是否参与批次 B1？", memory=self.resume(first))
+        self.assertEqual(answer["data"]["status"], "clarify")
+        self.assertNotIn("tool", [s["name"] for s in answer["meta"]["trace"]["steps"]])
+
+    def test_optional_worker_cannot_block_http_start(self):
+        self.server.stop()
+        with patch.object(self.store, "start", side_effect=RuntimeError("thread unavailable")):
+            self.server.start()
+        reply = self.first()
+        self.assertEqual(reply["meta"]["memory"]["state"], "unavailable")
+        self.assertEqual(reply["data"]["status"], "sent")
+        self.assertFalse(self.store.path.exists())

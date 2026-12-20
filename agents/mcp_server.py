@@ -35,11 +35,15 @@ from typing import Annotated, Any
 
 # 以独立进程启动时，保证能 import 项目根目录的顶层模块（Lambdas 等）。
 _PROJECT_ROOT = Path(__file__).resolve().parent.parent
+if __name__ == "__main__" and sys.path[0] == str(Path(__file__).resolve().parent):
+    sys.path.pop(0)  # 独立脚本的 agents/tools.py 会遮蔽顶层 tools 命名空间。
 if str(_PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(_PROJECT_ROOT))
 
 import Lambdas
 
+from agents.ops_agent import OpsAgent
+from agents.ops_routing import DIAGNOSTICS
 from agents.tools import DataQueryTools
 from app.config import RuntimeSettings
 from app.core.tools import SingleIntersectionSignalTimingTool
@@ -107,12 +111,20 @@ def build_unified_registry(settings: RuntimeSettings | None = None) -> ToolRegis
     return data_tools.registry
 
 
-def _tool_callable(spec, registry: ToolRegistry):
+def _tool_callable(spec, registry: ToolRegistry, diagnostics: OpsAgent):
     """把 ToolSpec 转成 MCPServer 可注册的调用函数（携带生成 schema 的签名）。"""
 
     async def _invoke(**kwargs: Any) -> dict[str, Any]:
         # 工具注册的可选参数以 None 表示未传，由工具使用其默认值。
         arguments = {key: value for key, value in kwargs.items() if value is not None}
+        if spec.name in DIAGNOSTICS:
+            try:
+                return diagnostics.run(arguments, known=spec.name)
+            except ValueError as exc:
+                # 入参校验仅返回宿主提示，工具内部异常已在 OpsAgent 脱敏。
+                return {"status": "error", "message": str(exc)}
+            except Exception as exc:
+                return {"status": "error", "message": type(exc).__name__}
         try:
             result = registry.invoke(spec.name, arguments)
         except Exception as exc:  # noqa: BLE001 - 外部调用，统一兜底
@@ -126,7 +138,7 @@ def _tool_callable(spec, registry: ToolRegistry):
     required = set(spec.parameters.get("required", []))
     parameters = []
     for param_name, info in properties.items():
-        annotation = _TYPE_MAP.get(info.get("type"), str)
+        annotation = _TYPE_MAP.get(info.get("type"), Any)
         description = info.get("description") or ""
         if description:
             annotation = Annotated[annotation, description]
@@ -145,16 +157,38 @@ def _tool_callable(spec, registry: ToolRegistry):
 
 def create_mcp_server(registry: ToolRegistry | None = None):
     """创建 MCP 服务器，自动把 registry 全部工具注册为 MCP tools。"""
+    from jsonschema import Draft202012Validator
     from mcp.server.mcpserver import MCPServer
+    from mcp.server.mcpserver.exceptions import ToolError
 
     registry = registry if registry is not None else build_unified_registry()
-    server = MCPServer(
+    # The SDK infers a schema from Python types; publish and validate the original registry contract.
+    diagnostics = OpsAgent(registry=registry)
+    validators = {spec.name: Draft202012Validator(spec.parameters) for spec in registry.all_specs()}
+
+    class RegistryServer(MCPServer):
+        async def list_tools(self):
+            tools = await super().list_tools()
+            for tool in tools:
+                tool.input_schema = copy.deepcopy(validators[tool.name].schema)
+            return tools
+
+        async def call_tool(self, name, arguments, context=None):
+            if name in validators:
+                error = next(validators[name].iter_errors(arguments), None)
+                if error:
+                    if name in DIAGNOSTICS:
+                        raise ToolError(f"{name} {error.json_path} 参数不符合约束 {error.validator}")
+                    raise ToolError(f"{name} {error.json_path}: {error.message}")
+            return await super().call_tool(name, arguments, context)
+
+    server = RegistryServer(
         "aitc",
         instructions="AITC 交通信号控制系统：运行数据查询与放行控制工具。",
     )
     for spec in registry.all_specs():
         server.add_tool(
-            _tool_callable(spec, registry),
+            _tool_callable(spec, registry, diagnostics),
             name=spec.name,
             description=spec.description,
         )
@@ -168,7 +202,8 @@ def main() -> None:
         level=logging.INFO,
         format="%(asctime)s %(name)s %(levelname)s %(message)s",
     )
-    create_mcp_server().run()
+    registry = DataQueryTools.register_diagnostics(ToolRegistry()) if "--diagnostics-only" in sys.argv else None
+    create_mcp_server(registry).run()
 
 
 if __name__ == "__main__":

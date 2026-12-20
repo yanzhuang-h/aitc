@@ -20,7 +20,12 @@ from __future__ import annotations
 
 import time
 from collections import deque
-from typing import Any, Mapping
+from typing import TYPE_CHECKING, Any, Mapping
+
+from models.usage import capture_usage
+
+if TYPE_CHECKING:
+    from .ops_routing import QueryTurn
 
 from app.core.models import ToolResponse
 
@@ -47,9 +52,11 @@ class AgentHarness:
         control_process_agent: Any | None = None,
         qwen_tool_router_agent: Any | None = None,
         autonomous_agent: Any | None = None,
+        query_service=None,
         intent_registry: IntentRegistry | None = None,
         green_wave_service: Any | None = None,
         logger: Any | None = None,
+        model_usage=None,
     ) -> None:
         self.signal_timing_tool = signal_timing_tool
         self.symbolic_agent = symbolic_agent
@@ -65,11 +72,22 @@ class AgentHarness:
         )
         self.green_wave_service = green_wave_service
         self.logger = logger
+        self.model_usage = model_usage
         self._call_log: deque[dict[str, Any]] = deque(maxlen=self.CALL_LOG_MAX)
+        from .ops_agent import OpsAgent, backup_gateway
+
+        self.ops_agent = OpsAgent(
+            getattr(qwen_tool_router_agent, "model_gateway", None), backup_gateway(), query_service=query_service,
+        )
         self._register_intents()
 
     def _register_intents(self) -> None:
         """注册内置意图；新增意图只需在此登记。"""
+        self.intent_registry.register("ops_query", "总控只读调查", self.ops_agent.run)
+        for spec in self.ops_agent.registry.all_specs():
+            self.intent_registry.register(
+                spec.name, spec.description, lambda body, name=spec.name: self.ops_agent.run(body, name),
+            )
         self.intent_registry.register(
             "signal_timing",
             "直连单路口方案工具（不经 LLM）",
@@ -146,25 +164,48 @@ class AgentHarness:
             self._handle_green_wave_enabled,
         )
 
-    def handle(self, intent: str, payload: Mapping[str, Any]) -> dict[str, Any]:
+    def handle_query(
+        self, body: Mapping[str, Any], *, previous: Mapping[str, Any] | None = None, turn: QueryTurn | None = None
+    ) -> dict[str, Any]:
+        """交警只读入口。不能把未知意图转给通用自主路由或写操作处理器。"""
+        from .ops_routing import DIAGNOSTICS
+
+        intent = body.get("intent", "ops_query")
+        if not isinstance(intent, str) or (intent != "ops_query" and intent not in DIAGNOSTICS):
+            raise ValueError("仅支持总控只读查询意图")
+        if intent == "diagnose_round" and body.get("question") == "send":
+            intent = "query_round_send"  # 兼容早期客户端
+        return self.handle(intent, body, previous=previous, turn=turn)
+
+    def handle(
+        self, intent: str, payload: Mapping[str, Any], *,
+        previous: Mapping[str, Any] | None = None, turn: QueryTurn | None = None,
+    ) -> dict[str, Any]:
         """按意图路由：显式意图 -> 自主判断 -> 兜底。返回既有协议结构。
 
         每次调用都会记录可观测日志（意图、路由方式、耗时、状态）。
         """
         start = time.monotonic()
         try:
-            spec = self.intent_registry.get(intent)
-            if spec is not None:
-                result = spec.handler(payload)
-                routed_by = "registry"
-            else:
-                result = self._handle_unregistered(intent, payload)
-                routed_by = result.get("routed_by") if isinstance(result, dict) else None
-                routed_by = routed_by if routed_by in ("autonomous", "fallback") else "fallback"
+            with capture_usage(self.model_usage, intent):
+                spec = self.intent_registry.get(intent)
+                if spec is not None:
+                    if intent == "ops_query" and turn is not None:
+                        result = spec.handler(payload, previous=previous, turn=turn)
+                    elif intent == "ops_query" and previous is not None:
+                        result = spec.handler(payload, previous=previous)
+                    else:
+                        result = spec.handler(payload)
+                    routed_by = "registry"
+                else:
+                    result = self._handle_unregistered(intent, payload)
+                    routed_by = result.get("routed_by") if isinstance(result, dict) else None
+                    routed_by = routed_by if routed_by in ("autonomous", "fallback") else "fallback"
             self._record_call(intent, routed_by, result, start)
             return result
         except Exception as error:
-            self._record_call(intent, "registry", None, start, error=str(error))
+            read_only = intent == "ops_query" or intent in self.ops_agent.registry
+            self._record_call(intent, "registry", None, start, error=type(error).__name__ if read_only else str(error))
             raise
 
     def intent_list(self) -> list[dict[str, str]]:

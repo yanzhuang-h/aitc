@@ -20,6 +20,10 @@ class _ConfigService:
 
 
 class _QueryService:
+    def result_snapshot(self):
+        return [{"additional": {"tlLogic": {"id": "1300068", "programID": 3,
+                                             "phase": [{"duration": 21}, {"duration": 42}]}}}], "B1"
+
     def get_controller_heartbeats(self):
         return {"1700035": {"status": "overdue", "last_stage_feedback_received_at": 1000.0}}
 
@@ -217,7 +221,23 @@ class HttpRuntimeServerTest(unittest.TestCase):
         self.assertEqual(status, 405)
         self.assertIn("multi-tool", payload["error"])
 
-    def test_post_agent_query_returns_autonomous(self):
+    def test_read_only_query_rejects_unknown_and_non_diagnostic_intents(self):
+        self.server.agent_harness.ops_agent.registry.register("green_wave.update", "test", {}, self.fail)
+        for intent in ("bogus", "green_wave.update", "agent.tools", "autonomous", ["ops_query"]):
+            with self.subTest(intent=intent):
+                status, response = self._request("POST", "/api/agent/query", json.dumps(
+                    {"intent": intent, "cross_id": "1300068", "request_text": "查一下这个情况"}
+                ))
+                self.assertEqual(status, 400)
+                self.assertIn("只读", response["error"])
+        status, result = self._request("POST", "/api/agent/query", json.dumps(
+            {"cross_id": "1300068", "request_text": "查一下这个情况"}
+        ))
+        self.assertEqual(status, 200)
+        self.assertEqual(result["data"]["status"], "clarify")
+        self.assertFalse(self.qwen_tool_router_agent.calls)
+
+    def test_post_agent_query_reads_warehouse_without_legacy_router(self):
         status, payload = self._request(
             "POST",
             "/api/agent/query",
@@ -225,9 +245,11 @@ class HttpRuntimeServerTest(unittest.TestCase):
         )
 
         self.assertEqual(status, 200)
-        self.assertEqual(payload["status"], "success")
-        self.assertEqual(payload["routed_by"], "autonomous")
-        self.assertEqual(payload["result"]["meta"]["tool_name"], "query_latest_results")
+        self.assertEqual(payload["status"], "ok")
+        self.assertEqual(payload["data"]["status"], "published")
+        self.assertEqual(payload["data"]["plan"]["greens"], [21, 42])
+        self.assertEqual(payload["data"]["batch_id"], "B1")
+        self.assertFalse(self.qwen_tool_router_agent.calls)
 
     def test_get_agent_query_returns_405(self):
         status, payload = self._request("GET", "/api/agent/query")
@@ -298,9 +320,9 @@ class HttpRuntimeServerTest(unittest.TestCase):
         self.assertEqual(payload["status"], "success")
         self.assertGreaterEqual(payload["count"], 1)
         last = payload["calls"][-1]
-        self.assertEqual(last["intent"], "autonomous")
+        self.assertEqual(last["intent"], "ops_query")
         self.assertEqual(last["routed_by"], "registry")
-        self.assertEqual(last["status"], "success")
+        self.assertEqual(last["status"], "ok")
 
 
 if __name__ == "__main__":

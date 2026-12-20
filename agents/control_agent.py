@@ -15,6 +15,7 @@ from typing import Any, Mapping
 from app.core.models import ToolResponse
 from app.core.tools.control_flow import CONTROL_STEPS, build_initial_context, query_data_hub_summary
 from models import ModelRequest, as_model_gateway
+from models.usage import model_stage
 
 
 class ControlProcessAgent:
@@ -72,6 +73,7 @@ class ControlProcessAgent:
             },
         ).to_dict()
 
+    @model_stage("model.explain")
     def _explain(self, title: str, data: Mapping[str, Any]) -> str:
         """让大模型根据规则结果生成该步的思考说明。"""
         messages = [
@@ -99,7 +101,7 @@ class ControlProcessAgent:
                 if result.content.strip():
                     return result.content.strip()
             except Exception as error:
-                self.logger.warning("生成步骤思考失败(第%d次): %s", attempt, error)
+                self.logger.warning("生成步骤说明失败(第%d次): %s", attempt, type(error).__name__)
                 if attempt == 1:
                     time.sleep(0.5)
         return f"规则引擎已完成「{title}」步骤，判断结果见下方数据。"

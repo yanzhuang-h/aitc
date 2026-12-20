@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import sys
 import unittest
 from pathlib import Path
@@ -14,6 +15,9 @@ from agents.mcp_server import build_unified_registry
 
 #: 数据查询工具 + 信号控制工具的全部工具名。
 EXPECTED_TOOLS = [
+    "query_latest_report","query_latest_plan","query_latest_send","query_flow_passages","query_flow_membership",
+    "diagnose_round",
+    "query_round_send",
     "query_recent_runtime_data",
     "query_runtime_history",
     "query_latest_results",
@@ -68,6 +72,39 @@ class TestMcpServerOverStdio(unittest.TestCase):
             async with Client(params) as client:
                 tools = await client.list_tools()
                 self.assertCountEqual([tool.name for tool in tools.tools], EXPECTED_TOOLS)
+                for spec in build_unified_registry().all_specs():
+                    exposed = next(t.input_schema for t in tools.tools if t.name == spec.name)
+                    for key in ("required", "additionalProperties"):
+                        self.assertEqual(exposed.get(key), spec.parameters.get(key), spec.name)
+                    self.assertCountEqual(exposed["properties"], spec.parameters["properties"])
+                    for param, constraints in spec.parameters["properties"].items():
+                        for key, value in constraints.items():
+                            self.assertEqual(
+                                exposed["properties"][param][key], value, (spec.name, param)
+                            )
+                flow = "query_flow_passages"
+                args = {"date": "2026-11-25", "time": "08:00"}
+                ask = await client.call_tool(flow, args)
+                self.assertIn("clarify", str(ask.content))
+                self.assertIn("query_trace_id", str(ask.content))
+                for bad in ({"date": "SYNTHETIC_FIELD"}, {"cross_id": "SYNTHETIC_FIELD"}):
+                    invalid = await client.call_tool(flow, dict(args, **bad))
+                    self.assertNotIn("SYNTHETIC_FIELD", str(invalid.content))
+                    self.assertTrue(invalid.is_error or "error" in str(invalid.content))
+                history = "query_runtime_history"
+                valid = await client.call_tool(
+                    history, {"kind": "flow", "detail": "summary", "limit": 1}
+                )
+                self.assertFalse(valid.is_error)
+                self.assertEqual(json.loads(valid.content[0].text)["status"], "ok")
+                for args, field in [
+                    ({"kind": "flow", "limit": 101}, "limit"),
+                    ({"kind": "flow", "detail": "compact"}, "detail"),
+                    ({"limit": 1}, "kind"),
+                ]:
+                    rejected = await client.call_tool(history, args)
+                    self.assertTrue(rejected.is_error)
+                    self.assertIn(field, rejected.content[0].text)
                 query = next(tool for tool in tools.tools if tool.name == "query_latest_results")
                 self.assertIn("limit", query.input_schema["properties"])
                 result = await client.call_tool("query_latest_results", {"limit": 3})

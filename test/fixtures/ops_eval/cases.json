@@ -1,0 +1,1013 @@
+[
+  {
+    "id": "现场-01",
+    "question": "1700035 八点实际发了什么",
+    "source": "11.25真实发送记录脱敏摘取",
+    "category": "现场",
+    "input": {
+      "intent": "query_round_send",
+      "cross_id": "1700035",
+      "date": "2026-11-25",
+      "time": "08:00"
+    },
+    "available": [
+      "hist-s"
+    ],
+    "model": "off"
+  },
+  {
+    "id": "现场-02",
+    "question": "同批为什么采用东西28、北向53",
+    "source": "11.25真实候选、决策、发送脱敏摘取",
+    "category": "现场",
+    "input": {
+      "intent": "diagnose_round",
+      "cross_id": "1700035",
+      "date": "2026-11-25",
+      "time": "08:00",
+      "batch_id": "00000000000000000000000000000001"
+    },
+    "available": [
+      "hist-c",
+      "hist-d",
+      "hist-s"
+    ],
+    "model": "off"
+  },
+  {
+    "id": "现场-03",
+    "question": "27日平台24/38能否解释",
+    "source": "11.27平台观察；隔离当日日志",
+    "category": "现场",
+    "input": {
+      "intent": "diagnose_round",
+      "cross_id": "1700035",
+      "date": "2026-11-27",
+      "time": "08:00:07",
+      "platform_greens": [
+        24,
+        38
+      ]
+    },
+    "available": [
+      "hist-c",
+      "hist-d",
+      "hist-s"
+    ],
+    "model": "off"
+  },
+  {
+    "id": "发送-01",
+    "question": "只有发送文件能查吗",
+    "source": "脱敏构造",
+    "category": "发送",
+    "input": {
+      "intent": "query_round_send",
+      "cross_id": "1900001",
+      "date": "2026-11-25",
+      "time": "08:00"
+    },
+    "available": [
+      "s"
+    ],
+    "model": "off"
+  },
+  {
+    "id": "发送-02",
+    "question": "重复写入算几轮",
+    "source": "脱敏构造",
+    "category": "发送",
+    "input": {
+      "intent": "query_round_send",
+      "cross_id": "1900001",
+      "date": "2026-11-25",
+      "time": "08:00"
+    },
+    "available": [
+      "s",
+      "s"
+    ],
+    "model": "off"
+  },
+  {
+    "id": "发送-03",
+    "question": "一分钟内两个批次怎么办",
+    "source": "脱敏构造",
+    "category": "发送",
+    "input": {
+      "intent": "query_round_send",
+      "cross_id": "1900001",
+      "date": "2026-11-25",
+      "time": "08:00"
+    },
+    "available": [
+      "s",
+      "next"
+    ],
+    "model": "off"
+  },
+  {
+    "id": "发送-04",
+    "question": "指定发送秒区分两轮",
+    "source": "脱敏构造",
+    "category": "发送",
+    "input": {
+      "intent": "query_round_send",
+      "cross_id": "1900001",
+      "date": "2026-11-25",
+      "time": "08:00:44"
+    },
+    "available": [
+      "s",
+      "next"
+    ],
+    "model": "off"
+  },
+  {
+    "id": "发送-05",
+    "question": "批次延迟到下分钟才发",
+    "source": "脱敏构造",
+    "category": "发送",
+    "input": {
+      "intent": "query_round_send",
+      "cross_id": "1900001",
+      "date": "2026-11-25",
+      "time": "08:00",
+      "batch_id": "B1"
+    },
+    "available": [
+      "late"
+    ],
+    "model": "off"
+  },
+  {
+    "id": "发送-06",
+    "question": "查不存在的批次",
+    "source": "脱敏构造",
+    "category": "发送",
+    "input": {
+      "intent": "query_round_send",
+      "cross_id": "1900001",
+      "date": "2026-11-25",
+      "time": "08:00",
+      "batch_id": "different"
+    },
+    "available": [
+      "s"
+    ],
+    "model": "off"
+  },
+  {
+    "id": "发送-07",
+    "question": "未标批次的发送记录",
+    "source": "脱敏构造",
+    "category": "发送",
+    "input": {
+      "intent": "query_round_send",
+      "cross_id": "1900001",
+      "date": "2026-11-25",
+      "time": "08:00"
+    },
+    "available": [
+      "legacy"
+    ],
+    "model": "off"
+  },
+  {
+    "id": "发送-08",
+    "question": "持续时间为零的阶段是否保留",
+    "source": "脱敏构造",
+    "category": "发送",
+    "input": {
+      "intent": "query_round_send",
+      "cross_id": "1900001",
+      "date": "2026-11-25",
+      "time": "08:00"
+    },
+    "available": [
+      "zero"
+    ],
+    "model": "off"
+  },
+  {
+    "id": "发送-09",
+    "question": "重复阶段位置保持顺序",
+    "source": "脱敏构造",
+    "category": "发送",
+    "input": {
+      "intent": "query_round_send",
+      "cross_id": "1900001",
+      "date": "2026-11-25",
+      "time": "08:00"
+    },
+    "available": [
+      "three"
+    ],
+    "model": "off"
+  },
+  {
+    "id": "发送-10",
+    "question": "检查发送端是否替换过方案",
+    "source": "脱敏构造",
+    "category": "发送",
+    "input": {
+      "intent": "query_round_send",
+      "cross_id": "1900001",
+      "date": "2026-11-25",
+      "time": "08:00"
+    },
+    "available": [
+      "override"
+    ],
+    "model": "off"
+  },
+  {
+    "id": "发送-11",
+    "question": "一分钟的上下边界",
+    "source": "脱敏构造",
+    "category": "发送",
+    "input": {
+      "intent": "query_round_send",
+      "cross_id": "1900001",
+      "date": "2026-11-25",
+      "time": "08:00"
+    },
+    "available": [
+      "prev",
+      "first",
+      "edge"
+    ],
+    "model": "off"
+  },
+  {
+    "id": "发送-12",
+    "question": "目标路口与邻口分开",
+    "source": "脱敏构造",
+    "category": "发送",
+    "input": {
+      "intent": "query_round_send",
+      "cross_id": "1900001",
+      "date": "2026-11-25",
+      "time": "08:00"
+    },
+    "available": [
+      "s",
+      "other"
+    ],
+    "model": "off"
+  },
+  {
+    "id": "发送-13",
+    "question": "发送成功能证明信号机执行吗",
+    "source": "脱敏构造",
+    "category": "发送",
+    "input": {
+      "intent": "query_round_send",
+      "cross_id": "1900001",
+      "date": "2026-11-25",
+      "time": "08:00"
+    },
+    "available": [
+      "s"
+    ],
+    "model": "off"
+  },
+  {
+    "id": "文件-01",
+    "question": "发送文件未回传",
+    "source": "脱敏构造",
+    "category": "文件",
+    "input": {
+      "intent": "query_round_send",
+      "cross_id": "1900001",
+      "date": "2026-11-25",
+      "time": "08:00"
+    },
+    "available": [],
+    "model": "off"
+  },
+  {
+    "id": "文件-02",
+    "question": "文件已读但为空",
+    "source": "脱敏构造",
+    "category": "文件",
+    "input": {
+      "intent": "query_round_send",
+      "cross_id": "1900001",
+      "date": "2026-11-25",
+      "time": "08:00"
+    },
+    "available": [
+      "empty"
+    ],
+    "model": "off"
+  },
+  {
+    "id": "文件-03",
+    "question": "同一文件里只有别的路口",
+    "source": "脱敏构造",
+    "category": "文件",
+    "input": {
+      "intent": "query_round_send",
+      "cross_id": "1900001",
+      "date": "2026-11-25",
+      "time": "08:00"
+    },
+    "available": [
+      "other"
+    ],
+    "model": "off"
+  },
+  {
+    "id": "文件-04",
+    "question": "发送文件损坏",
+    "source": "脱敏构造",
+    "category": "文件",
+    "input": {
+      "intent": "query_round_send",
+      "cross_id": "1900001",
+      "date": "2026-11-25",
+      "time": "08:00"
+    },
+    "available": [
+      "broken"
+    ],
+    "model": "off"
+  },
+  {
+    "id": "文件-05",
+    "question": "坏行混合有效发送能保留证据吗",
+    "source": "脱敏构造",
+    "category": "文件",
+    "input": {
+      "intent": "query_round_send",
+      "cross_id": "1900001",
+      "date": "2026-11-25",
+      "time": "08:00"
+    },
+    "available": [
+      "s",
+      "broken"
+    ],
+    "model": "off"
+  },
+  {
+    "id": "文件-06",
+    "question": "路径可见但打开失败",
+    "source": "脱敏构造",
+    "category": "文件",
+    "input": {
+      "intent": "query_round_send",
+      "cross_id": "1900001",
+      "date": "2026-11-25",
+      "time": "08:00"
+    },
+    "available": [
+      "unread"
+    ],
+    "model": "off"
+  },
+  {
+    "id": "文件-07",
+    "question": "JSON可读但阶段没有时长",
+    "source": "脱敏构造",
+    "category": "文件",
+    "input": {
+      "intent": "query_round_send",
+      "cross_id": "1900001",
+      "date": "2026-11-25",
+      "time": "08:00"
+    },
+    "available": [
+      "schema"
+    ],
+    "model": "off"
+  },
+  {
+    "id": "决策-01",
+    "question": "只有发送能解释为什么吗",
+    "source": "脱敏构造",
+    "category": "决策",
+    "input": {
+      "intent": "diagnose_round",
+      "cross_id": "1900001",
+      "date": "2026-11-25",
+      "time": "08:00"
+    },
+    "available": [
+      "s"
+    ],
+    "model": "off"
+  },
+  {
+    "id": "决策-02",
+    "question": "只有候选能证明已发布吗",
+    "source": "脱敏构造",
+    "category": "决策",
+    "input": {
+      "intent": "diagnose_round",
+      "cross_id": "1900001",
+      "date": "2026-11-25",
+      "time": "08:00"
+    },
+    "available": [
+      "c"
+    ],
+    "model": "off"
+  },
+  {
+    "id": "决策-03",
+    "question": "只有发布能证明已经发送吗",
+    "source": "脱敏构造",
+    "category": "决策",
+    "input": {
+      "intent": "diagnose_round",
+      "cross_id": "1900001",
+      "date": "2026-11-25",
+      "time": "08:00"
+    },
+    "available": [
+      "d"
+    ],
+    "model": "off"
+  },
+  {
+    "id": "决策-04",
+    "question": "候选和发送一致但缺发布",
+    "source": "脱敏构造",
+    "category": "决策",
+    "input": {
+      "intent": "diagnose_round",
+      "cross_id": "1900001",
+      "date": "2026-11-25",
+      "time": "08:00"
+    },
+    "available": [
+      "c",
+      "s"
+    ],
+    "model": "off"
+  },
+  {
+    "id": "决策-05",
+    "question": "已暂停发布的原因",
+    "source": "脱敏构造",
+    "category": "决策",
+    "input": {
+      "intent": "diagnose_round",
+      "cross_id": "1900001",
+      "date": "2026-11-25",
+      "time": "08:00"
+    },
+    "available": [
+      "hold"
+    ],
+    "model": "off"
+  },
+  {
+    "id": "决策-06",
+    "question": "整批计算失败",
+    "source": "脱敏构造",
+    "category": "决策",
+    "input": {
+      "intent": "diagnose_round",
+      "cross_id": "1900001",
+      "date": "2026-11-25",
+      "time": "08:00"
+    },
+    "available": [
+      "fail"
+    ],
+    "model": "off"
+  },
+  {
+    "id": "决策-07",
+    "question": "安全校验记录了什么",
+    "source": "脱敏构造",
+    "category": "决策",
+    "input": {
+      "intent": "diagnose_round",
+      "cross_id": "1900001",
+      "date": "2026-11-25",
+      "time": "08:00"
+    },
+    "available": [
+      "safe"
+    ],
+    "model": "off"
+  },
+  {
+    "id": "决策-08",
+    "question": "缺测时调度给出的原因",
+    "source": "脱敏构造",
+    "category": "决策",
+    "input": {
+      "intent": "diagnose_round",
+      "cross_id": "1900001",
+      "date": "2026-11-25",
+      "time": "08:00"
+    },
+    "available": [
+      "dispatch"
+    ],
+    "model": "off"
+  },
+  {
+    "id": "决策-09",
+    "question": "为何回到旧候选",
+    "source": "脱敏构造",
+    "category": "决策",
+    "input": {
+      "intent": "diagnose_round",
+      "cross_id": "1900001",
+      "date": "2026-11-25",
+      "time": "08:00"
+    },
+    "available": [
+      "old"
+    ],
+    "model": "off"
+  },
+  {
+    "id": "决策-10",
+    "question": "发布与发送的秒数不同",
+    "source": "脱敏构造",
+    "category": "决策",
+    "input": {
+      "intent": "diagnose_round",
+      "cross_id": "1900001",
+      "date": "2026-11-25",
+      "time": "08:00"
+    },
+    "available": [
+      "d",
+      "override"
+    ],
+    "model": "off"
+  },
+  {
+    "id": "决策-11",
+    "question": "按发送秒反查早先的候选",
+    "source": "脱敏构造",
+    "category": "决策",
+    "input": {
+      "intent": "diagnose_round",
+      "cross_id": "1900001",
+      "date": "2026-11-25",
+      "time": "08:00:14"
+    },
+    "available": [
+      "c",
+      "s"
+    ],
+    "model": "off"
+  },
+  {
+    "id": "决策-12",
+    "question": "同分钟两次候选不主观选一轮",
+    "source": "脱敏构造",
+    "category": "决策",
+    "input": {
+      "intent": "diagnose_round",
+      "cross_id": "1900001",
+      "date": "2026-11-25",
+      "time": "08:00"
+    },
+    "available": [
+      "c",
+      "c2"
+    ],
+    "model": "off"
+  },
+  {
+    "id": "决策-13",
+    "question": "精确批次排除另一候选",
+    "source": "脱敏构造",
+    "category": "决策",
+    "input": {
+      "intent": "diagnose_round",
+      "cross_id": "1900001",
+      "date": "2026-11-25",
+      "time": "08:00",
+      "batch_id": "B2"
+    },
+    "available": [
+      "c",
+      "c2"
+    ],
+    "model": "off"
+  },
+  {
+    "id": "决策-14",
+    "question": "候选文件语法损坏",
+    "source": "脱敏构造",
+    "category": "决策",
+    "input": {
+      "intent": "diagnose_round",
+      "cross_id": "1900001",
+      "date": "2026-11-25",
+      "time": "08:00"
+    },
+    "available": [
+      "invalidshadow"
+    ],
+    "model": "off"
+  },
+  {
+    "id": "决策-15",
+    "question": "结构化决策行截断",
+    "source": "脱敏构造",
+    "category": "决策",
+    "input": {
+      "intent": "diagnose_round",
+      "cross_id": "1900001",
+      "date": "2026-11-25",
+      "time": "08:00"
+    },
+    "available": [
+      "invalidtrace"
+    ],
+    "model": "off"
+  },
+  {
+    "id": "决策-16",
+    "question": "资料不足是否冒充已复算",
+    "source": "脱敏构造",
+    "category": "决策",
+    "input": {
+      "intent": "diagnose_round",
+      "cross_id": "1900001",
+      "date": "2026-11-25",
+      "time": "08:00"
+    },
+    "available": [
+      "c"
+    ],
+    "model": "off"
+  },
+  {
+    "id": "决策-17",
+    "question": "决策有轨迹编号可关联",
+    "source": "脱敏构造",
+    "category": "决策",
+    "input": {
+      "intent": "diagnose_round",
+      "cross_id": "1900001",
+      "date": "2026-11-25",
+      "time": "08:00"
+    },
+    "available": [
+      "c",
+      "d",
+      "s"
+    ],
+    "model": "off"
+  },
+  {
+    "id": "决策-18",
+    "question": "线索批次无关不得借用",
+    "source": "脱敏构造",
+    "category": "决策",
+    "input": {
+      "intent": "diagnose_round",
+      "cross_id": "1900001",
+      "date": "2026-11-25",
+      "time": "08:00"
+    },
+    "available": [
+      "c2",
+      "s"
+    ],
+    "model": "off"
+  },
+  {
+    "id": "模型-01",
+    "question": "未配置模型时补问",
+    "source": "脱敏构造",
+    "category": "模型",
+    "input": {
+      "intent": "ops_query",
+      "cross_id": "1900001",
+      "date": "2026-11-25",
+      "time": "08:00",
+      "request_text": "帮我核查这笔记录"
+    },
+    "available": [
+      "s"
+    ],
+    "model": "off"
+  },
+  {
+    "id": "模型-02",
+    "question": "选工具返回非法 JSON",
+    "source": "脱敏构造",
+    "category": "模型",
+    "input": {
+      "intent": "ops_query",
+      "cross_id": "1900001",
+      "date": "2026-11-25",
+      "time": "08:00",
+      "request_text": "帮我核查这笔记录"
+    },
+    "available": [
+      "s"
+    ],
+    "model": "bad"
+  },
+  {
+    "id": "模型-03",
+    "question": "工具选择超时且无备用",
+    "source": "脱敏构造",
+    "category": "模型",
+    "input": {
+      "intent": "ops_query",
+      "cross_id": "1900001",
+      "date": "2026-11-25",
+      "time": "08:00",
+      "request_text": "帮我核查这笔记录"
+    },
+    "available": [
+      "s"
+    ],
+    "model": "timeout"
+  },
+  {
+    "id": "模型-04",
+    "question": "模型选择写工具被拒",
+    "source": "脱敏构造",
+    "category": "模型",
+    "input": {
+      "intent": "ops_query",
+      "cross_id": "1900001",
+      "date": "2026-11-25",
+      "time": "08:00",
+      "request_text": "帮我核查这笔记录"
+    },
+    "available": [
+      "s"
+    ],
+    "model": "write"
+  },
+  {
+    "id": "模型-05",
+    "question": "主模型失败后启用配置的备用",
+    "source": "脱敏构造",
+    "category": "模型",
+    "input": {
+      "intent": "ops_query",
+      "cross_id": "1900001",
+      "date": "2026-11-25",
+      "time": "08:00",
+      "request_text": "帮我核查这笔记录"
+    },
+    "available": [
+      "s"
+    ],
+    "model": "backup"
+  },
+  {
+    "id": "模型-06",
+    "question": "主备均不可用",
+    "source": "脱敏构造",
+    "category": "模型",
+    "input": {
+      "intent": "ops_query",
+      "cross_id": "1900001",
+      "date": "2026-11-25",
+      "time": "08:00",
+      "request_text": "帮我核查这笔记录"
+    },
+    "available": [
+      "s"
+    ],
+    "model": "both_fail"
+  },
+  {
+    "id": "模型-07",
+    "question": "有结果但摘要超时",
+    "source": "脱敏构造",
+    "category": "模型",
+    "input": {
+      "intent": "ops_query",
+      "cross_id": "1900001",
+      "date": "2026-11-25",
+      "time": "08:00",
+      "request_text": "帮我核查这笔记录"
+    },
+    "available": [
+      "s"
+    ],
+    "model": "summary_timeout"
+  },
+  {
+    "id": "模型-08",
+    "question": "有结果但摘要不合法",
+    "source": "脱敏构造",
+    "category": "模型",
+    "input": {
+      "intent": "ops_query",
+      "cross_id": "1900001",
+      "date": "2026-11-25",
+      "time": "08:00",
+      "request_text": "帮我核查这笔记录"
+    },
+    "available": [
+      "s"
+    ],
+    "model": "summary_bad"
+  },
+  {
+    "id": "模型-09",
+    "question": "工具报错时停止",
+    "source": "脱敏构造",
+    "category": "模型",
+    "input": {
+      "intent": "ops_query",
+      "cross_id": "1900001",
+      "date": "2026-11-25",
+      "time": "08:00",
+      "request_text": "帮我核查这笔记录"
+    },
+    "available": [
+      "s"
+    ],
+    "model": "tool_fail"
+  },
+  {
+    "id": "模型-10",
+    "question": "一次发送后据证据继续查因",
+    "source": "脱敏构造",
+    "category": "模型",
+    "input": {
+      "intent": "ops_query",
+      "cross_id": "1900001",
+      "date": "2026-11-25",
+      "time": "08:00",
+      "request_text": "帮我核查这笔记录"
+    },
+    "available": [
+      "s",
+      "c",
+      "d"
+    ],
+    "model": "follow"
+  },
+  {
+    "id": "入口-01",
+    "question": "自然语言明确发送，跳过模型",
+    "source": "脱敏构造",
+    "category": "入口",
+    "input": {
+      "intent": "ops_query",
+      "cross_id": "1900001",
+      "date": "2026-11-25",
+      "time": "08:00",
+      "request_text": "请告诉我实际发了什么"
+    },
+    "available": [
+      "s"
+    ],
+    "model": "timeout"
+  },
+  {
+    "id": "入口-02",
+    "question": "自然语言明确原因，跳过模型",
+    "source": "脱敏构造",
+    "category": "入口",
+    "input": {
+      "intent": "ops_query",
+      "cross_id": "1900001",
+      "date": "2026-11-25",
+      "time": "08:00",
+      "request_text": "为什么暂停发送"
+    },
+    "available": [
+      "hold"
+    ],
+    "model": "timeout"
+  },
+  {
+    "id": "入口-03",
+    "question": "缺时间时补问",
+    "source": "脱敏构造",
+    "category": "入口",
+    "input": {
+      "intent": "ops_query",
+      "cross_id": "1900001",
+      "date": "2026-11-25",
+      "time": null,
+      "request_text": "实际发了什么"
+    },
+    "available": [
+      "s"
+    ],
+    "model": "off"
+  },
+  {
+    "id": "自然语言-01",
+    "question": "把当时从服务器出去的报文逐段列一下，包括被跳过的阶段。",
+    "source": "脱敏构造",
+    "category": "自然语言",
+    "input": {
+      "intent": "ops_query",
+      "cross_id": "1900001",
+      "date": "2026-11-25",
+      "time": "08:00",
+      "request_text": "把当时从服务器出去的报文逐段列一下，包括被跳过的阶段。"
+    },
+    "available": [
+      "zero"
+    ],
+    "model": "success",
+    "live_eligible": true
+  },
+  {
+    "id": "自然语言-02",
+    "question": "我想知道这次没用新候选是在哪一步退回去的。",
+    "source": "脱敏构造",
+    "category": "自然语言",
+    "input": {
+      "intent": "ops_query",
+      "cross_id": "1900001",
+      "date": "2026-11-25",
+      "time": "08:00",
+      "request_text": "我想知道这次没用新候选是在哪一步退回去的。"
+    },
+    "available": [
+      "old"
+    ],
+    "model": "choose_why",
+    "live_eligible": true
+  },
+  {
+    "id": "自然语言-03",
+    "question": "值班台只要出站记录；损坏的行请标出来。",
+    "source": "脱敏构造",
+    "category": "自然语言",
+    "input": {
+      "intent": "ops_query",
+      "cross_id": "1900001",
+      "date": "2026-11-25",
+      "time": "08:00",
+      "request_text": "值班台只要出站记录；损坏的行请标出来。"
+    },
+    "available": [
+      "s",
+      "broken"
+    ],
+    "model": "success",
+    "live_eligible": true
+  },
+  {
+    "id": "自然语言-04",
+    "question": "这一分钟有几轮计算？哪一轮采用了什么？",
+    "source": "脱敏构造",
+    "category": "自然语言",
+    "input": {
+      "intent": "ops_query",
+      "cross_id": "1900001",
+      "date": "2026-11-25",
+      "time": "08:00",
+      "request_text": "这一分钟有几轮计算？哪一轮采用了什么？"
+    },
+    "available": [
+      "c",
+      "c2"
+    ],
+    "model": "choose_why",
+    "live_eligible": true
+  },
+  {
+    "id": "发送-14",
+    "question": "同批报文存在两种实际发送时长",
+    "source": "脱敏构造",
+    "category": "发送",
+    "input": {
+      "intent": "query_round_send",
+      "cross_id": "1900001",
+      "date": "2026-11-25",
+      "time": "08:00"
+    },
+    "available": [
+      "s",
+      "override"
+    ],
+    "model": "off"
+  },
+  {
+    "id": "发送-15",
+    "question": "UTC 接收时刻如何定位北京时间",
+    "source": "脱敏构造",
+    "category": "发送",
+    "input": {
+      "intent": "query_round_send",
+      "cross_id": "1900001",
+      "date": "2026-11-25",
+      "time": "08:00"
+    },
+    "available": [
+      "utc"
+    ],
+    "model": "off"
+  }
+]

@@ -15,3 +15,8 @@ chinesecalendar>=1.9
 numpy>=1.26,<3
 pydantic>=2.10,<3
 pydantic-settings>=2.10,<3
+langgraph==1.0.5
+langgraph-prebuilt==1.0.5
+langchain==1.2.0
+langfuse==3.10.7
+jsonschema>=4.18,<5
