@@ -10,7 +10,7 @@ from .phase_adapter import phase_bounds, complete_phase_cycle
 LOGGER = logging.getLogger("FlowControl")
 
 
-def finalize_plan_values(result_action_map, *, road_info=None):
+def finalize_plan_values(result_action_map, *, road_info=None, corridor_batch=None):
     """Preserve integer conversion followed by floating-value application."""
     for plan in result_action_map.values():
         for index in range(len(plan)):
@@ -27,7 +27,7 @@ def finalize_plan_values(result_action_map, *, road_info=None):
             phases, lows, highs = phase_bounds(config)
             times, audit = complete_phase_cycle(plan[:len(phases)], lows, highs)
             plan[:8] = times + [0] * (8-len(times))
-            LOGGER.info("flow_control_final %s", json.dumps({
+            record = {
                 "cross_id": str(cross_id), "road_group": road_group(cross_id),
                 "batch_id": decision_batch_id.get(),
                 "stage": "coordinator_finalization",
@@ -42,7 +42,10 @@ def finalize_plan_values(result_action_map, *, road_info=None):
                 ],
                 "state": str(plan[9]), "phase_names": phases,
                 "output_phase_vector": list(plan), "is_final": True, **audit,
-            }, separators=(",", ":")))
+            }
+            LOGGER.info("flow_control_final %s", json.dumps(record, separators=(",", ":")))
+            if corridor_batch is not None and str(cross_id) in corridor_batch.roads:
+                corridor_batch.finals.append(record)
     return result_action_map, report
 
 

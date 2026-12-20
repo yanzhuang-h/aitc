@@ -88,6 +88,9 @@ def _road_issues(road, entry, decision, final, captured):
     if (decision.get("status") != "published" or permission.get("program") != candidate["program"]
             or not _published_matches(road, decision.get("formatted_plan"), candidate, permission)):
         yield "publication_unverified"
+    safety = decision.get("safety_report")
+    if isinstance(safety, dict) and safety.get("fallback_source") is not None:
+        yield "safety_fallback"
     snapshot = decision.get("traffic_snapshot") or decision.get("input_request")
     events = snapshot.get("overflow_map") if isinstance(snapshot, dict) else None
     reason = _overflow_reason(events, road, captured)

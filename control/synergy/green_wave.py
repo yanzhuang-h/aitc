@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import json
 import logging
+from pathlib import Path
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime, time, timedelta, timezone
@@ -65,11 +67,23 @@ class GreenWaveCorridor:
             or not _nonnegative_integer(self.arrival_lead_seconds)
         ):
             raise ValueError("灯态新鲜度或到达绿灯提前量无效")
-        if not self.corridor_id or not self.config_version:
+        if not all(isinstance(value, str) and value.strip() for value in (self.corridor_id, self.config_version)):
             raise ValueError("走廊编号和配置版本不能为空")
         for start, end in self.enabled_periods:
             if start.tzinfo is not None or end.tzinfo is not None or start >= end:
                 raise ValueError("启用时段须为同日的北京时间区间")
+
+
+def load_corridor(path: Path) -> GreenWaveCorridor:
+    config = json.loads(path.read_text(encoding="utf-8"))
+    config["roads"] = tuple(GreenWaveRoad(**road) for road in config["roads"])
+    if any(not isinstance(road.road_id, str) or not road.road_id.strip() for road in config["roads"]):
+        raise ValueError("走廊的 road_id 必须是非空字符串")
+    config["enabled_periods"] = tuple(
+        (time.fromisoformat(start), time.fromisoformat(end))
+        for start, end in config["enabled_periods"]
+    )
+    return GreenWaveCorridor(**config)
 
 
 @dataclass(frozen=True)

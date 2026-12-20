@@ -76,3 +76,11 @@ snapshot = inputs.read(batch_id)
 - `flow_control_final` 取同批路口号、方案、阶段方向和浮动值调整前后向量。证据缺失、出现人工调整、单口候选已被其他环节修改、原决策未发布或受缺流保护时，保留原链。发布状态只证明入仓，现场执行仍看设备回读。
 
 `roads` 列出参与的走廊，`corridors` 的 `issues` 列出阻塞原因及对应路口。生成的策略建议保留在 `corridors` 下的 `recommendation` 中，包括被阻塞的建议。是否进入对照以逐口 `choice` 为准。若两条有效走廊共用路口且未指定取舍规则，两条都退出比较，独立走廊仍可比较。工具不执行实时协调，不变更配置，不写结果仓。
+
+## 随配时批次做只读对照
+
+默认关闭。测试实例在启动前可以通过环境变量 `AITC_GREEN_WAVE_SHADOW_PATH` 指定一份单向走廊 JSON，格式见本目录 `corridor.json`。文件里的 A/B/C 是离线示例，运行时须填已登记的通州路口，并核对方向、从 0 开始的阶段序号、间隔、累计行程秒数和北京时间启用时段。配置只在启动时读取。未配置、显式停用或配置无效时沿用原配时链，配置出错可查 `green_wave_shadow_config_invalid`。
+
+每批入仓后只对照一次。按 `batch_id` 查日志事件 `aitc.green_wave_shadow`，从 `decision_traces` 关联各口单口决策。对照截止时间为采集时刻加一次决策间隔，更早到期的证据按自身有效期处理。缺实际反馈方案号 `stagePlanNo`、反馈阶段不符、人工调整、安全回退、超时等原因见 `corridors.*.issues`。策略异常查 `corridor_review_failed`。原方案和建议秒数见 `roads`，相位差为相对参考路口起绿的秒数。此开关不写回配时或发送许可，不改变既有绿波接口。验证实际协调还需平台支持起绿时间基准、同步生效和设备回读。
+
+本地复验用 `.venv/bin/python -m unittest test.integration.test_green_wave_shadow`。两口夹具使用合成方案和灯态，比较关闭、开启和异常时的整批输出及两口许可。

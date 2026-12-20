@@ -1388,8 +1388,16 @@ def coordinate(result_action_map, coordinate_map_set, online_data_map, OverFlow,
             resolved_timetable=resolved, history_context=coordinate_info,
         )
         if corridor_batch is not None and Cross_id in corridor_batch.roads:
-            corridor_batch.observe(Cross_id, flow_plan, flow_report, road_info[Cross_id],
-                                   static_by_road.get(Cross_id, {}), decision_timestamp)
+            try:
+                corridor_batch.observe(Cross_id, flow_plan, flow_report, road_info[Cross_id],
+                                       static_by_road.get(Cross_id, {}), decision_timestamp)
+            except Exception as error:
+                # 旁路取证失败时丢弃该口的对照输入，仍按原路径处理真实方案。
+                corridor_batch.roads[Cross_id].update(candidate=None, candidate_status="observation_failed")
+                logging.getLogger("FlowControl").warning(
+                    "corridor_observation_failed batch_id=%s road=%s error=%s",
+                    corridor_batch.batch_id, Cross_id, type(error).__name__,
+                )
         permission = flow_report.get("flow_dispatch")
         if permission is not None:
             coordinate_info["flow_dispatch"] = permission
@@ -1589,7 +1597,9 @@ def coordinate(result_action_map, coordinate_map_set, online_data_map, OverFlow,
         for z in range(0,8):
             result_action_map[i][z] =   int(result_action_map[i][z])
 
-    result_action_map, floating_value_report = finalize_plan_values(result_action_map, road_info=road_info)
+    result_action_map, floating_value_report = finalize_plan_values(
+        result_action_map, road_info=road_info, corridor_batch=corridor_batch,
+    )
     print(f"floating value report:{json.dumps(floating_value_report, ensure_ascii=False)}")
 
     for i in result_action_map:

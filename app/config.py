@@ -311,6 +311,8 @@ class RuntimeSettings:
     prediction_data_dir: Path = LOGS_DIR            # 预测历史与每日预测输出目录
     control_snapshot_dir: Path = LOGS_DIR / "control_snapshots"  # 控制快照目录
 
+    green_wave_shadow_path: Path | None = None  # 仅用于通州单向走廊的批次对照
+
     # ── LLM（OpenAI 兼容接入） ──
     llm_enabled: bool = ModelSettings.model_fields["enabled"].default
     model_provider: str = ModelSettings.model_fields["provider"].default
@@ -390,6 +392,7 @@ class RuntimeSettings:
             llm_max_tokens=model.max_tokens,
             llm_enable_thinking=model.enable_thinking,
             llm_required=model.required,
+            green_wave_shadow_path=_read_value("AITC_GREEN_WAVE_SHADOW_PATH", None, Path, "路径"),
             control_snapshot_enabled=_read_bool("AITC_CONTROL_SNAPSHOT_ENABLED", cls.control_snapshot_enabled),
             control_snapshot_dir=_read_path("AITC_CONTROL_SNAPSHOT_DIR", cls.control_snapshot_dir),
         )

@@ -36,6 +36,11 @@ class CoordinationShadowTest(TestCase):
             self.assertEqual(choice["choice"], "retain_original_path")
             self.assertNotIn("proposed_s", choice)
 
+    def test_safety_fallback_blocks_even_if_greens_happen_to_match(self):
+        decision = self.ctx["decisions"][0]
+        decision["safety_report"] = {"fallback_source": "baseline"}
+        self.assert_held("safety_fallback", decision["intersection_id"])
+
     def test_command_reports_one_choice_per_road(self):
         output = io.StringIO()
         with redirect_stdout(output):

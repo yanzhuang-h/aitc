@@ -64,6 +64,7 @@ class PeriodicDecisionPipeline(LoggingMixin):
         control_policy: BaselineController | None = None,
         datahub: TrafficDataHub | None = None,
         safety_engine: Any | None = None,
+        green_wave_shadow=None,
     ) -> None:
         if control_policy is not None:
             if dqn_select is not None or coordinate is not None:
@@ -77,6 +78,7 @@ class PeriodicDecisionPipeline(LoggingMixin):
             raise ValueError("pipeline cache must be the DataHub cache")
         self.datahub = datahub
         self.safety_engine = safety_engine
+        self.green_wave_shadow = green_wave_shadow
         self.data_processor = data_processor
         self.lambdas = lambdas_module
         self.writer = writer
@@ -162,7 +164,12 @@ class PeriodicDecisionPipeline(LoggingMixin):
         }
         fallback_action = copy.deepcopy(action) if self.safety_engine is not None else None
         stream = self.datahub.coordination_inputs if self.datahub is not None else None
-        batch = stream.begin(decision_batch_id.get(), int(time.time() * 1000), extend_map) if stream else None
+        batch = None
+        if stream is not None:
+            try:
+                batch = stream.begin(decision_batch_id.get(), int(time.time() * 1000), extend_map)
+            except Exception as error:
+                self._warning("corridor_input_failed batch_id=%s error=%s", decision_batch_id.get(), type(error).__name__)
         if len(current_result) == len(self.lambdas.intersection_list):
             with trace_stage(traces.values(), "control_snapshot_write"):
                 self._save_control_input_snapshot(
@@ -184,8 +191,8 @@ class PeriodicDecisionPipeline(LoggingMixin):
                     permission = {"mode": "withheld", "reason": "flow_program_not_verified"}
                 if permission["mode"] in ("observed_flow", "phase_service", "configured"):
                     permission = {**permission, "flow_layout_sha256": self.last_coordinate_set[road]["flow_layout_sha256"]}
-                traces[road].flow_dispatch = permission
                 if permission["mode"] == "withheld":
+                    traces[road].flow_dispatch = permission
                     traces[road].status = "withheld"
                     traces[road].fallback_reason.append(permission["reason"])
                     traces[road].publication_target = None
@@ -239,10 +246,11 @@ class PeriodicDecisionPipeline(LoggingMixin):
                             tl_logic = selected_plan
                             payload["additional"]["tlLogic"] = tl_logic
                             flow_permissions[intersection_id] = validated
-                            trace.flow_dispatch = validated
                             trace.fallback_reason.append("phase_service_expired_baseline")
                             result["result_action"][:len(validated["phases"])] = validated["checked_greens"]
                             trace.capture_plan(result["result_action"], final=True)
+                        # Trace 赋值会复制字典，必须在补齐 checked_greens 和同批重验后再保存。
+                        trace.flow_dispatch = flow_permissions[intersection_id]
                     except (KeyError, TypeError, ValueError, NotImplementedError) as error:
                         trace.status = "withheld"
                         trace.flow_dispatch = {**flow_permissions[intersection_id], "mode": "withheld", "reason": str(error)}
@@ -265,7 +273,13 @@ class PeriodicDecisionPipeline(LoggingMixin):
             if trace.status != "withheld":
                 trace.status = "published"
         if batch is not None:
-            stream.publish(batch)
+            # 结果已入仓，旁路只读本批快照。旁路异常不得将已发布批次标为失败。
+            try:
+                stream.publish(batch)
+                if self.green_wave_shadow is not None and self.green_wave_shadow.stream is stream:
+                    self.green_wave_shadow.review(batch, traces, self.logger)
+            except Exception as error:
+                self._warning("corridor_review_failed batch_id=%s error=%s", batch.batch_id, type(error).__name__)
         return results_to_send
 
     def _save_control_input_snapshot(self, action, coordinate_set, online_map, overflow_map, extend_map):
