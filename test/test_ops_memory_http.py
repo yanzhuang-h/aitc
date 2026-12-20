@@ -116,6 +116,13 @@ class OpsMemoryHTTPTests(unittest.TestCase):
         self.assertNotIn(b"PRIVATE_NOTE", self.store.path.read_bytes())
         self.assertEqual(self.post(self.road)["meta"]["trace"]["steps"][1]["tool"], "query_latest_report")
 
+    def test_pending_passages_do_not_discard_duration(self):
+        question = self.post(f"{self.road} {self.day} 过车数", memory={"new": True})
+        reply = self.post("08:00 起十分钟", memory=self.resume(question))
+        self.assertEqual(reply["data"]["status"], "clarify")
+        self.assertIn("一分钟", reply["summary"])
+        self.assertNotIn("tool", [s["name"] for s in reply["meta"]["trace"]["steps"]])
+
     def test_partial_dates_and_new_intent_do_not_mix_queries(self):
         first = self.post(f"{self.road} 实际发了什么？", memory={"new": True})
         date = self.post(self.day, memory=self.resume(first))

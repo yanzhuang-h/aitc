@@ -63,6 +63,18 @@ _QUERY_WORDS = re.compile(
 )
 
 
+_MINUTE_PROMPT = "过车查询仅支持连续一分钟，请明确起始时刻。"
+_DURATION = re.compile(r"(\d+(?:\.\d+)?|[零〇一二两三四五六七八九十百千万半几]+)\s*(?:个\s*)?(分钟半?|分半|小时|秒)")
+
+
+def _unsupported_passage_window(text, name):
+    # 过车工具固定查起点后一分钟。先排除钟点本身，避免把时刻中的数字当作统计时长。
+    if name != PASSAGES and not (name is None and re.search("过车|车流|flow", text, re.I)):
+        return False
+    minute = {("1", "分钟"), ("一", "分钟"), ("60", "秒"), ("六十", "秒")}
+    return any(duration not in minute for duration in _DURATION.findall(re.sub(_CLOCK, " ", text)))
+
+
 def _archive_scope(text, explicit, road):
     # “某口的全量过车”仍是单口。“某口和所有路口”则是冲突，不能任取一个。
     mentions_archive = bool(_ARCHIVE.search(text))
@@ -121,7 +133,7 @@ def _fields(body, text, name, route):
         if len(clocks) == 2 and name == PASSAGES and re.search(_CLOCK + r"\s*(?:到|至|~|～)\s*" + _CLOCK, scope):
             left, right = (datetime.fromisoformat("2000-01-01T" + t) for t in clocks)
             if (right - left).total_seconds() != 60:
-                return {}, "过车查询仅支持连续一分钟，请明确起始时刻。"
+                return {}, _MINUTE_PROMPT
         else:
             if (name in (WHY, SEND) and {"cross_id", "date"} == fields.keys()
                     and not body.keys() & MERGED_FIELDS):
@@ -390,6 +402,9 @@ def resolve_query(body, known, previous, model_available, route):
     all_roads, scope_prompt = _archive_scope(text, explicit, args.get("cross_id"))
     if not name and not text and set(args) == {"cross_id"}:
         name = LATEST
+    target = name or (previous.get("pending") or {}).get("tool")
+    if not prompt and _unsupported_passage_window(text, target):
+        prompt = _MINUTE_PROMPT
     if not prompt:
         prompt = _unresolved_reference(text, name, args)
     prompt = prompt or scope_prompt

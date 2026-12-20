@@ -205,6 +205,22 @@ class ObservationHTTPTests(unittest.TestCase):
         self.assertEqual(latest["data"]["time_field"], "AITC_SOCKET_SENT_AT_MS")
         self.assertEqual(latest["data"]["plan"]["greens"], [35])
 
+    def test_passage_duration_cannot_be_silently_shortened(self):
+        self.write(self.first / f"{D8}_flow.txt", self.flow(-600, -599), self.flow(-540, -539))
+        self.write(self.second / f"{D9}_flow.txt", self.flow(1, 2))
+        for phrase in ("起10分钟", "最近 10 分钟", "前五分钟", "起半小时", "起30秒", "至23:59"):
+            text = f"{ROAD} {D8} 23:50 {phrase}过车记录"
+            for name in (None, PASSAGES):
+                with self.subTest(name=name, phrase=phrase):
+                    reply = self.ask(name, text=text)
+                    self.assertEqual(reply["data"]["status"], "clarify")
+                    self.assertIn("一分钟", reply["summary"])
+                    self.assertEqual([s["name"] for s in reply["meta"]["trace"]["steps"]], ["route", "return"])
+        for phrase in ("起一分钟", "起 60 秒", "到23:51"):
+            reply = self.ask(text=f"{ROAD} {D8} 23:50 {phrase}过车记录")
+            self.assertEqual(reply["data"]["total"], 1)
+            self.assertEqual(reply["data"]["records"][0]["record"], f"{D8}_flow.txt#L1")
+
     def test_passage_event_time_crosses_day_and_only_one_day_is_incomplete(self):
         self.write(self.first / f"{D8}_flow.txt", self.flow(-60, -59))
         self.write(self.second / f"{D9}_flow.txt", self.flow(-20.777, 10), self.flow(0, 11))

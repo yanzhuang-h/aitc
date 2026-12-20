@@ -101,6 +101,13 @@ class EvidenceLoopTests(unittest.TestCase):
                 self.assertEqual(self.calls[0]["arguments"], fields)
                 self.assertEqual(reply["data"]["status"], status)
 
+    def test_unsupported_passage_window_never_reaches_model(self):
+        reply = self.ask([], "先查发送，再查十分钟过车记录", **ROUND)
+        self.assertEqual(reply["data"]["status"], "clarify")
+        self.assertIn("一分钟", reply["summary"])
+        self.assertFalse(self.requests)
+        self.assertFalse(self.calls)
+
     def test_four_steps_propagate_real_ids_and_retain_all_evidence(self):
         reply = self.ask(
             [{"tool_name": SEND}, {"next": WHY}, {"next": PASSAGES}, {"next": MEMBER}],
