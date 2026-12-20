@@ -10,6 +10,23 @@
 
 每个请求使用独立的 `QueryTurn`，会话从中读取最终执行的工具、已校验参数和追踪标识。删减 Trace 展示字段不影响续问。发送文件有坏行、批次不唯一或缺批次 ID 时，不自动把唯一可见行当成完整批次。
 
+## 常驻开发实例
+
+**【本地可完成】** `create_application` 为现有 HTTP 服务装配单用户会话。默认关闭。只适用于一位开发者独占的回环入口，令牌不能共享给多个用户或放入浏览器前端。常驻实例保留原有模型、追踪和交通接口，令牌只绑定会话，不授予额外业务权限。
+
+启动前配置以下环境变量。服务账户需拥有独立的绝对路径目录，权限为 `0700`，目录置于代码和诊断归档之外。服务会在该目录内使用 `sessions.sqlite3`。以开发实例为例，若 `AITC_DIAGNOSTIC_LOG_DIR` 未指定，整个 `AITC_DATA_ROOT` 都视为归档根，此时会话目录也应放到这个根的外部。
+
+| 变量 | 开发实例约定 |
+| --- | --- |
+| `AITC_HTTP_HOST` | 仅允许 `127.0.0.1` 启用此绑定 |
+| `AITC_OPS_MEMORY_DIR` | 独立私有目录，取消此项并重启可关闭会话 |
+| `AITC_OPS_MEMORY_TTL_SECONDS` | 正整数。联调取 `3600`，每次成功保存新一轮后重新计时，读取摘要不续期 |
+| `AITC_OPS_MEMORY_TOKEN` | 独立生成一次的 `secrets.token_hex(32)`，由宿主安全注入，禁止复用模型密钥或提交到仓库 |
+
+客户端向原来的 `POST /api/agent/query` 发送下表请求，同时提供唯一的 `Authorization: Bearer <令牌>`。本机试用示例可改用常驻地址和上述令牌。没有 `memory` 的查询仍无状态。无效或重复的凭据无法读取、续写、删除会话，有完整条件仍可查询当轮事实，返回 `unavailable`。未过期时，同目录、同令牌、同归档路径重启后可续问。更换令牌或归档路径后无法接续旧作用域。失去绑定不等于删除旧记录，过期清理由后台任务执行。
+
+生产账号绑定仍由宿主提供。不得把这个开发令牌当成平台用户身份。
+
 ## 本机试用
 
 在仓库根目录的 WSL Bash 中运行。下面的 [本地试用入口](../tools/ops_memory_local.py) 只用于单用户本机查证。示例把会话库放在独立临时目录，保留时间设为 3600 秒。运行命令会生成临时随机令牌，不要转发令牌或把它写入代码和日志。
@@ -100,7 +117,7 @@ PY
 ## 验证与后续
 
 ```bash
-.venv/bin/python -m unittest test.test_ops_memory_store test.test_ops_memory_http \
+.venv/bin/python -m unittest test.test_ops_session test.test_ops_memory_store test.test_ops_memory_http \
   test.test_round_diagnosis test.test_ops_observation_queries
 .venv/bin/python -m tools.eval_ops_agent --output "$(mktemp -d)"
 ```
