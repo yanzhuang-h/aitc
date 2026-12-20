@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import Counter
 import copy
 import logging
 import math
@@ -12,8 +13,10 @@ from typing import Any, Callable
 from pydantic import ValidationError
 
 from control.adapters import signal_plan_from_legacy, signal_plan_to_legacy
+from infra.logging import decision_batch_id
 from lib.platform_timetable import skips_leading_stage
 from lib.intersection_strategy import resolve_output_program_id
+from .coverage import bounds_check
 from .schemas import PlanSafetyResult
 
 
@@ -111,7 +114,8 @@ class ControlSafetyEngine:
         config = copy.deepcopy(self.config_supplier())
         now = time.time()
         final, reports = {}, {}
-        incomplete: dict[str, list[str]] = {}
+        partial_sources = Counter()
+        unchecked = {}
         for road, raw_plan in plans.items():
             result, legacy_report, corrections = self._prepare(road, raw_plan, config, configured_roads)
             source, reason = None, None
@@ -140,12 +144,22 @@ class ControlSafetyEngine:
             reports[road] = dict(legacy_report, safety_status=result.status, safe=result.safe,
                                  issues=result.issues, missing_rules=result.missing_rules,
                                  safety_modifications=corrections, fallback_source=source, fallback_reason=reason)
+            if result.status == "no_action":
+                reports[road]["bounds_check"] = bounds_check([], [], [], [])
             if source is not None:
                 self.logger.warning("Safety fallback intersection=%s source=%s reason=%s", road, source, reason)
             if result.status == "partial":
-                incomplete[road] = list(result.missing_rules)
-        if incomplete:
-            self.logger.warning("Safety coverage incomplete intersections=%s", incomplete)
+                evidence = reports[road].get("bounds_check", {})
+                state = evidence.get("status", "unknown")
+                partial_sources[f"{evidence.get('source', 'unknown')}/{state}"] += 1
+                if state != "checked":
+                    unchecked[road] = (result.plan.program_id, evidence.get("missing_indexes"))
+        if partial_sources:
+            self.logger.warning(
+                "Safety coverage incomplete batch=%s 独立配置缺项按实际检查来源统计=%s "
+                "未覆盖或待核实=%d 路口(方案,阶段下标)前10项=%s",
+                decision_batch_id.get(), dict(partial_sources), len(unchecked), dict(list(unchecked.items())[:10]),
+            )
         return final, reports
 
     def _prepare(self, road: str, raw_plan: Any, config: dict, configured_roads: set[str] | None = None):

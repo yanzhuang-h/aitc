@@ -1,4 +1,4 @@
-"""只读枚举现有时刻表所需规则；不从历史配时推导安全限值。"""
+"""只读审计时刻表或历史决策。历史记录仅按当批证据统计。"""
 
 from collections import Counter
 import json
@@ -7,6 +7,9 @@ from pathlib import Path
 from app.paths import LOGS_DIR
 
 from control.adapters import signal_plan_from_legacy
+from datahub.archive import read_rows
+from datahub.archive_index import DECISION_MARKER
+from safety.coverage import PublishedBounds
 from safety.service import ControlSafetyEngine
 
 
@@ -46,14 +49,58 @@ def audit_schedules(config, schedules, roads):
             'notes': 'Raw out-of-bounds schedules may be repaired by the existing production phase_check. Historical timings do not establish safe bounds.'}
 
 
+def audit_decisions(path):
+    """流式读取一份回放或服务日志。按记录计数，停发和损坏行单列。"""
+    audit, statuses, coverage = {}, Counter(), PublishedBounds()
+    safety = Counter()
+    invalid = 0
+    for line, row in read_rows(path, audit, marker=DECISION_MARKER):
+        if row.get("event") != "aitc.decision":
+            continue
+        status = row.get("status")
+        road = row.get("intersection_id")
+        if (status not in ("published", "withheld", "batch_failed", "pending")
+                or not isinstance(road, str) or not road.isdecimal()):
+            invalid += 1
+            continue
+        statuses[status] += 1
+        if status == "published":
+            report = row.get("safety_report")
+            state = report.get("safety_status") if isinstance(report, dict) else None
+            safety[state if state in ("partial", "valid", "invalid", "no_action") else "unknown"] += 1
+        coverage.observe(row, line=line)
+    scan = audit[str(path)]
+    if invalid:
+        scan["invalid"] += invalid
+        if scan["state"] == "read_ok":
+            scan["state"] = "parse_failed"
+    return {"inspection": "decision_records", "scan": scan, "decision_counts": dict(statuses),
+            "published_safety": dict(safety), "bounds_coverage": coverage.summary(), "field_delivery_verified": False}
+
+
 def main():
     import argparse
-    import Lambdas
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--decisions', type=Path, help='只读统计 server.log 或 decisions.jsonl 中的决策证据')
     parser.add_argument('--config', type=Path, default=Path('intersection_result_config.json'))
     parser.add_argument('--schedules', type=Path, default=Path('time_schedule/schedule_json'))
-    parser.add_argument('--output', type=Path, default=LOGS_DIR / 'replay' / 'safety_inventory.json')
+    parser.add_argument('--output', type=Path)
     args = parser.parse_args()
+    if args.decisions:
+        report = audit_decisions(args.decisions)
+        content = json.dumps(report, ensure_ascii=False, indent=2)
+        if args.output is None:
+            print(content)
+        else:
+            args.output.parent.mkdir(parents=True, exist_ok=True)
+            with args.output.open('x', encoding='utf-8') as output:
+                output.write(content + '\n')
+        if report['scan']['state'] != 'read_ok':
+            raise SystemExit(1)
+        return
+
+    import Lambdas
+    args.output = args.output or LOGS_DIR / 'replay' / 'safety_inventory.json'
     config = json.loads(args.config.read_text())
     if not isinstance(config, dict):
         parser.error('config must be a JSON object')

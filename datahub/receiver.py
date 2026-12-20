@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from typing import Any, Mapping
+from uuid import uuid4
 
 from .classifier import ClassifiedData, DataKind, DataSource, classify_data
 from .service import TrafficDataHub
@@ -83,6 +84,9 @@ class RuntimeDataReceiver(LoggingMixin):
             classified.source,
             validate_contract(classified.kind, classified.item, classified.source),
         )
+        if classified.kind is DataKind.FLOW:
+            # 一次接收一个标识；内容相同的两次上报仍可分别核对。
+            classified.item = {**classified.item, 'AITC_FLOW_ID': uuid4().hex}
         self.writer.write(classified.kind, classified.item)
         if self.repository is not None:
             try:

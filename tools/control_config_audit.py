@@ -373,7 +373,7 @@ def audit(root=ROOT, *, roads=None, group="all", environ=None):
         default_program = str(overrides.get(rid, 1))
         if rid in platform_roads and default_program not in states:
             issue(rid, "missing_default_program", f"平台配时默认方案{default_program}不存在", severity="error")
-        if rid in overrides and str(overrides[rid]) not in states:
+        elif rid in overrides and str(overrides[rid]) not in states:
             issue(rid, "invalid_program_override", f"对外方案号覆盖 {overrides[rid]} 不在已配置方案中", severity="error")
         coverage, patterns = set(), []
         for state, config in states.items():

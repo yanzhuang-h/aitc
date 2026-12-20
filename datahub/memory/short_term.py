@@ -90,6 +90,12 @@ class ShortTermMemory:
                 return
             self._clear_expired_locked(kind, now)
 
+    def snapshot(self) -> tuple[float, dict[DataKind, tuple[WindowItem, ...]]]:
+        """同一轮只固定一次接收截止点及各窗口成员，聚合在锁外执行。"""
+        with self._lock:
+            cutoff = time.time()
+            return cutoff, {kind: tuple(items) for kind, items in self._items.items()}
+
     def recent_data(self, kind: DataKind) -> list[dict[str, Any]]:
         """读取指定类型的当前窗口快照。"""
         self.clear_expired(kind)

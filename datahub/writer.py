@@ -43,7 +43,7 @@ class RuntimeDataWriter:
         self._manifest_provenance: dict[str, str] = {}
 
     def write(self, kind: DataKind, data: dict[str, Any]) -> None:
-        self.store.write(self._resolve_category(kind), data)
+        self.store.write(self.category(kind), data)
 
     def write_flow_prediction(self, data: dict[str, Any] | str) -> None:
         self.store.write("flow_pre", data)
@@ -98,7 +98,8 @@ class RuntimeDataWriter:
     def write_experience(self, exp_list: dict[str, Any], intersection_id: str) -> None:
         self.store.write_experience(exp_list, intersection_id)
 
-    def _resolve_category(self, kind: DataKind) -> str:
+    @staticmethod
+    def category(kind: DataKind) -> str:
         mapping = {
             DataKind.FLOW: "flow", DataKind.QUEUE: "queue", DataKind.STAGE: "stage",
             DataKind.HEARTBEAT: "heartbeat", DataKind.ONLINE: "online", DataKind.LATEST: "online",

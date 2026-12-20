@@ -247,8 +247,10 @@ class DetectorRebindingTests(unittest.TestCase):
             ("110310", 1), ("110310", 7), ("110310", 7), ("110310", 8), ("110310", 9),
             ("110310", 10), ("110309", 7), (legacy, 7), ("110310", False), ("110310", "abc")
         )]
-        vectors, buckets, counts = aggregate_flow(rows, layout)
+        evidence = {}
+        vectors, buckets, counts = aggregate_flow(rows, layout, evidence=evidence)
         self.assertEqual((counts["accepted"], counts["invalid_lane"]), (3, 7))
+        self.assertEqual(evidence["roads"][ROAD]["accepted"], 3)
         self.assertEqual(vectors[ROAD], [0, 0, 3, 0])
         self.assertEqual(aggregate_10min_flow(buckets[ROAD])[0]["U"], [0, 1, 0, 0, 0, 0, 0, 2, 0, 0])
         self.assertEqual(len(Lambdas.flow_map_single_intersection_lambda["pass"]["U"]), 7)

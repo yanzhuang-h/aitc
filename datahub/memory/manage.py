@@ -82,6 +82,16 @@ class MemoryQueryLayer:
             for kind in self._short_term_memory.windows
         }
 
+    @property
+    def has_runtime_history(self) -> bool:
+        return self._long_term_memory is not None
+
+    def latest_received(self, kind, road, cutoff):
+        return self._long_term_memory.latest_received(kind, road, cutoff.isoformat() if cutoff else None)
+
+    def result_snapshot(self):
+        return self._result_warehouse.snapshot_with_batch()
+
     def get_latest_results(self) -> list[dict[str, Any]]:
         return copy.deepcopy(self._result_warehouse.snapshot())
 

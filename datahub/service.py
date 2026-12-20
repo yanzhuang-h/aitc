@@ -409,20 +409,23 @@ class TrafficDataHub(LoggingMixin):
         return str(aliases.get(value, value))
 
     def _intersection_ids(self, event: RawTrafficEvent) -> list[str | None]:
-        data = event.payload
+        return self.resolve_intersection_ids(event.kind,event.payload)
+
+    def resolve_intersection_ids(self, kind: DataKind, data: dict) -> list[str | None]:
+        """按当前平台映射解析原始报文归属，供入库及只读归档查证复用。"""
         for key in ("Cross_id", "CrossId", "cross_id", "intersection_id"):
             resolved = self._canonical_id(data.get(key))
             if resolved is not None:
                 return [resolved]
-        if event.kind == DataKind.ONLINE:
+        if kind == DataKind.ONLINE:
             return self._lookup(self._rid_intersections, data.get("rid")) or []
-        if event.kind == DataKind.LATEST:
+        if kind == DataKind.LATEST:
             resolved = self._canonical_id(data.get("inter_id"))
             # inter_id 通常为地图节点，不能凭名称视为信控路口。
             return [resolved] if resolved in self._get_lambdas_attr("intersection_list", []) else []
-        if event.kind in (DataKind.RADAR, DataKind.RADAR_EVENT):
+        if kind in (DataKind.RADAR, DataKind.RADAR_EVENT):
             location = self._lookup(self._get_lambdas_attr("device_to_location", {}), data.get("deviceNo"))
-        elif event.kind == DataKind.BOYAN:
+        elif kind == DataKind.BOYAN:
             location = self._lookup(self._get_lambdas_attr("boyan_device_to_location", {}), data.get("deviceId"))
         else:
             location = self._get_lambdas_attr("location_to_intersection_lambda", {}).get(detector_id(data))

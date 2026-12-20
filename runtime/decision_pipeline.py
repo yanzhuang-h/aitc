@@ -27,10 +27,11 @@ from lib.road_groups import road_group
 from lib.cross_info_functions import CROSS_INFO_PATH
 from lib.data_ANS.experience_reader import load_json_cached
 from lib.data_ANS.lane_policy import LANE_COUNT
-from lib.intersection_strategy import uses_platform_phase_timing
+from lib.intersection_strategy import uses_platform_phase_timing, supports_online_experience_growth
 from lib.platform_flow_coverage import flow_observed_until, sensor_layout_digest
 from phase_check import select_flow_frame
 from .tracing import DecisionTrace, emit_batch_input, trace_stage, trace_value
+from datahub.runtime_processor import RuntimeDataProcessor
 from .input_diagnostics import summarize_input_timebases
 
 
@@ -297,6 +298,7 @@ class PeriodicDecisionPipeline(LoggingMixin):
         observed_lanes = {road: {} for road in self.lambdas.intersection_list if uses_platform_phase_timing(road)}
         cross_info = self._current_cross_info() if observed_lanes else {}
         recent_data = self.data_processor.snapshot()
+        source = {"snapshot": recent_data} if isinstance(self.data_processor, RuntimeDataProcessor) else {}
         recent_flow_data = recent_data["flow"]
         recent_queue_data = recent_data["queue"]
         recent_stage_data = recent_data["stage"]
@@ -305,7 +307,26 @@ class PeriodicDecisionPipeline(LoggingMixin):
         recent_boyan_data = recent_data["boyan"]
 
         self._info("extend_data_cache size: %s", self.cache.size(DataKind.EXTEND))
-        intersection_flow, flow_map, intersection_flow_duration2 = self._build_flow_data(recent_flow_data, observed_lanes)
+        evidence = None
+        if traces and source:
+            # 空批跳过聚合，仍要能区分已检查的空窗口和历史记录缺证。
+            cutoff_ms = int(recent_data["cutoff"] * 1000)
+            evidence = {
+                "primary": {"cutoff_ms": cutoff_ms, "window_seconds": self.cache.windows[DataKind.FLOW]},
+                "secondary": {"cutoff_ms": cutoff_ms, "window_seconds": self.flow_duration_seconds},
+            }
+        intersection_flow, flow_map, intersection_flow_duration2 = self._build_flow_data(
+            recent_flow_data, observed_lanes, evidence, **source
+        )
+        if evidence is not None:
+            for road, trace in traces.items():
+                trace.flow_evidence = {
+                    name: {
+                        "cutoff_ms": window.get("cutoff_ms"), "window_seconds": window.get("window_seconds"),
+                        "event_window_applied": supports_online_experience_growth(road),
+                        **window.get("roads", {}).get(road, {"ids": [], "unidentified": 0, "accepted": 0}),
+                    } for name, window in evidence.items()
+                }
         observations, movement_times = {}, {}
         if observed_lanes:
             window = self.cache.windows[DataKind.FLOW]
@@ -314,11 +335,11 @@ class PeriodicDecisionPipeline(LoggingMixin):
                 observations[road] = flow_observed_until(passages, window, cross_info.get(road, {}), LANE_COUNT,
                                                         movement_timestamps=movement_times[road])
             self.result_warehouse.withdraw_unobserved(observations, time.time())
-        result_queue_length, queue_map = self._build_queue_data(recent_queue_data)
-        stage_map = self._build_optional_data(recent_stage_data, self.data_processor.stage)
-        extend_map = self._build_optional_data(recent_extend_data, self.data_processor.extend)
-        boyan_map = self._build_optional_data(recent_boyan_data, self.data_processor.boyan)
-        radar_map = self._build_optional_data(recent_radar_data, self.data_processor.radar)
+        result_queue_length, queue_map = self._build_queue_data(recent_queue_data, **source)
+        stage_map = self._build_optional_data(recent_stage_data, self.data_processor.stage, **source)
+        extend_map = self._build_optional_data(recent_extend_data, self.data_processor.extend, **source)
+        boyan_map = self._build_optional_data(recent_boyan_data, self.data_processor.boyan, **source)
+        radar_map = self._build_optional_data(recent_radar_data, self.data_processor.radar, **source)
 
         current_flow_prediction = self.flow_predictor.get_current_flow_prediction()
         current_queue_prediction = self.queue_predictor.get_current_queue_prediction()
@@ -335,7 +356,7 @@ class PeriodicDecisionPipeline(LoggingMixin):
                              predicted_queue=current_queue_prediction)
             for trace in traces.values():
                 trace.input_context_batch_id = batch_id
-        online_map = self.data_processor.online()
+        online_map = self.data_processor.online(**source)
         overflow_map = self.data_processor.radar_event(
             self.radar_event_map,
             self.overflow_warning_map,
@@ -399,7 +420,7 @@ class PeriodicDecisionPipeline(LoggingMixin):
         self.last_coordinate_set = new_coordinate_set
         return result_map, online_map, overflow_map, extend_map
 
-    def _build_flow_data(self, recent_flow_data: list[dict[str, Any]], observed_lanes):
+    def _build_flow_data(self, recent_flow_data: list[dict[str, Any]], observed_lanes, evidence=None, **source):
         if not recent_flow_data:
             intersection_flow = copy.deepcopy(self.lambdas.intersection_flow_lambda)
             return (
@@ -408,9 +429,13 @@ class PeriodicDecisionPipeline(LoggingMixin):
                 copy.deepcopy(intersection_flow),
             )
 
-        intersection_flow, flow_map = self.data_processor.flow(observed_lanes=observed_lanes)
+        primary = {"evidence": evidence["primary"]} if evidence is not None else {}
+        secondary = {"evidence": evidence["secondary"]} if evidence is not None else {}
+        intersection_flow, flow_map = self.data_processor.flow(
+            observed_lanes=observed_lanes, **primary, **source
+        )
         intersection_flow_duration2, _ = self.data_processor.flow_duration(
-            self.flow_duration_seconds
+            self.flow_duration_seconds, **secondary, **source
         )
         end_time = recent_flow_data[0].get("ts")
         if self.is_millisecond_timestamp(end_time):
@@ -425,14 +450,14 @@ class PeriodicDecisionPipeline(LoggingMixin):
             self._warning("Flow data has no valid ts; skipped flow prediction output")
         return intersection_flow, flow_map, intersection_flow_duration2
 
-    def _build_queue_data(self, recent_queue_data: list[dict[str, Any]]):
+    def _build_queue_data(self, recent_queue_data: list[dict[str, Any]], **source):
         if not recent_queue_data:
             return (
                 copy.deepcopy(self.lambdas.max_lengths_lambda),
                 copy.deepcopy(self.lambdas.map_lambda),
             )
 
-        result_queue_length, queue_map = self.data_processor.queue()
+        result_queue_length, queue_map = self.data_processor.queue(**source)
         start_time = recent_queue_data[0].get("start_time")
         if self.is_millisecond_timestamp(start_time):
             self.writer.write_queue_prediction(
@@ -442,9 +467,9 @@ class PeriodicDecisionPipeline(LoggingMixin):
             self._warning("Queue data has no valid start_time; skipped queue prediction output")
         return result_queue_length, queue_map
 
-    def _build_optional_data(self, recent_data: list[Any], processor: Callable[[], Any]):
+    def _build_optional_data(self, recent_data: list[Any], processor: Callable[..., Any], **source):
         if recent_data:
-            return processor()
+            return processor(**source)
         return copy.deepcopy(self.lambdas.map_lambda)
 
     def _process_single_intersection(

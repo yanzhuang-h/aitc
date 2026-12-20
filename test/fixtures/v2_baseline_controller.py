@@ -78,7 +78,7 @@ def digest(value):
 
 
 def replay_config(name):
-    # 9 月冻结回放保留原 6 口和 024cba6 的 28 口旧配置。现行配置另走平台预检。
+    # 保留 9 月回放的通州配置，新增的 28 份旧配置取自 28963dc。其他路口继续校验仓库配置。
     current = json.loads((ROOT / "lib" / f"{name}.json").read_bytes())
     snapshot = json.loads((FIXTURE.parent / "v2_baseline_tongzhou_config.json").read_bytes())
     current.update(snapshot[name])
@@ -301,6 +301,10 @@ def full_replay(selector=call_dqn_select, coordinator=global_control.coordinate)
 
 
 def compact_round(round_result):
+    # 冻结的 v1 摘要只比对既有报告。新字段单独验证，保留原始快照和所有旧字段的哈希。
+    legacy = {road: {k: v for k, v in report.items() if k != "bounds_check"}
+              for road, report in round_result["phase_report"].items()}
+    round_result = {**round_result, "phase_report": legacy}
     stages = ("before_coordinate", "after_coordinate", "after_phase_check", "phase_report")
     payload_by_id = {payload["additional"]["tlLogic"]["id"]: payload
                      for payload in round_result["payloads"]}
