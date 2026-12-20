@@ -127,6 +127,9 @@ class OpsEvaluationTest(unittest.TestCase):
                     )
                     self.assertFalse(reply.is_error)
                     self.assertIn("08:00:14", str(reply.content))
+                    if name == "query_round_green_wave":
+                        self.assertIn("green_wave", str(reply.content))
+                        self.assertIn("missing_evidence", str(reply.content))
 
         with tempfile.TemporaryDirectory() as tmp:
             install_inputs(Path(tmp), ["hist-s"], json.loads((DATASET / "history.json").read_text()))

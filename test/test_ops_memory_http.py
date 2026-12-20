@@ -168,7 +168,7 @@ class OpsMemoryHTTPTests(unittest.TestCase):
             (line(read_only=False), "conflict"),
             (line(decision_traces={self.road: "D2"}), "conflict"),
             (line() + json.dumps(self.wave_record("manual_adjustment")), "conflict"),
-            (line() + decision.replace('"D1"', '"D2"'), "unlinked"),
+            (line() + decision.replace('"D1"', '"D2"'), "conflict"),
             ('{"event":"aitc.green_wave_shadow","batch_id":"B1",', "parse_failed"),
         ):
             with self.subTest(state=expected, extra=extra):
@@ -181,8 +181,14 @@ class OpsMemoryHTTPTests(unittest.TestCase):
                 self.assertIn("无法判定", result["summary"])
                 self.assertNotIn("缺少反馈方案号", result["summary"])
         self.trace.write_text(line())
-        reply = self.post("这轮绿波呢？", memory=self.resume(self.first()))
-        self.assertEqual(reply["data"]["files_checked"]["green_wave"]["state"], "unlinked")
+        answer = self.first()
+        reply = self.post("这轮绿波呢？", memory=self.resume(answer))
+        self.assertEqual(reply["data"]["files_checked"]["green_wave"]["state"], "awaiting_decision")
+        self.assertIn("稍后重查", reply["summary"])
+        # 决策稍后到达，另一批的坏行不应掩盖这批可独立核实的对照。
+        self.trace.write_text(line() + decision + '{"event":"aitc.green_wave_shadow","batch_id":"B2",')
+        reply = self.post(f"{self.road} {self.day} 08:00 这轮绿波为何未采用？")
+        self.assertEqual(reply["data"]["files_checked"]["green_wave"]["state"], "matched")
 
     def test_wave_ambiguous_round_requires_selection_and_never_matches_another_date(self):
         decision = self.trace.read_text()
@@ -192,7 +198,17 @@ class OpsMemoryHTTPTests(unittest.TestCase):
         self.assertEqual(first["data"]["status"], "ambiguous")
         self.assertNotIn("green_wave_lookup", [s["name"] for s in first["meta"]["trace"]["steps"]])
         picked = self.post("B1", memory=self.resume(first))
+        self.assertEqual(picked["data"]["batch_id"], "B1")
         self.assertEqual(picked["data"]["green_wave"]["choice"], "retain_original_path")
+        choices = self.post(f"{self.road} {self.day} 08:00 这轮绿波呢？", memory={"new": True})
+        later = self.post("B2", memory=self.resume(choices))
+        self.assertEqual(later["data"]["batch_id"], "B2")
+        self.assertIsNone(later["data"]["green_wave"])
+        self.assertEqual(later["data"]["status"], "missing_evidence")
+        self.assertNotIn("缺少反馈方案号", later["summary"])
+        repeat = self.post("这轮绿波建议呢？", memory=self.resume(later))
+        self.assertEqual(repeat["data"]["batch_id"], "B2")
+        self.assertEqual(repeat["data"]["decision"]["trace_id"], "D2")
         other = self.post("那 2026-11-27 08:00 这轮绿波呢？", memory=self.resume(picked))
         self.assertEqual(other["data"]["status"], "missing_evidence")
         self.assertNotIn("D1", json.dumps(other["data"]))

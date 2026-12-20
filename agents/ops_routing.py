@@ -65,15 +65,23 @@ _QUERY_WORDS = re.compile(
 
 
 _MINUTE_PROMPT = "过车查询仅支持连续一分钟，请明确起始时刻。"
-_DURATION = re.compile(r"(\d+(?:\.\d+)?|[零〇一二两三四五六七八九十百千万半几]+)\s*(?:个\s*)?(分钟半?|分半|小时|秒)")
+_DURATION = re.compile(
+    r"(\d+(?:\.\d+)?|[零〇一二两三四五六七八九十百千万半几]+)\s*(?:个\s*)?"
+    r"(分钟半?|分半?|小时|秒|刻钟?|minutes?|mins?|seconds?|secs?|hours?|hrs?)(?![a-z])", re.I,
+)
 
 
 def _unsupported_passage_window(text, name):
-    # 过车工具固定查起点后一分钟。先排除钟点本身，避免把时刻中的数字当作统计时长。
+    # 过车工具只查起点后一分钟。先排除钟点本身，再核对持续时间。
     if name != PASSAGES and not (name is None and re.search("过车|车流|flow", text, re.I)):
         return False
-    minute = {("1", "分钟"), ("一", "分钟"), ("60", "秒"), ("六十", "秒")}
-    return any(duration not in minute for duration in _DURATION.findall(re.sub(_CLOCK, " ", text)))
+    for value, unit in _DURATION.findall(re.sub(_CLOCK, " ", text.lower())):
+        if value in {"1", "一"} and unit in {"分", "分钟", "min", "mins", "minute", "minutes"}:
+            continue
+        if value in {"60", "六十"} and unit in {"秒", "sec", "secs", "second", "seconds"}:
+            continue
+        return True
+    return False
 
 
 def _archive_scope(text, explicit, road):
@@ -177,7 +185,7 @@ def diagnostic_intent(text):
     text = re.sub(r"(?:不问|不用|无需|不要)(?:解释|分析)?(?:原因|依据|为什么)", "", text)
     if "只查发送" in text:
         return SENT if latest else SEND
-    if re.search("绿波.{0,6}(?:建议|对照|保留|相位差|周期|偏移)|(?:采用|启用|用了|没用|保留).{0,5}绿波", text):
+    if re.search("绿波.{0,6}(?:建议|对照|保留|采用|启用|相位差|周期|偏移)|(?:采用|启用|用了|没用|保留).{0,5}绿波", text):
         return WAVE
     if re.search("这轮|那轮|当批|该轮", text) and re.search("看到|输入|用了哪些", text):
         return WHY

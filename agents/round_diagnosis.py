@@ -684,10 +684,13 @@ def _explain(q):
         send_summary["send_records_total"] = None
     result.update(send_summary)
     if q.get("question") == "green_wave":
+        audit["green_wave"] = {}
         if row.get("conflicting_decisions"):
             decision = {}
-        audit["green_wave"] = {}
-        detail = green_wave_evidence.lookup(files["trace"], q["cross_id"], batch, decision, audit["green_wave"])
+            detail = None
+            audit["green_wave"]["state"] = "conflict"
+        else:
+            detail = green_wave_evidence.lookup(files["trace"], q["cross_id"], batch, decision, audit["green_wave"])
         needed = []
         if detail:
             sources["green_wave"] = files["trace"].name

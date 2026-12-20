@@ -41,7 +41,9 @@ def _record(result, previous, turn: QueryTurn):
             record["time_field"] = data.get("time_field") or (
                 "AITC_SOCKET_SENT_AT_MS" if first.get("clock") == "socket_completed" else "AITC_SYS_TS"
             )
-    elif name in (WHY, WAVE) and status == "located":
+    elif (name in (WHY, WAVE) and status == "located") or (
+        name == WAVE and status == "missing_evidence" and (data.get("decision") or {}).get("trace_id")
+    ):
         record.update(
             source="decision" if data.get("decision") else "candidate",
             batch_id=data.get("batch_id"),

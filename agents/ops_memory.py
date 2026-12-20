@@ -98,7 +98,10 @@ def _record(raw, head):
         key: raw[key] for key, pattern in _FIELDS.items()
         if isinstance(raw.get(key), str) and re.fullmatch(pattern, raw[key])
     }
-    if clean.get("status") not in {"sent", "located", "published", "included", "excluded"}:
+    # 缺绿波记录时仍可有唯一的已核验决策，追问可沿用其批次。不能仅凭用户提供的 ID 续查。
+    linked_wave = (clean.get("tool") == "query_round_green_wave" and clean.get("status") == "missing_evidence"
+                   and clean.get("decision_trace_id"))
+    if not linked_wave and clean.get("status") not in {"sent", "located", "published", "included", "excluded"}:
         clean.pop("batch_id", None)
     if clean.get("status") == "clarify" and (pending := pending_fields(raw.get("pending"))):
         clean["pending"] = pending

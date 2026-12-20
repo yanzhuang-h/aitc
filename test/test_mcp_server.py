@@ -18,6 +18,7 @@ EXPECTED_TOOLS = [
     "query_latest_report","query_latest_plan","query_latest_send","query_flow_passages","query_flow_membership",
     "diagnose_round",
     "query_round_send",
+    "query_round_green_wave",
     "query_recent_runtime_data",
     "query_runtime_history",
     "query_latest_results",

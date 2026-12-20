@@ -110,6 +110,16 @@ class EvidenceLoopTests(unittest.TestCase):
         self.assertFalse(self.calls)
 
     def test_send_then_wave_uses_unique_batch_and_stops_without_llm_summary(self):
+        event = {
+            "event": "aitc.green_wave_shadow", "read_only": True, "batch_id": "B1",
+            "decision_traces": {ROAD: "T1"},
+            "roads": {ROAD: {"choice": "retain_original_path", "corridors": ["C1"]}},
+            "corridors": {"C1": {"config_version": "v1", "members": [ROAD],
+                                 "issues": [{"reason": "manual_adjustment"}],
+                                 "recommendation": {"private": "UNRELATED_RAW_LOG"}}},
+        }
+        with (self.root / "server.log").open("a") as stream:
+            print(json.dumps(event), file=stream)
         result = self.ask(
             [{"tool_name": SEND}, {"next": WAVE}],
             f"{ROAD} {DAY} 08:00 先查发了什么，再查这轮绿波建议",
@@ -117,7 +127,9 @@ class EvidenceLoopTests(unittest.TestCase):
         self.assertEqual([s["tool"] for s in self.calls], [SEND, WAVE])
         self.assertEqual(self.calls[1]["arguments"], dict(ROUND, batch_id="B1"))
         self.assertEqual(len(self.requests), 2)
-        self.assertEqual(result["data"]["status"], "missing_evidence")
+        self.assertEqual(result["data"]["green_wave"]["choice"], "retain_original_path")
+        self.assertNotIn("UNRELATED_RAW_LOG", str(self.provider.invoke.call_args_list))
+        self.assertNotIn("UNRELATED_RAW_LOG", json.dumps(result))
 
     def test_four_steps_propagate_real_ids_and_retain_all_evidence(self):
         reply = self.ask(

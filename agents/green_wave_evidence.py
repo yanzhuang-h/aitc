@@ -91,7 +91,7 @@ def _extract(event, road, decision):
 def lookup(path, road, batch, decision, audit):
     trace = decision.get("trace_id")
     with step("green_wave_lookup", cross_id=road, batch_id=batch, decision_trace_id=trace) as span:
-        if not all(isinstance(v, str) and v for v in (batch, trace)):
+        if not isinstance(batch, str) or not batch:
             audit.update(state="unlinked")
             span["result_status"] = audit["state"]
             return None
@@ -99,13 +99,19 @@ def lookup(path, road, batch, decision, audit):
         # 对照记录可能先于决策行写入。不能按行相邻、相近时间或走廊级建议关联。
         detail = None
         conflict = False
+        awaiting_decision = False
         for row in filtered_records(path, "batch_id", {batch}, marker=b'"aitc.green_wave_shadow"', audit=audit):
             if row.get("event") != "aitc.green_wave_shadow" or row.get("batch_id") != batch:
                 continue
             try:
                 if road not in row["roads"]:
                     continue
-                if row["read_only"] is not True or row["decision_traces"][road] != trace:
+                linked = row["decision_traces"][road]
+                if not trace and row["read_only"] is True and isinstance(linked, str) and linked:
+                    # 对照先落日志，不能在同批决策写入前认定已经发布或采用。
+                    awaiting_decision = True
+                    continue
+                if row["read_only"] is not True or not trace or linked != trace:
                     conflict = True
                     continue
                 current = _extract(row, road, decision)
@@ -118,6 +124,10 @@ def lookup(path, road, batch, decision, audit):
             audit["state"] = "matched" if detail else "no_match"
             if conflict:
                 audit["state"] = "conflict"
+            elif awaiting_decision:
+                audit["state"] = "awaiting_decision"
+            elif not trace:
+                audit["state"] = "unlinked"
         span["result_status"] = audit["state"]
         if audit["state"] == "matched":
             span["choice"] = detail["choice"]
@@ -129,6 +139,7 @@ def describe(detail, audit):
     if not detail:
         reason = {
             "unlinked": "缺唯一的同批路口决策 Trace",
+            "awaiting_decision": "已见对照记录，尚缺同批决策。如仍在写入，请稍后重查",
             "no_match": "未找到本路口同批对照",
             "conflict": "同批对照记录不完整或相互冲突",
             "parse_failed": "对照日志存在坏行",
