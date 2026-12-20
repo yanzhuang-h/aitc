@@ -65,7 +65,7 @@ _FIELDS = {
     "decision_trace_id": _ID,
     "time_field": r"AITC_SYS_TS|AITC_SOCKET_SENT_AT_MS|received_at|ts",
     "kind": r"flow|queue|stage|heartbeat|online|latest|extend|overflow_warning|radar|radar_event|boyan",
-    "tool": r"query_(?:round_send|latest_report|latest_plan|latest_send|flow_passages|flow_membership)|diagnose_round",
+    "tool": r"query_(?:round_send|round_green_wave|latest_report|latest_plan|latest_send|flow_passages|flow_membership)|diagnose_round",
     "source": r"send|decision|candidate|warehouse|flow|extend|queue|replay|datahub|runtime_history|archive|platform",
     "status": (
         r"sent|located|published|latest|ambiguous|matched|partial|no_match|missing_evidence|"

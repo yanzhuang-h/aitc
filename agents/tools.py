@@ -30,6 +30,7 @@ class DataQueryTools:
         "required": ["cross_id", "date", "time"],
     }
     ROUND_TOOLS = {
+        "query_round_green_wave": "按路口、北京时间和批次核实绿波只读对照建议或保留原方案的原因，不代表实际执行。",
         "query_round_send": "按发送时刻读取服务器发往平台的出站报文，列出方案号、各阶段时长（含零秒）及发送日志质量。查询发出的内容到此即可。",
         "diagnose_round": "按决策时间查配时计算的轮次和批次，列出候选及采纳、回退依据。同一时段有多批时返回批次供选择，可关联同批发送记录。",
     }
@@ -199,6 +200,10 @@ class DataQueryTools:
     @staticmethod
     def query_round_send(cross_id, date, time, batch_id=None, platform_greens=None):
         return DataQueryTools._round_result(cross_id, date, time, batch_id, platform_greens, "send")
+
+    @staticmethod
+    def query_round_green_wave(cross_id, date, time, batch_id=None, platform_greens=None):
+        return DataQueryTools._round_result(cross_id, date, time, batch_id, platform_greens, "green_wave")
 
     @staticmethod
     def diagnose_round(cross_id, date, time, batch_id=None, platform_greens=None):

@@ -106,6 +106,97 @@ class OpsMemoryHTTPTests(unittest.TestCase):
         saved = result["meta"]["memory"]
         return dict(conversation_id=saved["conversation_id"], after_turn=saved["turn"])
 
+    def wave_record(self, reason="feedback_program_missing"):
+        return {
+            "event": "aitc.green_wave_shadow", "read_only": True, "batch_id": "B1",
+            "decision_traces": {self.road: "D1"}, "captured_at_ms": int(self.t0 * 1000),
+            "roads": {self.road: {"choice": "retain_original_path", "corridors": ["C1"]}},
+            "corridors": {"C1": {"config_version": "v1", "members": [self.road],
+                                 "issues": [{"reason": reason}],
+                                 "recommendation": {"private": "UNRELATED_RAW_LOG"}}},
+        }
+
+    def test_wave_followup_joins_trace_and_never_replays_or_uses_blocked_recommendation(self):
+        wave = json.dumps(self.wave_record()) + "\n"
+        self.trace.write_text(wave + self.trace.read_text() + wave)
+        with patch("agents.round_diagnosis._raw_replay", side_effect=AssertionError):
+            answer = self.first()
+            self.assertNotIn("green_wave_lookup", [s["name"] for s in answer["meta"]["trace"]["steps"]])
+            result = self.post("那这轮为什么没用绿波？", memory=self.resume(answer))
+        data = result["data"]
+        self.assertEqual(data["status"], "located")
+        self.assertEqual(data["green_wave"]["choice"], "retain_original_path")
+        self.assertEqual(data["sources"]["green_wave"], "server.log")
+        self.assertIn("缺少反馈方案号", result["summary"])
+        self.assertIn("08:00:14", result["summary"])
+        self.assertNotIn("UNRELATED_RAW_LOG", json.dumps(result))
+        span = next(s for s in result["meta"]["trace"]["steps"] if s["name"] == "green_wave_lookup")
+        self.assertEqual((span["batch_id"], span["decision_trace_id"], span["result_status"]), ("B1", "D1", "matched"))
+        again = self.post("这轮实际发了什么？", memory=self.resume(result))
+        self.assertEqual(again["data"]["status"], "sent")
+
+    def test_wave_does_not_own_every_question_about_a_corridor(self):
+        for question, tool in (("这个绿波路口最近一次上报是什么", "query_latest_report"),
+                               ("绿波走廊这一分钟过车多少", "query_flow_passages"),
+                               ("绿波路口实际发了什么", "query_round_send")):
+            reply = self.post(f"{self.road} {self.day} 08:00 {question}")
+            calls = [s["tool"] for s in reply["meta"]["trace"]["steps"] if s["name"] == "tool"]
+            self.assertEqual(calls, [tool])
+        change = self.post("请开启绿波", cross_id=self.road, date=self.day, time="08:00")
+        self.assertNotIn("tool", [s["name"] for s in change["meta"]["trace"]["steps"]])
+
+    def test_wave_reports_the_affected_corridor_member(self):
+        record = self.wave_record("manual_adjustment")
+        review = record["corridors"]["C1"]
+        review["members"].append("1700125")
+        review["issues"][0]["road"] = "1700125"
+        with self.trace.open("a") as stream:
+            print(json.dumps(record), file=stream)
+        result = self.post(f"{self.road} {self.day} 08:00 绿波建议呢？")
+        self.assertIn("1700125 本轮有人工调整", result["summary"])
+        self.assertNotIn("UNRELATED_RAW_LOG", json.dumps(result))
+
+    def test_wave_no_inference_from_other_batch_or_conflicting_evidence(self):
+        decision = self.trace.read_text()
+        wave = self.wave_record()
+        def line(**changes):
+            return json.dumps({**wave, **changes}) + "\n"
+        for extra, expected in (
+            ("", "no_match"),
+            (line(batch_id="B2"), "no_match"),
+            (line(roads={"1700036": {}}), "no_match"),
+            (line(read_only=False), "conflict"),
+            (line(decision_traces={self.road: "D2"}), "conflict"),
+            (line() + json.dumps(self.wave_record("manual_adjustment")), "conflict"),
+            (line() + decision.replace('"D1"', '"D2"'), "unlinked"),
+            ('{"event":"aitc.green_wave_shadow","batch_id":"B1",', "parse_failed"),
+        ):
+            with self.subTest(state=expected, extra=extra):
+                self.trace.write_text(decision + extra)
+                result = self.post(f"{self.road} {self.day} 08:00 绿波建议了什么？")
+                data = result["data"]
+                self.assertEqual(data["status"], "missing_evidence")
+                self.assertIsNone(data["green_wave"])
+                self.assertEqual(data["files_checked"]["green_wave"]["state"], expected)
+                self.assertIn("无法判定", result["summary"])
+                self.assertNotIn("缺少反馈方案号", result["summary"])
+        self.trace.write_text(line())
+        reply = self.post("这轮绿波呢？", memory=self.resume(self.first()))
+        self.assertEqual(reply["data"]["files_checked"]["green_wave"]["state"], "unlinked")
+
+    def test_wave_ambiguous_round_requires_selection_and_never_matches_another_date(self):
+        decision = self.trace.read_text()
+        second = json.dumps(dict(json.loads(decision), batch_id="B2", trace_id="D2", input_timestamp=self.t0 + 33))
+        self.trace.write_text(decision + second + "\n" + json.dumps(self.wave_record()) + "\n")
+        first = self.post(f"{self.road} {self.day} 08:00 这轮绿波呢？", memory={"new": True})
+        self.assertEqual(first["data"]["status"], "ambiguous")
+        self.assertNotIn("green_wave_lookup", [s["name"] for s in first["meta"]["trace"]["steps"]])
+        picked = self.post("B1", memory=self.resume(first))
+        self.assertEqual(picked["data"]["green_wave"]["choice"], "retain_original_path")
+        other = self.post("那 2026-11-27 08:00 这轮绿波呢？", memory=self.resume(picked))
+        self.assertEqual(other["data"]["status"], "missing_evidence")
+        self.assertNotIn("D1", json.dumps(other["data"]))
+
     def test_answer_only_missing_conditions_and_keep_unfinished_sessions_separate(self):
         a = self.post(f"{self.day} 08:00 实际发了什么？PRIVATE_NOTE", memory={"new": True})
         b = self.post(f"{self.road} {self.day} 为什么这么发？", memory={"new": True})
