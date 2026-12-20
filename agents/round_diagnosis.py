@@ -15,6 +15,7 @@ from datahub.archive import daily_files as _files, diagnostic_root as _root, fil
 from datahub.archive_index import evidence_lines
 from infra.logging import plan_fingerprint
 from infra.send_evidence import SendEvidence, sent_timestamp, socket_timestamp
+from . import green_wave_evidence
 from .ops_trace import step
 from tools.check_online_learning import _time, matched_experience_seconds
 
@@ -336,7 +337,7 @@ def _locate(q):
             else:
                 dispatch = row.get("flow_dispatch") or {}
                 missing = dispatch.get("missing_approaches")
-                entry["decision"] = {
+                decision = {
                     "trace_id": row.get("trace_id"),
                     "status": row.get("status"),
                     "candidate": row.get("candidate_legacy"),
@@ -371,6 +372,11 @@ def _locate(q):
                     "dispatch_reason": dispatch.get("reason"),
                     **_safety_evidence(row.get("safety_report")),
                 }
+                if q.get("question") == "green_wave":
+                    if (entry.get("decision", decision) != decision
+                            or (row.get("formatted_plan") or {}).get("id", road) != road):
+                        entry["conflicting_decisions"] = True
+                entry["decision"] = decision
         _finish_scan(entry_audit, hits)
     if len(set(rounds) | set(send_anchors)) > 1:
         for bid, at in send_anchors.items():
@@ -677,6 +683,25 @@ def _explain(q):
     if audit["send"]["state"] not in {"matched", "no_match"} and not sends:
         send_summary["send_records_total"] = None
     result.update(send_summary)
+    if q.get("question") == "green_wave":
+        audit["green_wave"] = {}
+        if row.get("conflicting_decisions"):
+            decision = {}
+            detail = None
+            audit["green_wave"]["state"] = "conflict"
+        else:
+            detail = green_wave_evidence.lookup(files["trace"], q["cross_id"], batch, decision, audit["green_wave"])
+        needed = []
+        if detail:
+            sources["green_wave"] = files["trace"].name
+        else:
+            needed.append(green_wave_evidence.describe(detail, audit["green_wave"]))
+        result.update(
+            status="located" if detail else "missing_evidence", batch_id=batch,
+            decision={k: decision.get(k) for k in ("trace_id", "request_at", "status", "published")} if decision else None,
+            green_wave=detail, sources=sources, needed=needed,
+        )
+        return {"result": result}
     if not rows:
         result.update(
             status="missing_evidence",
@@ -891,6 +916,15 @@ def operator_summary(result):
         "read_failed": "发送日志读取失败。",
         "parse_failed": "发送日志含无法解析的记录，无法完整核实。",
     }
+    if "green_wave" in result:
+        decision = result.get("decision") or {}
+        published = decision.get("published")
+        if published:
+            prefix += f"原链发布 {published['program']} 号方案，{_phase_text(published['greens'])}。"
+        if result["send_association"] == "time_only":
+            prefix += "发送仅按时间匹配，无法关联同批。"
+        prefix += _send_text(result["sent"]) or scan_messages.get(result["files_checked"]["send"]["state"], "")
+        return prefix + green_wave_evidence.describe(result["green_wave"], result["files_checked"]["green_wave"]) + "信号机执行未核实。"
     if result["status"] in scan_messages:
         return prefix + scan_messages[result["status"]]
     if result["status"] == "missing_evidence":
@@ -952,8 +986,8 @@ def _workflow():
 
 
 def diagnose_round(cross_id, date, time, batch_id=None, platform_greens=None, question="why"):
-    if question not in ("send", "why"):
-        raise ValueError("question 应为 send 或 why")
+    if question not in ("send", "why", "green_wave"):
+        raise ValueError("question 应为 send、why 或 green_wave")
     if not isinstance(cross_id, str) or not re.fullmatch(r"[0-9]{1,16}", cross_id):
         raise ValueError("请提供数字路口编号")
     if not isinstance(date, str) or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", date):

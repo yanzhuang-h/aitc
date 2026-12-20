@@ -1,11 +1,14 @@
 """模拟走廊只进入对照旁路。应用装配、聚合、配时、校验及结果仓均用实际实现。"""
 
+from datetime import datetime
+from http.client import HTTPConnection
 import json
 import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
 from unittest.mock import patch
+from zoneinfo import ZoneInfo
 
 from app import paths
 from app.config import RuntimeSettings
@@ -50,7 +53,7 @@ def setup_programs(directory):
 
 
 class GreenWaveShadowTests(TestCase):
-    def run_batch(self, *, enabled=True, missing=False, failure=False):
+    def run_batch(self, *, enabled=True, missing=False, failure=False, check_http=False):
         with isolated_runtime() as root:
             path = root / "corridor.json"
             path.write_text(json.dumps(corridor()))
@@ -99,7 +102,73 @@ class GreenWaveShadowTests(TestCase):
                 self.assertTrue(event["read_only"])
                 self.assertEqual(event["batch_id"], batch_id)
                 self.assertEqual(event["decision_traces"], {r: decisions[r]["trace_id"] for r in MEMBERS})
+                if check_http:
+                    self.check_wave_query(app, logger, decisions["1700125"], missing)
                 return frames, permits, event
+
+    def check_wave_query(self, app, logger, decision, missing):
+        when = datetime.fromtimestamp(decision["input_timestamp"], ZoneInfo("Asia/Shanghai"))
+        body = dict(intent="query_round_green_wave", cross_id="1700125", batch_id=decision["batch_id"],
+                    date=when.date().isoformat(), time=when.strftime("%H:%M:%S"))
+        with TemporaryDirectory() as tmp, patch.dict(os.environ, AITC_DIAGNOSTIC_LOG_DIR=tmp):
+            # 按真实输出顺序保存整批日志，绿波事件先于各路口决策写出。
+            with (Path(tmp) / "server.log").open("w", encoding="utf-8") as stream:
+                for call in logger.info.call_args_list:
+                    if call.args[0] == "%s":
+                        print("INFO", call.args[1], file=stream)
+            app.http_server.port = 0
+            app.http_server.start()
+            conn = HTTPConnection(*app.http_server.address, timeout=10)
+            try:
+                conn.request("POST", "/api/agent/query", json.dumps(body), {"Content-Type": "application/json"})
+                response = conn.getresponse()
+                result = json.loads(response.read())
+                self.assertEqual(response.status, 200, result.get("error"))
+            finally:
+                conn.close()
+        self.assertEqual(result["status"], "ok")
+        self.assertIn("只读", result["summary"])
+        data = result["data"]
+        self.assertEqual(data["batch_id"], decision["batch_id"])
+        self.assertEqual(data["decision"]["trace_id"], decision["trace_id"])
+        wave = data["green_wave"]
+        if missing:
+            self.assertEqual(wave["choice"], "retain_original_path")
+            self.assertIn("1700125 灯态缺少反馈方案号", result["summary"])
+        else:
+            self.assertEqual(wave["choice"], "compare_green_wave")
+            self.assertEqual(wave["original_s"], [42, 35])
+            self.assertEqual(wave["proposed_s"], [42, 34])
+            self.assertEqual(wave["green_start_s"], 20)
+            self.assertEqual(wave["common_cycle_seconds"], 89)
+
+    def test_read_only_http_query_uses_real_batch_and_road_trace(self):
+        for missing in (False, True):
+            with self.subTest(missing_feedback_program=missing):
+                self.run_batch(missing=missing, check_http=True)
+
+    def test_wave_evidence_rejects_conflicting_recommendation_or_publication(self):
+        from agents.green_wave_evidence import lookup
+
+        _, _, event = self.run_batch()
+        road = "1700125"
+        decision = {"trace_id": event["decision_traces"][road], "published": {
+            "program": MEMBERS[road][0], "greens": [42, 35],
+        }}
+        with TemporaryDirectory() as tmp:
+            log = Path(tmp) / "server.log"
+            for proposed, published, expected in (
+                ([42, 34], [42, 35], "matched"), ([42, 33], [42, 35], "conflict"),
+                ([42, 99], [42, 35], "conflict"), ([42, 34], [42, 34], "conflict"),
+            ):
+                with self.subTest(proposed=proposed, published=published):
+                    event["roads"][road]["proposed_s"] = proposed
+                    decision["published"]["greens"] = published
+                    log.write_text(json.dumps(event))
+                    audit = {}
+                    detail = lookup(log, road, event["batch_id"], decision, audit)
+                    self.assertEqual(audit["state"], expected)
+                    self.assertEqual(detail is not None, expected == "matched")
 
     def test_one_recommendation_after_publication_never_replaces_frames_or_permits(self):
         baseline = self.run_batch(enabled=False)

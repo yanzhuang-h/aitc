@@ -14,6 +14,7 @@ from .tools import DataQueryTools
 
 SEND = "query_round_send"
 WHY = "diagnose_round"
+WAVE = "query_round_green_wave"
 DIAGNOSTICS = TOOLS.keys() | DataQueryTools.ROUND_TOOLS.keys()
 ROUND_FIELDS = set(DataQueryTools.ROUND_PARAMS["properties"])
 MERGED_FIELDS = ROUND_FIELDS | {key for _, fields, _ in TOOLS.values() for key in fields}
@@ -61,6 +62,26 @@ _QUERY_WORDS = re.compile(
     r"过了多少辆车|过车(?:记录|数|明细|多少)?|车流量?|FLOW|有哪些|多少辆?|"
     r"请|帮我|麻烦|统计|合计|一共|总共|查询|查看|查|看|一下|的|到|至|[~～\s，,。?？]", re.I
 )
+
+
+_MINUTE_PROMPT = "过车查询仅支持连续一分钟，请明确起始时刻。"
+_DURATION = re.compile(
+    r"(\d+(?:\.\d+)?|[零〇一二两三四五六七八九十百千万半几]+)\s*(?:个\s*)?"
+    r"(分钟半?|分半?|小时|秒|刻钟?|minutes?|mins?|seconds?|secs?|hours?|hrs?)(?![a-z])", re.I,
+)
+
+
+def _unsupported_passage_window(text, name):
+    # 过车工具只查起点后一分钟。先排除钟点本身，再核对持续时间。
+    if name != PASSAGES and not (name is None and re.search("过车|车流|flow", text, re.I)):
+        return False
+    for value, unit in _DURATION.findall(re.sub(_CLOCK, " ", text.lower())):
+        if value in {"1", "一"} and unit in {"分", "分钟", "min", "mins", "minute", "minutes"}:
+            continue
+        if value in {"60", "六十"} and unit in {"秒", "sec", "secs", "second", "seconds"}:
+            continue
+        return True
+    return False
 
 
 def _archive_scope(text, explicit, road):
@@ -121,9 +142,9 @@ def _fields(body, text, name, route):
         if len(clocks) == 2 and name == PASSAGES and re.search(_CLOCK + r"\s*(?:到|至|~|～)\s*" + _CLOCK, scope):
             left, right = (datetime.fromisoformat("2000-01-01T" + t) for t in clocks)
             if (right - left).total_seconds() != 60:
-                return {}, "过车查询仅支持连续一分钟，请明确起始时刻。"
+                return {}, _MINUTE_PROMPT
         else:
-            if (name in (WHY, SEND) and {"cross_id", "date"} == fields.keys()
+            if (name in DataQueryTools.ROUND_TOOLS and {"cross_id", "date"} == fields.keys()
                     and not body.keys() & MERGED_FIELDS):
                 route.update(time_tool=name, time_choices=clocks[:12], date=fields["date"])
             return fields, "请指定一个查询时间，避免混用不同轮次。"
@@ -164,6 +185,8 @@ def diagnostic_intent(text):
     text = re.sub(r"(?:不问|不用|无需|不要)(?:解释|分析)?(?:原因|依据|为什么)", "", text)
     if "只查发送" in text:
         return SENT if latest else SEND
+    if re.search("绿波.{0,6}(?:建议|对照|保留|采用|启用|相位差|周期|偏移)|(?:采用|启用|用了|没用|保留).{0,5}绿波", text):
+        return WAVE
     if re.search("这轮|那轮|当批|该轮", text) and re.search("看到|输入|用了哪些", text):
         return WHY
     if re.search("为什么|为何|依据|原因|成因|解释|为啥|用了经验|经验.{0,5}命中|命中.{0,5}经验|经验.{0,4}参与"
@@ -186,12 +209,14 @@ def diagnostic_intent(text):
         return PASSAGES
     if re.search("发了什么|发了啥|发了几秒|发送结果|实际发|下发了什么|发过去的配时", text):
         return SEND
+    if "绿波" in text:
+        return WAVE
 
 
 def requests_change(text):
     """帮助用户识别只读范围。真正的执行边界由只读工具注册表保证。"""
     return bool(re.search(
-        r"^(?:请|帮我|麻烦|直接|现在|把|给|\s|[0-9]{7}|路口)*(?:修改|更改|调整|删除|停用|启用|重启|立即下发|下发方案|设置|改成|改为)"
+        r"^(?:请|帮我|麻烦|直接|现在|把|给|\s|[0-9]{7}|路口)*(?:修改|更改|调整|删除|停用|启用|开启|关闭|重启|立即下发|下发方案|设置|改成|改为)"
         r"|(?:把|将).{0,60}(?:改为|改成|调到|调整为|增加到|减少到)",
         text,
     ))
@@ -271,13 +296,13 @@ def _follow_up(previous, text, args, name, route):
             if previous.get(key) and not (key == "observation_id" and "#L" in previous[key]):
                 args.setdefault(key, previous[key])
         return
-    if name not in (SEND, WHY):
+    if name not in DataQueryTools.ROUND_TOOLS:
         return
     if choices:
         if not batch:
             route["await_batch"] = name
             return "上一轮有多个候选，请提供其中一个批次 ID 或具体发送秒。"
-    elif not previous.get("batch_id") or previous.get("tool") not in (SEND, SENT, WHY):
+    elif not previous.get("batch_id") or previous.get("tool") not in (SEND, SENT, WHY, WAVE):
         if not {"date", "time"}.issubset(args):
             return "上一轮未能唯一关联决策批次，请提供日期和具体时刻，或补充批次记录。"
         return
@@ -303,7 +328,7 @@ def missing_fields(name, args):
               "observation_id": "FLOW 接收标识或文件行号", "batch_id": "批次 ID"}
     missing = [labels[k] for k in required if not args.get(k)]
     if missing:
-        return "请补充" + "、".join(missing) + ("，以定位目标批次。" if name in (WHY, SEND) else "。")
+        return "请补充" + "、".join(missing) + ("，以定位目标批次。" if name in DataQueryTools.ROUND_TOOLS else "。")
 
 
 def tool_arguments(name, args):
@@ -320,7 +345,7 @@ def _unresolved_reference(text, name, args):
         return "请直接给出要查询的路口、时间或批次，不使用排除条件。"
     if "cross_id" not in args and re.search(r"换(?:到|个|一个|另一个)?路口|(?:另一个|别的|其他|[上下]一?个|隔壁)路口", text):
         return "请提供要切换到的路口编号。"
-    if name in (WHY, SEND) and re.search("最近|最新|上一笔|上一次", text) and "time" not in args:
+    if name in DataQueryTools.ROUND_TOOLS and re.search("最近|最新|上一笔|上一次", text) and "time" not in args:
         return "请补充北京时间日期、时刻，以定位目标批次。"
     # 只继承明确指代的同一批。未能识别的时间或相邻批次不能默认为旧批次。
     remaining = re.sub(r"(?<!\d)(?:\d{4}-\d{2}-\d{2}|\d{2}:\d{2}(?::\d{2})?)(?!\d)", "", text)
@@ -390,13 +415,16 @@ def resolve_query(body, known, previous, model_available, route):
     all_roads, scope_prompt = _archive_scope(text, explicit, args.get("cross_id"))
     if not name and not text and set(args) == {"cross_id"}:
         name = LATEST
+    target = name or (previous.get("pending") or {}).get("tool")
+    if not prompt and _unsupported_passage_window(text, target):
+        prompt = _MINUTE_PROMPT
     if not prompt:
         prompt = _unresolved_reference(text, name, args)
     prompt = prompt or scope_prompt
     # 高峰可以是背景。若问题没有明确时刻，只保留本次给出的条件，不套用上轮时间。
     if not prompt and not args.get("time") and re.search("早高峰|晚高峰", text):
         prompt = "请提供高峰时段中要查的具体时刻。"
-        if name in (PASSAGES, SEND, WHY) and not all_roads and args.get("cross_id"):
+        if name in (PASSAGES, SEND, WHY, WAVE) and not all_roads and args.get("cross_id"):
             if saved := pending_fields(dict(tool=name, **args)):
                 route["pending"] = saved
     if not prompt:

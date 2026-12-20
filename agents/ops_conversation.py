@@ -3,7 +3,7 @@
 import re
 
 from app.core.models import ToolResponse
-from .ops_routing import SEND, WHY, QueryTurn, linked_send_batch
+from .ops_routing import SEND, WHY, WAVE, QueryTurn, linked_send_batch
 from .observation_queries import GENERATED, LATEST, MEMBER, PASSAGES, SENT
 from .ops_memory import MemoryConflict, MemoryNotFound, MemoryUnavailable
 from .ops_trace import query_trace, step
@@ -29,7 +29,7 @@ def _record(result, previous, turn: QueryTurn):
             record["pending"] = route["pending"]
         return record
     record["cross_id"] = data.get("cross_id") or args.get("cross_id")
-    if name in (SEND, WHY, MEMBER, PASSAGES):
+    if name in (SEND, WHY, WAVE, MEMBER, PASSAGES):
         record.update(date=args.get("date"), time=args.get("time"))
     if name in (SEND, SENT):
         record["source"] = "send"
@@ -41,7 +41,9 @@ def _record(result, previous, turn: QueryTurn):
             record["time_field"] = data.get("time_field") or (
                 "AITC_SOCKET_SENT_AT_MS" if first.get("clock") == "socket_completed" else "AITC_SYS_TS"
             )
-    elif name == WHY and status == "located":
+    elif (name in (WHY, WAVE) and status == "located") or (
+        name == WAVE and status == "missing_evidence" and (data.get("decision") or {}).get("trace_id")
+    ):
         record.update(
             source="decision" if data.get("decision") else "candidate",
             batch_id=data.get("batch_id"),

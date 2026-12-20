@@ -113,7 +113,7 @@ class OpsEvaluationTest(unittest.TestCase):
             )
             async with Client(params) as client:
                 listed = await client.list_tools()
-                self.assertEqual({x.name for x in listed.tools}, {"diagnose_round", "query_round_send", "query_latest_report", "query_latest_plan", "query_latest_send", "query_flow_passages", "query_flow_membership"})
+                self.assertEqual({x.name for x in listed.tools}, {"query_round_green_wave", "diagnose_round", "query_round_send", "query_latest_report", "query_latest_plan", "query_latest_send", "query_flow_passages", "query_flow_membership"})
                 flow = next(t for t in listed.tools if t.name == "query_flow_passages")
                 self.assertEqual(flow.input_schema["properties"]["all_roads"]["type"], "boolean")
                 args = {"date": "2026-11-25", "time": "08:00"}
@@ -121,12 +121,15 @@ class OpsEvaluationTest(unittest.TestCase):
                 self.assertIn("clarify", str(ask.content))
                 full = await client.call_tool(flow.name, dict(args, all_roads=True))
                 self.assertIn("全部路口", str(full.content))
-                for name in ("query_round_send", "diagnose_round"):
+                for name in ("query_round_send", "diagnose_round", "query_round_green_wave"):
                     reply = await client.call_tool(
                         name, {"cross_id": "1700035", "date": "2026-11-25", "time": "08:00"}
                     )
                     self.assertFalse(reply.is_error)
                     self.assertIn("08:00:14", str(reply.content))
+                    if name == "query_round_green_wave":
+                        self.assertIn("green_wave", str(reply.content))
+                        self.assertIn("missing_evidence", str(reply.content))
 
         with tempfile.TemporaryDirectory() as tmp:
             install_inputs(Path(tmp), ["hist-s"], json.loads((DATASET / "history.json").read_text()))

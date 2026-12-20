@@ -13,7 +13,7 @@ from datahub.flow_index import FLOW_ID
 from models import ModelRequest, as_model_gateway
 from .observation_queries import LATEST, GENERATED, SENT, PASSAGES, MEMBER
 from .ops_routing import (
-    DIAGNOSTICS, ORDERED, SEND, WHY, QueryTurn, linked_send_batch, missing_fields, report_kinds,
+    DIAGNOSTICS, ORDERED, SEND, WHY, WAVE, QueryTurn, linked_send_batch, missing_fields, report_kinds,
     resolve_query, tool_arguments, validate_request,
 )
 from models.usage import model_label, reported_usage
@@ -244,7 +244,7 @@ class OpsAgent:
                     # “截至 08:00 最近一次”可在更早的批次，不能替代“08:00 这一轮”。
                     if cutoff != (name in (LATEST, SENT)):
                         continue
-                if SENT in history and name != WHY:
+                if SENT in history and name not in (WHY, WAVE):
                     continue  # 最近发送只锚定了该批，不能把截止时刻当作过车窗口。
                 params = tool_arguments(name, scope)
                 if not history and args.keys() - params.keys():
@@ -342,7 +342,7 @@ class OpsAgent:
             if len(history) >= MAX_TOOL_CALLS:
                 stop_reason = "tool_limit"
                 return
-            if name in (LATEST, GENERATED, MEMBER):
+            if name in (LATEST, GENERATED, MEMBER, WAVE):
                 # 终点工具直接交付，报文内容、来源路径和原始标识无需发给模型。
                 stop_reason = "terminal_tool"
                 return

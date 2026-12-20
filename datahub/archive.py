@@ -81,7 +81,7 @@ def filtered_records(path, id_field, roads, *, marker=None, audit=None, lines=No
             if not hit and audit is None:
                 continue
             # 大型服务日志的非本口决策只做前筛，纯 JSON 文件同时检查语法。
-            if not hit and marker == b'"aitc.decision"' and id_field.encode() in line:
+            if not hit and marker in (b'"aitc.decision"', b'"aitc.green_wave_shadow"') and id_field.encode() in line:
                 continue
             try:
                 value = json.loads(line[line.find(b"{") :])
