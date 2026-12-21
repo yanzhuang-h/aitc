@@ -27,9 +27,9 @@ def _blocks(path):
     return blocks
 
 
-def prompt(key, **values):
+def prompt(key, *, skill=False, **values):
     try:
-        return _blocks(_SKILL if key == "timing" else _PROMPTS)[key].substitute(values)
+        return _blocks(_SKILL if skill else _PROMPTS)[key].substitute(values)
     except (OSError, KeyError, ValueError) as exc:
         raise PromptUnavailable(key) from exc
 

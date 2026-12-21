@@ -89,6 +89,7 @@ class EvidenceLoopTests(unittest.TestCase):
         reply = self.ask([{"tool_name": SEND}, {"next": LEARNING}],
                          f"{ROAD} {DAY} 08:00 先查实际发了什么，再查同批经验是否影响绿时")
         self.assertEqual(self.steps[0]["planner"], "langchain.create_agent")
+        self.assertEqual([e.get("skill_section") for e in self.steps if e.get("skill")], ["learning"])
         self.assertNotIn("经验", self.requests[0]["问题"])
         self.assertIn("同批经验", self.requests[1]["问题"])
         self.assertEqual([s["tool"] for s in self.calls], [SEND, LEARNING])
@@ -106,7 +107,9 @@ class EvidenceLoopTests(unittest.TestCase):
         for event, call in zip(steps, self.provider.invoke.call_args_list, strict=True):
             content = call.args[0].messages[0].content
             self.assertEqual(event["prompt_sha256"], sha256(content.encode("utf-8")).hexdigest())
-            self.assertEqual(ops_prompts.prompt("timing") in content, "skill" in event)
+            self.assertEqual(ops_prompts.prompt("decision", skill=True) in content, "skill" in event)
+            for other in ("learning", "wave"):
+                self.assertNotIn(ops_prompts.prompt(other, skill=True), content)
             for hidden in ("1300069", "路口控制函数化", "process_all_intersections", "SKILL.md", "B1"):
                 self.assertNotIn(hidden, content)
 
@@ -347,7 +350,7 @@ class EvidenceLoopTests(unittest.TestCase):
         self.ask([{"tool_name": SEND}, {"next": WHY}, {"use_summary": True}],
                  "先查传出去的方案各段多长，再查依据", **ROUND)
         ordered = self.provider.invoke.call_args_list[1].args[0].messages[0].content
-        self.assertNotIn(ops_prompts.prompt("timing"), single)
+        self.assertNotIn(ops_prompts.prompt("decision", skill=True), single)
         self.assertNotEqual(single, ordered)
         self.assertEqual([s["tool"] for s in self.calls], [SEND, WHY])
 

@@ -24,6 +24,8 @@ from .endpoint_breaker import endpoint_id, shared_breakers
 from .qwen_agent import _parse_json_response
 from .tools import DataQueryTools
 
+_TIMING_SECTIONS = {WHY: "decision", LEARNING: "learning", WAVE: "wave"}
+
 MAX_TOOL_CALLS = 4  # 查发送、查原因、查过车、核实是否计入
 LOOP_SECONDS = 24  # 追加查证共享原先三次模型请求的等待预算
 
@@ -497,10 +499,11 @@ class _Investigation:
                     choices, order_size, ordered=bool(pending or (self.ordered and len(history) == 1)), structured=structured,
                 )
                 # 只有同批次、仍待查且本步允许的配时追问才需要领域指引。
-                if self.round_anchor and pending and pending[0] in choices and pending[0] in (WHY, LEARNING, WAVE):
+                section = _TIMING_SECTIONS.get(pending[0]) if pending and pending[0] in choices else None
+                if self.round_anchor and section:
                     try:
-                        instructions += "\n" + prompt("timing")
-                        event["skill"] = TIMING_SKILL
+                        instructions = prompt(section, skill=True) + instructions
+                        event.update(skill=TIMING_SKILL, skill_section=section)
                     except PromptUnavailable:
                         event["skill_status"] = "unavailable"
                 answer = self.invoke(
