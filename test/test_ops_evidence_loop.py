@@ -1,5 +1,6 @@
 """经 HTTP、Harness 和真实只读工具查证。模型桩只指定下一步，不提供业务答案。"""
 
+from hashlib import sha256
 import json
 import os
 from pathlib import Path
@@ -9,6 +10,7 @@ import unittest
 from unittest.mock import Mock, patch
 from urllib.request import Request, urlopen
 
+from agents import ops_prompts
 from agents.observation_queries import GENERATED, LATEST, LEARNING, MEMBER, PASSAGES, SENT
 from agents.ops_agent import SEND, WHY, WAVE
 from datahub import ConfigService, MemoryQueryLayer, ResultWarehouse, ShortTermMemory
@@ -95,6 +97,47 @@ class EvidenceLoopTests(unittest.TestCase):
         self.assertNotIn("B1", str(self.requests))
         self.assertIn("同日学习记录仅供对照", reply["summary"])
         self.assertEqual(reply["meta"]["stop_reason"], "terminal_tool")
+
+    def test_timing_skill_is_scoped_to_confirmed_followup_and_trace(self):
+        self.ask([{"tool_name": SEND}, {"next": WHY}, {"use_summary": True}],
+                 "先查传出去的方案各段多长，再查依据", **ROUND)
+        steps = [s for s in self.steps if s["name"].startswith("model.")]
+        self.assertEqual([s.get("skill") for s in steps], [None, "aitc-timing-evidence", None])
+        for event, call in zip(steps, self.provider.invoke.call_args_list, strict=True):
+            content = call.args[0].messages[0].content
+            self.assertEqual(event["prompt_sha256"], sha256(content.encode("utf-8")).hexdigest())
+            self.assertEqual(ops_prompts.prompt("timing") in content, "skill" in event)
+            for hidden in ("1300069", "路口控制函数化", "process_all_intersections", "SKILL.md", "B1"):
+                self.assertNotIn(hidden, content)
+
+    def test_missing_prompt_files_do_not_block_direct_queries_or_leak_paths(self):
+        with patch.object(ops_prompts, "_PROMPTS", self.root / "missing.md"):
+            direct = self.ask([], f"{ROAD} {DAY} 08:00 实际发了什么")
+            self.assertEqual(direct["data"]["status"], "sent")
+            reply = self.ask([], **ROUND)
+            self.assertEqual(reply["data"]["status"], "clarify")
+            self.assertFalse(self.requests)
+            self.assertEqual(self.steps[1]["error"], "PromptUnavailable")
+            self.assertNotIn(str(self.root), str(reply))
+
+    def test_unavailable_optional_skill_preserves_authorized_followup(self):
+        with patch.object(ops_prompts, "_SKILL", self.root / "missing-skill.md"):
+            self.ask([{"tool_name": SEND}, {"next": LEARNING}],
+                     f"{ROAD} {DAY} 08:00 先查实际发了什么，再查同批经验是否影响绿时")
+            self.assertEqual([s["tool"] for s in self.calls], [SEND, LEARNING])
+            event = next(s for s in self.steps if s["name"] == "model.summary")
+            self.assertEqual(event["skill_status"], "unavailable")
+            self.assertNotIn("skill", event)
+
+    def test_broken_review_block_keeps_successful_tool_result(self):
+        file = self.root / "incomplete.md"
+        file.write_text('```prompt select\nselect\n```\n', encoding="utf-8")
+        with patch.object(ops_prompts, "_PROMPTS", file):
+            reply = self.ask([{"tool_name": SEND}], **ROUND)
+            self.assertEqual(reply["data"]["status"], "sent")
+            self.assertEqual(reply["meta"]["summary_source"], "tool")
+            self.assertEqual(self.steps[-2]["error"], "PromptUnavailable")
+            self.assertEqual((len(self.calls), len(self.requests)), (1, 1))
 
     def test_unfinished_explicit_followup_preserves_first_result(self):
         query = f"{ROAD} {DAY} 08:00 先查实际发了什么，再查同批经验是否影响绿时"
@@ -304,6 +347,7 @@ class EvidenceLoopTests(unittest.TestCase):
         self.ask([{"tool_name": SEND}, {"next": WHY}, {"use_summary": True}],
                  "先查传出去的方案各段多长，再查依据", **ROUND)
         ordered = self.provider.invoke.call_args_list[1].args[0].messages[0].content
+        self.assertNotIn(ops_prompts.prompt("timing"), single)
         self.assertNotEqual(single, ordered)
         self.assertEqual([s["tool"] for s in self.calls], [SEND, WHY])
 

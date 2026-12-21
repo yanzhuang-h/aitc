@@ -6,6 +6,7 @@ AITC 接收视频、雷达等交通数据，通过经验、时刻表和规则生
 HTTP Agent 与 MCP 工具服务各有入口。HTTP Agent 可以使用 Qwen 或 DeepSeek，周期配时直接调用固定策略。
 MCP 工具服务直接使用 MCP SDK 2.3.0。运行和测试依赖统一在 `requirements.txt` 维护。
 
+- [总控提示词维护与回归](agents/ops_prompts.md) · [路口配时查证 Skill](agents/skills/aitc-timing-evidence/SKILL.md)
 - [总控运行时、框架复用与评测对照](docs/framework_reuse_audit.md)
 - [原始业务链路审计](docs/v2_baseline_audit.md)
 - [核心数据与配时契约](docs/v2_contracts.md)
