@@ -23,7 +23,7 @@ import time
 from unittest.mock import patch
 from zoneinfo import ZoneInfo
 
-from app.paths import LOGS_DIR
+from app import paths
 from safety.coverage import PublishedBounds
 
 
@@ -174,6 +174,37 @@ class _TraceSink(logging.Handler):
         super().close()
 
 
+def _configuration_at_start(settings):
+    """记录启动时可用文件，不代表某批采用了该表。对照键固定，不暴露宿主路径。"""
+    from lib.data_ANS.experience_reader import runtime_experience_path
+
+    files = {
+        'intersection_result_config.json': paths.INTERSECTION_RESULT_CONFIG_PATH,
+        'lib/offline_experience.json': paths.PROJECT_ROOT / 'lib/offline_experience.json',
+        'lib/cross_info.json': paths.PROJECT_ROOT / 'lib/cross_info.json',
+        'lib/road_info.json': paths.ROAD_INFO_PATH,
+        'lib/road_state.json': paths.PROJECT_ROOT / 'lib/road_state.json',
+        'lib/floating_value.json': paths.PROJECT_ROOT / 'lib/floating_value.json',
+        'lib/green_wave_corridors.json': paths.GREEN_WAVE_CORRIDORS_PATH,
+        'lib/experience_pool/online_experience.json': runtime_experience_path(),
+        'datahub/runtime/controller_timetable.json': paths.CONTROLLER_TIMETABLE_PATH,
+    }
+    if settings.green_wave_shadow_path is not None:
+        files['green_wave_shadow.json'] = settings.green_wave_shadow_path
+
+    digests, missing = {}, []
+    for name, path in files.items():
+        try:
+            with path.open('rb') as file:
+                digests[name] = hashlib.file_digest(file, 'sha256').hexdigest()
+        except FileNotFoundError:
+            # 缺时段表、经验表等仍由原算法决定如何处理。对比器只接受真实的 SHA-256。
+            missing.append(name)
+        except OSError:
+            raise ReplayError(f'Cannot fingerprint replay configuration: {name}') from None
+    return digests, missing
+
+
 @patch.dict(os.environ, AITC_LLM_ENABLED='false', AITC_LLM_REQUIRED='false')
 def run_worker(options, mode):
     """使用固定随机种子、虚拟接收时钟与私有输出目录回放。"""
@@ -218,12 +249,7 @@ def run_worker(options, mode):
             return cls.fromtimestamp(now[0], tz)
 
     settings = RuntimeSettings.from_environment().validate()
-    configuration_files = {}
-    for name in ('intersection_result_config.json', 'lib/offline_experience.json', 'lib/cross_info.json',
-                 'lib/road_info.json', 'lib/road_state.json', 'lib/floating_value.json',
-                 'lib/green_wave_corridors.json', 'lib/experience_pool/online_experience.json'):
-        with Path(name).open('rb') as file:
-            configuration_files[name] = hashlib.file_digest(file, 'sha256').hexdigest()
+    configuration_files, missing_files = _configuration_at_start(settings)
     settings = replace(settings, runtime_data_dir=root/'history', runtime_output_dir=root/'output',
                        persist_runtime_data=True,
                        prediction_data_dir=Path(options['prediction_dir']) if options['prediction_dir'] else root/'prediction',
@@ -294,6 +320,7 @@ def run_worker(options, mode):
                   'seed': options['seed'], 'round_interval_seconds': options['interval'],
                   'capture_provenance': 'operator_supplied_local_capture',
                   'configuration_files_at_start': configuration_files,
+                  'missing_configuration_files_at_start': missing_files,
                   'model_provider': settings.model_settings.effective_provider,
                   'sources': sources, 'rounds': rounds, 'ingested_records': cursor,
                   'records_after_last_round': len(records) - cursor, 'prediction_dir': options['prediction_dir'],
@@ -335,7 +362,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--tcp', action='append', default=[], help='JSONL TCP capture; repeatable')
     parser.add_argument('--http', action='append', default=[], help='JSONL HTTP capture; repeatable')
-    parser.add_argument('--output', type=Path, default=LOGS_DIR / 'replay' / datetime.now().strftime('%Y%m%d-%H%M%S'))
+    parser.add_argument('--output', type=Path, default=paths.LOGS_DIR / 'replay' / datetime.now().strftime('%Y%m%d-%H%M%S'))
     parser.add_argument('--rounds', type=int, default=3)
     parser.add_argument('--interval', type=float, default=120, help='historical seconds per decision round')
     parser.add_argument('--start-at', type=float, help='decision timeline starts at epoch seconds; original records unchanged')
