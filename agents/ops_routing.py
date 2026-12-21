@@ -99,21 +99,22 @@ def _archive_scope(text, explicit, road):
 
 
 _REVIEW = re.compile(r"(?:review_id|复核(?:任务(?:编号|号|ID)?|编号|号|ID))\s*[=:：]?\s*([A-Za-z0-9_.\\/-]+)", re.I)
-_LEARNING = re.compile(r"table_updated|completed_already_applied|补训|顺序重建|经验池|学习证据|日更|入池|经验(?:表)?(?:发布|更新|版本|采用|是否|有无)|在线学习", re.I)
+_LEARNING = re.compile(r"经验池|学习证据|经验(?:表)?(?:版本|采用|是否|有无)|在线学习", re.I)
+_RANK = re.compile(r"第\s*([0-9一二两三四五六七八九十]+)\s*(?:轮|批次?|条)")
 _ROUND_REFERENCE = re.compile(r"(?:同一?|这|该|那|当)(?:批|轮)|这次|那次|刚才")
 _DAY_REFERENCE = re.compile(r"那天|当天|这天|同一天|该日")
-DAILY_LEARNING = re.compile(r"补训|日更|顺序重建|table_updated|入池|来源日|经验(?:池|表)?(?:是否)?(?:更新|发布)", re.I)
+DAILY_LEARNING = re.compile(r"补训|日更|顺序重建|table_updated|completed_already_applied|入池|来源日|经验(?:池|表)?(?:是否|有没有|为什么|为何)?(?:还?[没未])?(?:更新|发布)", re.I)
 
 
 def _batch_learning(text):
-    return "经验" in text and _ROUND_REFERENCE.search(text) and not DAILY_LEARNING.search(text)
+    return "经验" in text and (_ROUND_REFERENCE.search(text) or _RANK.search(text)) and not DAILY_LEARNING.search(text)
 
 
 def _learning_scope(text, explicit):
     # 不把“某区域哪些路口”降为全量。只在请求明确覆盖全部且没有其他范围词时授权全量。
     text = _REVIEW.sub("", text).replace("哪些路口", "全部路口")
     text = re.sub(r"需要|是否|按日期|按时间|待|检查|需|结果|情况|报告|失败|为什么|没有|成功|了|[=：:]|true|false", "", text, flags=re.I)
-    return _archive_scope(_LEARNING.sub("", text), explicit, None)
+    return _archive_scope(_LEARNING.sub("", DAILY_LEARNING.sub("", text)), explicit, None)
 
 
 def _fields(body, text, name, route):
@@ -208,9 +209,9 @@ def diagnostic_intent(text):
     # 连续查证可能包含多个明确动词，不能用首个命中的关键词截断问题。
     if ORDERED.search(text) and "只查发送" not in text:
         return None
-    if (_LEARNING.search(text) or _batch_learning(text)) and "只查发送" not in text:
+    if (DAILY_LEARNING.search(text) or _LEARNING.search(text) or _batch_learning(text)) and "只查发送" not in text:
         if (re.search(r"\d{1,2}[:：]\d{2}|[点时]整", text)
-                and not re.search("补训|日更|顺序重建|table_updated|入池|学习证据", text)):
+                and not DAILY_LEARNING.search(text) and "学习证据" not in text):
             return WHY
         return LEARNING
     if re.search("计入|参与|算进|纳入", text) and re.search("flow|过车|报文", text, re.I):
@@ -265,7 +266,6 @@ _REFERENCE = re.compile(
 
 
 _ORDINALS = ("一", "二", "三", "四", "五", "六", "七", "八", "九", "十", "十一", "十二")
-_RANK = re.compile(r"第\s*([0-9一二两三四五六七八九十]+)\s*(?:轮|批次?|条)")
 
 
 def _resume(previous, text, args, name, all_roads, body, route):
@@ -297,7 +297,7 @@ def _choose_round(previous, text, args, name, body, route):
         args["batch_id"] = short[1]
         name = previous["tool"]
     if name and name not in DataQueryTools.ROUND_TOOLS and not (
-        name == LEARNING and (previous["tool"] == LEARNING or _batch_learning(text))
+        name == LEARNING and not DAILY_LEARNING.search(text) and (previous["tool"] == LEARNING or _batch_learning(text))
     ):
         return name
 
@@ -383,7 +383,7 @@ def _follow_up(previous, text, args, name, route):
             return
         if previous.get("source") != "decision" or batch not in (None, previous.get("batch_id")):
             return
-    if name == LEARNING and previous.get("batch_id") and DAILY_LEARNING.search(text):
+    if name == LEARNING and (choices or previous.get("batch_id")) and DAILY_LEARNING.search(text):
         return
     if (name == LEARNING) != (previous.get("tool") == LEARNING):
         return  # 学习来源日与配时日不能相互继承。
@@ -539,7 +539,7 @@ def resolve_query(body, known, previous, model_available, route):
     if not name and not text and set(args) == {"cross_id"} and not previous.get("pending"):
         name = LATEST
     target = name or (previous.get("pending") or {}).get("tool")
-    if not prompt and _RANK.search(text) and name in (None, SEND, WHY, WAVE) and not previous.get("alternatives"):
+    if not prompt and _RANK.search(text) and name in (None, SEND, WHY, WAVE, LEARNING) and not previous.get("alternatives"):
         prompt = "当前没有可按序号选择的候选，请提供具体时刻或先查询该分钟的记录。"
     if not prompt and _unsupported_passage_window(text, target):
         prompt = _MINUTE_PROMPT

@@ -92,6 +92,23 @@ class LearningFollowupTests(unittest.TestCase):
                 reply = self.ask(selection, pending)
                 self.assertEqual(reply["data"]["batch_id"], batch, reply["summary"])
 
+    def test_direct_ordinal_anchors_only_a_listed_batch_never_a_daily_run(self):
+        self.clarify(self.ask("第二轮这批经验是否影响绿时", self.ask(self.first)))
+        self.send(44, "B2")
+        for question in ("第二轮经验是否影响绿时", "第二轮经验有没有影响绿时"):
+            reply = self.ask(question, self.ask(self.first))
+            self.assertEqual(reply["data"]["batch_id"], "B2", reply["summary"])
+            self.assertEqual(reply["data"]["source_date"], DAY)
+        for question in ("第一轮的补训是否成功", "这个路口补训是否成功"):
+            pending = self.ask("同批经验是否影响绿时", self.ask(self.first))
+            self.clarify(self.ask(question, pending))
+
+    def test_daily_result_needs_its_own_source_date_after_learning_lookup(self):
+        for question in ("这个口为什么 completed_already_applied", "这次经验表有没有更新", "这个口经验为什么没更新"):
+            with self.subTest(question=question):
+                confirmed = self.ask("同批经验是否影响绿时", self.ask(self.first))
+                self.clarify(self.ask(question, confirmed))
+
     def test_no_implicit_batch_or_cross_day_or_cross_road(self):
         for first, question in (
             (self.first, "1700036 同批经验是否影响绿时"),

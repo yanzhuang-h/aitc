@@ -59,7 +59,12 @@ def _summary_contract(choices, order_size, *, ordered, structured):
             "type": "array", "items": {"type": "integer", "enum": list(range(order_size))},
             "minItems": order_size, "maxItems": order_size,
         }
-    if ordered and choices:
+    if ordered and len(choices) == 1:
+        # 此时只有一项可查。提示中不再列举本步不可用的其他工具。
+        tool = next(iter(choices))
+        prompt += ('用户明确要求分步查证。证据句仅回答了第一问。当前问题是尚未查的后问。'
+                   f'若 {tool} 能直接核实后问，输出 {{"next":"{tool}"}}。只有无关或证据无法关联时才停止。')
+    elif ordered and choices:
         prompt += ('这次只处理用户后续问题。已查工具不再可选，证据句是上一项的结果。'
                    f'一般决策成因用 {WHY}，只有明确询问绿波才用 {WAVE}，经验影响用 {LEARNING}。'
                    '优先在可续查中选能回答后续问题的工具，按 {"next":"工具名"} 返回。'
