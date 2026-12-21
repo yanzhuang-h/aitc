@@ -1,6 +1,5 @@
 """控制函数工具集：把 lib.control_functions 稳定入口注册为 Agent 工具。
 
-依据《路口控制函数化与大模型调用说明.md》：
 - ``generate_intersection_plan``：单路口初始方案（DQN 调度）
 - ``get_timetable_plan``：异常路径的固定时刻表方案
 - ``process_all_intersections``：Internet→mixed→flow 完整处理（推荐全局入口）
