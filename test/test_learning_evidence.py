@@ -295,6 +295,13 @@ class LearningEvidenceTest(unittest.TestCase):
         build_evidence_index(self.root / "server.log", index, "trace")
         with patch.dict("os.environ", AITC_ARCHIVE_INDEX_DIR=str(index)):
             self.assertEqual(self.query(batch_id="test"), result)
+        build_evidence_index(self.root / SHADOW, index, "shadow")
+        modes = {}
+        with (patch.dict("os.environ", AITC_ARCHIVE_INDEX_DIR=str(index)),
+              patch("datahub.learning_evidence._full_scan", side_effect=AssertionError("重扫了服务日志")),
+              patch("datahub.archive._full_scan", side_effect=AssertionError("重扫了候选日志"))):
+            self.assertEqual(self.query(batch_id="test", lookup_modes=modes), result)
+            self.assertEqual(modes, {"shadow": "index", "trace": "index"})
         for state in ("2", None):
             flow["state"] = state
             self.assertIsNone(check()["batch"]["final_green_changed"])
@@ -313,6 +320,17 @@ class LearningEvidenceTest(unittest.TestCase):
         build_evidence_index(log, index, "trace")
         with patch.dict("os.environ", AITC_ARCHIVE_INDEX_DIR=str(index)):
             self.assertEqual(self.query(batch_id="test"), bad)
+        nested = "INFO flow_control " + json.dumps(dict(flow, batch_id="other", link={"batch_id": "test"}))
+        truncated = 'INFO flow_control {"cross_id":"' + ROAD + '",'
+        for rows, reason in (((nested, text, text), "唯一的同批阶段调整依据"),
+                             ((text, truncated), "完整可读的同批阶段调整依据")):
+            write(log, "\n".join((*rows, "INFO " + json.dumps(self.decision))))
+            bad = self.query(batch_id="test")
+            self.assertIn(reason, bad["missing"])
+            self.assertIsNone(bad["batch"]["final_green_changed"])
+            build_evidence_index(log, index, "trace")
+            with patch.dict("os.environ", AITC_ARCHIVE_INDEX_DIR=str(index)):
+                self.assertEqual(self.query(batch_id="test"), bad)
         for changes in (dict(observed_at="2026-12-11T23:59:59+08:00"), dict(experience_revision="0" * 64),
                         dict(stage_reasons=["缺测守底数"]), dict(matched_targets={"L": 31}),
                         dict(phase_candidate=[31]), dict(phase_reference=[30])):

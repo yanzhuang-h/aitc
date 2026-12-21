@@ -149,16 +149,16 @@ class RecallTests(unittest.TestCase):
             batch = ask("批次 B1", road)
             self.assertEqual(query.call_args.kwargs["batch_id"], "B1")
             reviewed = ask("复核任务编号 R1.0", batch)
-            self.assertEqual(query.call_args.kwargs, dict(road="1700035", day="2026-11-25", batch_id="B1",
+            self.assertEqual(query.call_args.kwargs, dict(lookup_modes={}, road="1700035", day="2026-11-25", batch_id="B1",
                                                          review_id="R1.0"))
             switched = ask("批次 B2", reviewed)
-            self.assertEqual(query.call_args.kwargs, dict(road="1700035", day="2026-11-25", batch_id="B2",
+            self.assertEqual(query.call_args.kwargs, dict(lookup_modes={}, road="1700035", day="2026-11-25", batch_id="B2",
                                                          review_id="R1.0"))
             changed = ask("复核编号 R2", switched)
-            self.assertEqual(query.call_args.kwargs, dict(road="1700035", day="2026-11-25", batch_id=None,
+            self.assertEqual(query.call_args.kwargs, dict(lookup_modes={}, road="1700035", day="2026-11-25", batch_id=None,
                                                          review_id="R2"))
             ask("这个路口 2026-11-26 在线学习", changed)
-            self.assertEqual(query.call_args.kwargs, dict(road="1700035", day="2026-11-26", batch_id=None,
+            self.assertEqual(query.call_args.kwargs, dict(lookup_modes={}, road="1700035", day="2026-11-26", batch_id=None,
                                                          review_id=None))
             pending = ask("2026-11-25 在线学习")
             ask("全部路口", pending)

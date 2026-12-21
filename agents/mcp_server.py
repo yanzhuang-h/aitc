@@ -43,7 +43,7 @@ if str(_PROJECT_ROOT) not in sys.path:
 import Lambdas
 
 from agents.ops_agent import OpsAgent
-from agents.ops_routing import DIAGNOSTICS
+from agents.ops_routing import DIAGNOSTICS, missing_fields
 from agents.tools import DataQueryTools
 from app.config import RuntimeSettings
 from app.core.tools import SingleIntersectionSignalTimingTool
@@ -164,7 +164,12 @@ def create_mcp_server(registry: ToolRegistry | None = None):
     registry = registry if registry is not None else build_unified_registry()
     # The SDK infers a schema from Python types; publish and validate the original registry contract.
     diagnostics = OpsAgent(registry=registry)
-    validators = {spec.name: Draft202012Validator(spec.parameters) for spec in registry.all_specs()}
+    validators = {
+        spec.name: Draft202012Validator(
+            spec.parameters, format_checker=Draft202012Validator.FORMAT_CHECKER if spec.name in DIAGNOSTICS else None,
+        )
+        for spec in registry.all_specs()
+    }
 
     class RegistryServer(MCPServer):
         async def list_tools(self):
@@ -178,13 +183,21 @@ def create_mcp_server(registry: ToolRegistry | None = None):
                 error = next(validators[name].iter_errors(arguments), None)
                 if error:
                     if name in DIAGNOSTICS:
+                        # 缺少查询范围由宿主补问并记录 Trace，不推断为全量查询。
+                        if error.validator == "oneOf":
+                            if missing_fields(name, arguments):
+                                return await super().call_tool(name, arguments, context)
+                            raise ToolError(f"{name} 请指定单个 cross_id 或 all_roads=true，不可同时指定")
+                        if error.validator == "dependentRequired":
+                            raise ToolError(f"{name} {missing_fields(name, arguments) or '请补齐联动的参数'}")
                         raise ToolError(f"{name} {error.json_path} 参数不符合约束 {error.validator}")
                     raise ToolError(f"{name} {error.json_path}: {error.message}")
             return await super().call_tool(name, arguments, context)
 
     server = RegistryServer(
         "aitc",
-        instructions="AITC 交通信号控制系统：运行数据查询与放行控制工具。",
+        instructions=("AITC 只读诊断。只能查询已有交通、配时与学习证据，不提供放行控制。"
+                      if set(registry.names()) <= DIAGNOSTICS else "AITC 交通信号控制系统：运行数据查询与放行控制工具。"),
     )
     for spec in registry.all_specs():
         server.add_tool(

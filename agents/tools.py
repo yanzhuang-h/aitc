@@ -7,6 +7,7 @@ from typing import Any, Mapping
 from app.core.models import ToolResponse
 from app.core.tool_registry import ToolRegistry
 from datahub import MemoryQueryLayer
+from .observation_queries import FIELDS, register as register_observations
 
 
 class DataQueryTools:
@@ -21,11 +22,13 @@ class DataQueryTools:
         "type": "object",
         "additionalProperties": False,
         "properties": {
-            "cross_id": {"type": "string"},
-            "date": {"type": "string", "description": "YYYY-MM-DD"},
-            "time": {"type": "string", "description": "北京时间 HH:MM 或 HH:MM:SS"},
-            "batch_id": {"type": "string"},
-            "platform_greens": {"type": "array", "items": {"type": "integer"}},
+            "cross_id": FIELDS["cross_id"],
+            "date": {**FIELDS["date"], "description": "YYYY-MM-DD"},
+            "time": {**FIELDS["time"], "description": "北京时间 HH:MM 或 HH:MM:SS"},
+            "batch_id": FIELDS["batch_id"],
+            "platform_greens": {
+                "type": "array", "minItems": 1, "maxItems": 10, "items": {"type": "integer", "minimum": 0},
+            },
         },
         "required": ["cross_id", "date", "time"],
     }
@@ -191,8 +194,7 @@ class DataQueryTools:
 
     @classmethod
     def register_diagnostics(cls, registry, service=None):
-        from .observation_queries import register
-        register(registry,service)
+        register_observations(registry, service)
         for name, description in cls.ROUND_TOOLS.items():
             registry.register(name, description, cls.ROUND_PARAMS, getattr(cls, name))
         return registry

@@ -13,8 +13,8 @@ from datahub.flow_index import FLOW_ID
 from models import ModelRequest, as_model_gateway
 from .observation_queries import LATEST, GENERATED, SENT, PASSAGES, MEMBER, LEARNING
 from .ops_routing import (
-    DIAGNOSTICS, ORDERED, SEND, WHY, WAVE, QueryTurn, linked_send_batch, missing_fields, report_kinds,
-    resolve_query, tool_arguments, validate_request,
+    DAILY_LEARNING, DIAGNOSTICS, ORDERED, SEND, WHY, WAVE, QueryTurn, linked_send_batch, missing_fields, report_kinds,
+    diagnostic_intent, resolve_query, tool_arguments, validate_request,
 )
 from models.usage import model_label, reported_usage
 from .ops_trace import query_trace, step
@@ -194,6 +194,7 @@ class OpsAgent:
                 result["summary"] += "可选时刻与批次：" + "、".join(choices) + "。"
             with step(
                 "return",
+                completion=result.get("meta", {}).get("completion"),
                 result_status=data.get("status", result["status"]),
                 stop_reason=result.get("meta", {}).get("stop_reason", turn.route["mode"]),
                 summary_source=result.get("meta", {}).get(
@@ -249,12 +250,20 @@ class OpsAgent:
         last = selected = None
         stop_reason = "clarify"
         specs = {s.name: s for s in self.registry.all_specs() if s.name in DIAGNOSTICS}
-        cutoff = "kind" in args or bool(re.search(r"截至|截止|为止|之前|最近|最后一次|最新|上一次|上一笔", text))
+        latest = r"截至|截止|为止|之前|最近|最后一次|最新|上一次|上一笔"
+        cutoff = "kind" in args or bool(re.search(latest, first))
+        # 后问的独立时间范围不能改变首问，也不能借用首问的批次代查日更。
+        independent = bool(re.search(latest, follow) or DAILY_LEARNING.search(follow))
+        # 只在明确指定单项续查时收窄工具。复合问题仍由模型根据证据选择下一步。
+        target = diagnostic_intent(follow) if follow and not re.search(r"和|以及|并|，|、|,|然后|再查", follow) else None
+        failed_followup = None
 
         def available():
             # 首次查询必须保留用户给的筛选条件。续查只能用同轮事实，不拼接两个独立的“最新”。
             choices = {}
             for name, spec in specs.items():
+                if history and target and name != target:
+                    continue
                 if name == LEARNING:
                     # 续查只沿已定位的配时批次核验采用情况，不由模型猜学习来源日。
                     if not history and "time" in args:
@@ -278,13 +287,20 @@ class OpsAgent:
 
         def execute(name):
             def call():
-                nonlocal last
+                nonlocal last, failed_followup
                 params = tool_arguments(name, scope)
-                if name == LATEST and (kinds := report_kinds(text)):
+                if name == LATEST and (kinds := report_kinds(first)):
                     params["kind"] = kinds.pop()
-                last = host._execute(name, params, turn)
-                status = (last.get("data") or {}).get("status", last["status"])
-                history[name] = {"status": status, "summary": last["summary"]}
+                previous = turn.tool, turn.arguments
+                result = host._execute(name, params, turn)
+                status = (result.get("data") or {}).get("status", result["status"])
+                history[name] = {"status": status, "summary": result["summary"]}
+                if last is not None and result["status"] != "ok":
+                    # 会话锚定最后成功查到的证据。失败调用单独留在 history 和 Trace。
+                    failed_followup = name
+                    turn.tool, turn.arguments = previous
+                else:
+                    last = result
                 return status
 
             return call
@@ -361,8 +377,11 @@ class OpsAgent:
             nonlocal stop_reason
             name = next(reversed(history))
             data = last.get("data") or {}
-            if last["status"] != "ok":
+            if failed_followup or last["status"] != "ok":
                 stop_reason = "tool_failed"
+                return
+            if independent:
+                stop_reason = "separate_scope"
                 return
             if len(history) >= MAX_TOOL_CALLS:
                 stop_reason = "tool_limit"
@@ -447,13 +466,23 @@ class OpsAgent:
         if last is None:
             last = _clarify("未能确定要查哪项，请说明要查上报、生成方案、发送、原因还是过车记录。")
         elif len(history) > 1:
-            # data 与最后一次工具调用保持一致，供会话追问使用。之前查到的证据也要交付。
-            history[next(reversed(history))]["summary"] = last["summary"]
+            # 先前工具的证据也要交付。
+            history[turn.tool]["summary"] = last["summary"]
             last["meta"]["evidence"] = history
             # 查因也会返回发送记录。同轮重复出现的证据句只展示一次。
             sentences = dict.fromkeys(
                 part for row in history.values() for part in row["summary"].split("。") if part
             )
             last["summary"] = "。".join(sentences) + "。"
+        if history and last["status"] == "ok" and (independent or failed_followup or (target and target not in history)):
+            last["meta"]["completion"] = "partial"
+            if failed_followup or target:
+                last["meta"]["pending_tool"] = failed_followup or target
+            if independent:
+                last["summary"] += "后问涉及独立时间范围，请另行指定查询日期或截止时间。"
+            else:
+                last["summary"] += "后续查证尚未完成，以上仅保留已查到的证据和查询状态。"
+                if stop_reason == "answered":
+                    stop_reason = "follow_up_incomplete"
         last["meta"]["stop_reason"] = stop_reason
         return last
