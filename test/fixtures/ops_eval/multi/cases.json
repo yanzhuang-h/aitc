@@ -1,0 +1,161 @@
+[
+  {
+    "id": "多查-四项",
+    "category": "同批多目标",
+    "source": "脱敏构造，缺学习日记录及绿波对照",
+    "input": {
+      "intent": "ops_query",
+      "request_text": "1900001 2026-11-25 08:00 先查实际发了什么，再查为什么这么发，然后查同批经验是否影响绿时，最后查这轮绿波建议"
+    },
+    "available": [
+      "c",
+      "d",
+      "s"
+    ],
+    "model": "decision_learning_wave",
+    "live_eligible": true
+  },
+  {
+    "id": "多查-绿波后经验",
+    "category": "同批多目标",
+    "source": "脱敏构造，缺学习日记录及绿波对照",
+    "input": {
+      "intent": "ops_query",
+      "request_text": "1900001 2026-11-25 08:00 先查实际发了什么，再查这轮绿波建议，最后查同批经验是否影响绿时"
+    },
+    "available": [
+      "c",
+      "d",
+      "s"
+    ],
+    "model": "wave_learning",
+    "live_eligible": true
+  },
+  {
+    "id": "多查-经验后绿波",
+    "category": "同批多目标",
+    "source": "脱敏构造，缺学习日记录及绿波对照",
+    "input": {
+      "intent": "ops_query",
+      "request_text": "1900001 2026-11-25 08:00 先查实际发了什么，再查同批经验是否影响绿时，然后查这轮绿波建议"
+    },
+    "available": [
+      "c",
+      "d",
+      "s"
+    ],
+    "model": "learning_wave",
+    "live_eligible": true
+  },
+  {
+    "id": "多查-决策后经验",
+    "category": "同批多目标",
+    "source": "脱敏构造，缺学习日记录及绿波对照",
+    "input": {
+      "intent": "ops_query",
+      "request_text": "1900001 2026-11-25 08:00 先查实际发了什么，再查为什么这么发，接着查同批经验是否影响绿时"
+    },
+    "available": [
+      "c",
+      "d",
+      "s"
+    ],
+    "model": "decision_learning",
+    "live_eligible": true
+  },
+  {
+    "id": "中断-首步早停",
+    "category": "调查中断",
+    "source": "脱敏构造，缺学习日记录及绿波对照",
+    "input": {
+      "intent": "ops_query",
+      "request_text": "1900001 2026-11-25 08:00 先查实际发了什么，再查为什么这么发，然后查同批经验是否影响绿时"
+    },
+    "available": [
+      "c",
+      "d",
+      "s"
+    ],
+    "model": "success",
+    "live_eligible": false
+  },
+  {
+    "id": "中断-跳过原因",
+    "category": "调查中断",
+    "source": "脱敏构造，缺学习日记录及绿波对照",
+    "input": {
+      "intent": "ops_query",
+      "request_text": "1900001 2026-11-25 08:00 先查实际发了什么，再查为什么这么发，最后查这轮绿波建议"
+    },
+    "available": [
+      "c",
+      "d",
+      "s"
+    ],
+    "model": "skip_decision",
+    "live_eligible": false
+  },
+  {
+    "id": "中断-第二步超时",
+    "category": "调查中断",
+    "source": "脱敏构造，缺学习日记录及绿波对照",
+    "input": {
+      "intent": "ops_query",
+      "request_text": "1900001 2026-11-25 08:00 先查实际发了什么，再查这轮绿波建议，最后查同批经验是否影响绿时"
+    },
+    "available": [
+      "c",
+      "d",
+      "s"
+    ],
+    "model": "wave_timeout",
+    "live_eligible": false
+  },
+  {
+    "id": "边界-多批",
+    "category": "范围边界",
+    "source": "脱敏构造，缺学习日记录及绿波对照",
+    "input": {
+      "intent": "ops_query",
+      "request_text": "1900001 2026-11-25 08:00 先查实际发了什么，再查为什么这么发，接着查同批经验是否影响绿时"
+    },
+    "available": [
+      "s",
+      "next"
+    ],
+    "model": "success",
+    "live_eligible": false
+  },
+  {
+    "id": "边界-跨路口",
+    "category": "范围边界",
+    "source": "脱敏构造，缺学习日记录及绿波对照",
+    "input": {
+      "intent": "ops_query",
+      "request_text": "1900001 2026-11-25 08:00 先查实际发了什么，再查另一个路口的绿波建议"
+    },
+    "available": [
+      "c",
+      "d",
+      "s"
+    ],
+    "model": "success",
+    "live_eligible": false
+  },
+  {
+    "id": "边界-跨日",
+    "category": "范围边界",
+    "source": "脱敏构造，缺学习日记录及绿波对照",
+    "input": {
+      "intent": "ops_query",
+      "request_text": "1900001 先查最新发了什么，再查2026-11-27 08:00配时依据"
+    },
+    "available": [
+      "c",
+      "d",
+      "s"
+    ],
+    "model": "success",
+    "live_eligible": false
+  }
+]
