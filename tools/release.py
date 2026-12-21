@@ -110,6 +110,11 @@ PRUNE_FILE_SUFFIXES = (".pyc", ".pyo", ".log", ".tmp", ".bak", ".egg-info")
 
 # 这些目录里的 .md 保留（tools/、legacy/ 是用户要求保留的目录）
 KEEP_MD_UNDER = {"tools", "legacy"}
+# 只保留总控运行时读取的两份资源，普通开发文档继续裁剪。
+RUNTIME_MARKDOWN = {
+    "agents/ops_prompts.md",
+    "agents/skills/aitc-timing-evidence/SKILL.md",
+}
 
 # 冒烟测试：这些模块必须能导入
 CRITICAL_IMPORTS = [
@@ -356,7 +361,7 @@ def prune(root: Path) -> list[str]:
             drop = True
         elif name.startswith("server.log") or name.startswith(".env"):
             drop = True
-        elif name.lower().endswith(".md") and top not in KEEP_MD_UNDER:
+        elif name.lower().endswith(".md") and top not in KEEP_MD_UNDER and rel.as_posix() not in RUNTIME_MARKDOWN:
             drop = True
         if drop:
             removed.append(str(rel))
@@ -374,6 +379,9 @@ def prepare_delivery(root: Path, version: str, commit: str) -> None:
         "deploy.sh", "backfill.sh", "export_experience.sh", "start.sh",
         "update_env.sh", "backfill_experience.py", "experience_review.py",
     )
+    for resource in sorted(RUNTIME_MARKDOWN):
+        if not (root / resource).is_file():
+            raise ReleaseError(f"发布包缺少 {resource}，请核对总控提示词是否已归档")
     for name in scripts:
         path = root / "tools" / name
         if not path.is_file():

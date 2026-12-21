@@ -24,6 +24,28 @@ class ReleaseWorkflowTest(TestCase):
         for name in self.scripts:
             shutil.copyfile(release.REPO / "tools" / name, self.root / "tools" / name)
 
+        for resource in release.RUNTIME_MARKDOWN:
+            dest = self.root / resource
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(release.REPO / resource, dest)
+
+    def test_only_runtime_markdown_is_kept_under_agents(self):
+        docs = ("agents/notes.md", "agents/skills/experimental/SKILL.md")
+        for name in docs:
+            path = self.root / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.touch()
+        release.prune(self.root)
+        self.assertEqual({p.relative_to(self.root).as_posix() for p in self.root.rglob("*.md")}, {
+            "agents/ops_prompts.md", "agents/skills/aitc-timing-evidence/SKILL.md",
+        })
+        for name in release.RUNTIME_MARKDOWN:
+            with self.subTest(name=name):
+                (self.root / name).unlink()
+                with self.assertRaisesRegex(release.ReleaseError, name):
+                    release.prepare_delivery(self.root, "3.0.1218.1", "a" * 40)
+                shutil.copyfile(release.REPO / name, self.root / name)
+
     def test_gate_bypasses_proxy_only_for_local_tests_and_keeps_existing_exclusions(self):
         for key, value in (("NO_PROXY", "127.*,internal.test"), ("no_proxy", "*")):
             original = {key: value, "http_proxy": "http://proxy.test"}
