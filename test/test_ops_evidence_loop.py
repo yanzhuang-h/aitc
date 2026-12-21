@@ -326,9 +326,17 @@ class EvidenceLoopTests(unittest.TestCase):
             [{"tool_name": WHY}, {"next": SEND}, {"use_summary": True}],
             f"{ROAD} {DAY} 08:00:02 先核对依据，再查同批实际发送",
         )
+        self.assertEqual(list(self.requests[0]["可用工具"]), [WHY])
+        self.assertEqual(list(self.requests[1]["可续查"]), [SEND])
         self.assertEqual([row["tool"] for row in self.calls], [WHY, SEND])
         self.assertEqual(self.calls[1]["arguments"], dict(ROUND, time="08:00:14", batch_id="B1"))
         self.assertEqual(reply["data"]["status"], "sent")
+
+    def test_model_cannot_substitute_second_question_for_explicit_first(self):
+        reply = self.ask([{"tool_name": SEND}], f"{ROAD} {DAY} 08:00 先看配时依据，再查同批实际发送")
+        self.assertEqual(reply["data"]["status"], "clarify")
+        self.assertEqual(list(self.requests[0]["可用工具"]), [WHY])
+        self.assertEqual(self.calls, [])
 
     def test_counts_and_cutoff_are_separate_evidence(self):
         decision = self.fixtures["d"]["rows"][0]

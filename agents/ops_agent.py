@@ -259,15 +259,22 @@ class OpsAgent:
         cutoff = "kind" in args or bool(re.search(latest, first))
         # 后问的独立时间范围不能改变首问，也不能借用首问的批次代查日更。
         independent = bool(re.search(latest, follow) or DAILY_LEARNING.search(follow))
-        # 只在明确指定单项续查时收窄工具。复合问题仍由模型根据证据选择下一步。
-        target = diagnostic_intent(follow) if follow and not re.search(r"和|以及|并|，|、|,|然后|再查", follow) else None
         failed_followup = None
+
+        def single_target(part):
+            # 明确的单项要求可约束选项。复合问题仍由模型根据证据选择下一步。
+            if part and not re.search(r"和|以及|并|，|、|,|然后|再查", part):
+                return diagnostic_intent(part)
+
+        start = single_target(ordered.group("first").strip(" ，,。")) if ordered else None
+        target = single_target(follow)
 
         def available():
             # 首次查询必须保留用户给的筛选条件。续查只能用同轮事实，不拼接两个独立的“最新”。
             choices = {}
+            requested = target if history else start
             for name, spec in specs.items():
-                if history and target and name != target:
+                if requested and name != requested:
                     continue
                 if name == LEARNING:
                     # 续查只沿已定位的配时批次核验采用情况，不由模型猜学习来源日。
