@@ -299,6 +299,24 @@ class QwenModelGatewayTest(unittest.TestCase):
         self.assertIsNotNone(raised.exception.__cause__)
         self.assertIsInstance(raised.exception.__cause__.__cause__, HTTPError)
 
+    def test_probe_and_chat_do_not_surface_private_service_body_or_validation_values(self):
+        gateway = ModelGateway(QwenProvider(OpenAICompatibleLLMClient(max_retries=0)))
+        for call in (gateway.check_ready, lambda: gateway.invoke_sync(_request())):
+            body = BytesIO(b"PRIVATE_UPSTREAM_BODY")
+            failure = HTTPError("http://localhost", 503, "busy", {}, body)
+            with patch("models.openai_compatible.request.urlopen", side_effect=failure), \
+                    self.assertRaises(ModelUnavailableError) as caught:
+                call()
+            self.assertTrue(body.closed)
+            self.assertEqual(caught.exception.status_code, 503)
+            self.assertNotIn("PRIVATE", str(caught.exception))
+            with patch("models.openai_compatible.request.urlopen",
+                       return_value=_Response({"error": "PRIVATE_UPSTREAM_BODY"})), \
+                    self.assertRaises(ModelResponseError) as invalid:
+                call()
+            self.assertIn("Field required", str(invalid.exception))
+            self.assertNotIn("PRIVATE", str(invalid.exception))
+
     def test_http_client_error_is_not_retried(self):
         gateway = ModelGateway(QwenProvider(OpenAICompatibleLLMClient(max_retries=2)))
         with patch("models.openai_compatible.request.urlopen",

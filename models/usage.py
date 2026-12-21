@@ -10,6 +10,8 @@ from time import perf_counter
 from urllib.parse import urlsplit
 from uuid import uuid4
 
+from .errors import is_transport_timeout
+
 BEIJING = timezone(timedelta(hours=8))
 TOKEN_KEYS = {"prompt_tokens": "input", "completion_tokens": "output", "total_tokens": "total"}
 _run = ContextVar("model_usage_run", default=None)
@@ -181,10 +183,7 @@ def model_attempt(client, number):
         yield row
     except Exception as exc:
         code = getattr(exc, "status_code", None)
-        cause = exc.__cause__
-        if code in (408, 504) or isinstance(exc, TimeoutError) or isinstance(
-            getattr(cause, "reason", cause), TimeoutError
-        ):
+        if is_transport_timeout(exc):
             row.update(status="timeout", error="timeout")
         elif isinstance(exc, ValueError):
             row.update(status="invalid_response", error="invalid_response")

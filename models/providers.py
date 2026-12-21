@@ -4,13 +4,12 @@ from collections import deque
 import json
 from threading import Lock
 from typing import Sequence
-from urllib.error import URLError
 
 from pydantic import ValidationError
 
 from .errors import (
     ModelDisabledError, ModelGatewayError, ModelResponseError,
-    ModelTimeoutError, ModelUnavailableError,
+    ModelTimeoutError, ModelUnavailableError, is_transport_timeout,
 )
 from .openai_compatible import LLMServiceError
 from .schemas import ModelListEnvelope, ModelRequest, ModelResponse
@@ -60,18 +59,12 @@ class QwenProvider:
         try:
             return function(*args, **kwargs)
         except LLMServiceError as error:
-            cause = error.__cause__
-            timed_out = (
-                error.status_code in (408, 504)
-                or isinstance(cause, TimeoutError)
-                or isinstance(cause, URLError) and isinstance(cause.reason, TimeoutError)
-            )
-            exception = ModelTimeoutError if timed_out else ModelUnavailableError
+            exception = ModelTimeoutError if is_transport_timeout(error) else ModelUnavailableError
             raise exception(str(error), status_code=error.status_code) from error
         except TimeoutError as error:
-            raise ModelTimeoutError(str(error)) from error
-        except (OSError, URLError) as error:
-            raise ModelUnavailableError(str(error)) from error
+            raise ModelTimeoutError("Model request timed out") from error
+        except OSError as error:
+            raise ModelUnavailableError("Model service unavailable") from error
         except (ValidationError, json.JSONDecodeError, UnicodeDecodeError) as error:
             raise ModelResponseError(f"Invalid model response: {error}") from error
 
