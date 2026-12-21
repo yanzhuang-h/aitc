@@ -37,22 +37,25 @@ class DataQueryTools:
         "query_round_send": "按发送时刻读取服务器发往平台的出站报文，列出方案号、各阶段时长（含零秒）及发送日志质量。查询发出的内容到此即可。",
         "diagnose_round": "按决策时间查配时计算的轮次和批次，列出候选及采纳、回退依据。同一时段有多批时返回批次供选择，可关联同批发送记录。",
     }
+    _DETAIL = {"type": "string", "enum": [SUMMARY, FULL]}
+    _PAGE = {"limit": {"type": "integer", "minimum": 1, "maximum": MAX_LIMIT}, "detail": _DETAIL}
     _TOOL_SCHEMAS = [
         {
             "name": "query_recent_runtime_data",
+            "action": "runtime.recent",
             "description": "查询指定类型的近期运行数据窗口。",
             "parameters": {
                 "type": "object",
                 "properties": {
                     "kind": {"type": "string", "description": "数据类型，例如 flow、queue、radar。"},
-                    "limit": {"type": "integer", "minimum": 1, "maximum": MAX_LIMIT},
-                    "detail": {"type": "string", "enum": [SUMMARY, FULL]},
+                    **_PAGE,
                 },
                 "required": ["kind"],
             },
         },
         {
             "name": "query_runtime_history",
+            "action": "runtime.history",
             "description": "按数据类型、路口和接收时间范围查询持久化运行记录。",
             "parameters": {
                 "type": "object",
@@ -61,32 +64,32 @@ class DataQueryTools:
                     "intersection_id": {"type": "string"},
                     "start_at": {"type": "string", "description": "ISO 8601 起始时间。"},
                     "end_at": {"type": "string", "description": "ISO 8601 结束时间。"},
-                    "limit": {"type": "integer", "minimum": 1, "maximum": MAX_LIMIT},
-                    "detail": {"type": "string", "enum": [SUMMARY, FULL]},
+                    **_PAGE,
                 },
                 "required": ["kind"],
             },
         },
         {
             "name": "query_latest_results",
+            "action": "results.latest",
             "description": "查询当前最新的路口决策结果。",
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "limit": {"type": "integer", "minimum": 1, "maximum": MAX_LIMIT},
-                    "detail": {"type": "string", "enum": [SUMMARY, FULL]},
+                    **_PAGE,
                 },
             },
         },
         {
             "name": "query_config",
+            "action": "config.get",
             "description": "查询配置；路口级配置需要提供 cross_id。",
             "parameters": {
                 "type": "object",
                 "properties": {
                     "resource": {"type": "string", "description": "配置资源名称。"},
                     "cross_id": {"type": "string"},
-                    "detail": {"type": "string", "enum": [SUMMARY, FULL]},
+                    "detail": _DETAIL,
                 },
                 "required": ["resource"],
             },
@@ -99,7 +102,7 @@ class DataQueryTools:
                 "properties": {
                     "namespace": {"type": "string"},
                     "key": {"type": "string"},
-                    "detail": {"type": "string", "enum": [SUMMARY, FULL]},
+                    "detail": _DETAIL,
                 },
             },
         },
@@ -111,13 +114,13 @@ class DataQueryTools:
                 "properties": {
                     "category": {"type": "string"},
                     "key": {"type": "string"},
-                    "limit": {"type": "integer", "minimum": 1, "maximum": MAX_LIMIT},
-                    "detail": {"type": "string", "enum": [SUMMARY, FULL]},
+                    **_PAGE,
                 },
             },
         },
         {
             "name": "generate_single_intersection_signal_timing",
+            "action": "signal.timing.single",
             "description": "调用既有 DQN_Select 算法生成单个路口的放行时间。",
             "parameters": {
                 "type": "object",
@@ -150,30 +153,8 @@ class DataQueryTools:
     def _register_tools(self) -> None:
         """把所有工具定义与处理函数注册进统一注册中心。"""
         self.register_diagnostics(self.registry, self.query_service)
-        handlers = {
-            "query_recent_runtime_data": self.query_recent_runtime_data,
-            "query_runtime_history": self.query_runtime_history,
-            "query_latest_results": self.query_latest_results,
-            "query_config": self.query_config,
-            "query_config_pool": self.query_config_pool,
-            "query_experience_pool": self.query_experience_pool,
-            "generate_single_intersection_signal_timing": self.generate_single_intersection_signal_timing,
-        }
-        actions = {
-            "query_recent_runtime_data": "runtime.recent",
-            "query_runtime_history": "runtime.history",
-            "query_latest_results": "results.latest",
-            "query_config": "config.get",
-            "generate_single_intersection_signal_timing": "signal.timing.single",
-        }
         for spec in self._TOOL_SCHEMAS:
-            self.registry.register(
-                name=spec["name"],
-                description=spec["description"],
-                parameters=spec["parameters"],
-                handler=handlers[spec["name"]],
-                action=actions.get(spec["name"]),
-            )
+            self.registry.register(**spec, handler=getattr(self, spec["name"]))
 
     def actions(self) -> dict[str, str]:
         """返回符号路由动作名到工具名的映射。"""

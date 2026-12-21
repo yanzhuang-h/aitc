@@ -1,16 +1,19 @@
 """只读工具的注册约束、stdio 发现和真实调用必须一致。"""
 
 import asyncio
+from contextvars import ContextVar
 import json
 import os
 from pathlib import Path
 import sys
+import threading
 from tempfile import TemporaryDirectory
 import unittest
 
 from jsonschema import Draft202012Validator
 from mcp import Client, StdioServerParameters
 
+from agents.mcp_server import create_mcp_server
 from agents.observation_queries import LATEST, LEARNING, MEMBER, PASSAGES, SENT
 from agents.tools import DataQueryTools
 from app.core.tool_registry import ToolRegistry
@@ -55,6 +58,33 @@ class DiagnosticContractTests(unittest.TestCase):
                        for value in ("a" * 32, "2026-11-14_flow.txt#L1")],
               [linked | {"observation_id": "2026-11-14_flow.txt#L0"}])
 
+    def test_blocking_diagnostics_run_off_loop_with_per_call_context(self):
+        tag = ContextVar("tag")
+        registry = ToolRegistry()
+        spec = next(s for s in DataQueryTools.register_diagnostics(ToolRegistry()).all_specs() if s.name == LATEST)
+
+        def lookup(cross_id):
+            return {"status": "ok", "summary": tag.get(),
+                    "data": {"cross_id": cross_id, "worker": threading.get_ident()}}
+
+        registry.register(LATEST, spec.description, spec.parameters, lookup)
+        server = create_mcp_server(registry)
+
+        async def call(road):
+            tag.set(road)
+            result = await server.call_tool(LATEST, {"cross_id": road})
+            reply = json.loads(result.content[0].text)
+            self.assertEqual(reply["summary"], road)
+            self.assertEqual(reply["data"]["cross_id"], road)
+            self.assertNotEqual(reply["data"]["worker"], threading.get_ident())
+            return reply["meta"]["trace"]["query_trace_id"]
+
+        async def run():
+            ids = await asyncio.gather(call("1700035"), call("1700036"))
+            self.assertNotEqual(*ids)
+
+        asyncio.run(run())
+
     def test_stdio_returns_clarification_without_query_or_rejects_invalid_scope(self):
         async def run(archive):
             server = StdioServerParameters(
@@ -66,6 +96,8 @@ class DiagnosticContractTests(unittest.TestCase):
                 registry = DataQueryTools.register_diagnostics(ToolRegistry())
                 self.assertIn("只读诊断", client.instructions)
                 self.assertCountEqual(schemas, registry.names())
+                denied = await client.call_tool("process_all_intersections", {"plans": {}})
+                self.assertTrue(denied.is_error)
                 for spec in registry.all_specs():
                     for keyword in ("required", "oneOf", "dependentRequired", "additionalProperties"):
                         self.assertEqual(schemas[spec.name].get(keyword), spec.parameters.get(keyword))

@@ -5,7 +5,6 @@ import json
 import os
 import re
 from time import monotonic
-from uuid import uuid4
 
 from app.core.models import ToolResponse
 from app.core.tool_registry import ToolRegistry
@@ -213,12 +212,14 @@ class OpsAgent:
             result.setdefault("meta", {})["trace"] = trace
         return result
 
-    def _execute(self, name, args, turn):
+    def _execute(self, name, args, turn, *, call_id=None):
         if name not in DIAGNOSTICS:
             raise ValueError("仅支持只读诊断工具")
-        # 续查会选择不同的工具和时间。只保留实际执行的最后一步，不从 Trace 反向取参。
+        # 工具选择可能改变查询时间，保存实际参数供会话追问使用。
         turn.tool, turn.arguments = name, dict(args)
         with step("tool", tool=name, arguments=dict(args)) as event:
+            if call_id:
+                event["tool_call_id"] = call_id
             try:
                 result = self.registry.invoke(name, args)
             except Exception as error:
@@ -238,259 +239,242 @@ class OpsAgent:
             return result
 
     def _investigate(self, text, args, turn):
-        from langchain.agents import create_agent
-        from langchain_core.language_models.chat_models import BaseChatModel
-        from langchain_core.messages import AIMessage, ToolMessage
-        from langchain_core.outputs import ChatResult, ChatGeneration
-        from langchain_core.tools import StructuredTool
-        from pydantic import ConfigDict
+        from .ops_runtime import evidence_agent
 
-        host = self
-        deadline = monotonic() + LOOP_SECONDS
-        ordered = ORDERED.search(text)
-        first = text[:ordered.end("first")].strip(" ，,。") if ordered else text
-        follow = text[ordered.end():].strip(" ，,。") if ordered else ""
-        scope = dict(args)
-        history = {}
-        last = selected = None
-        stop_reason = "clarify"
-        specs = {s.name: s for s in self.registry.all_specs() if s.name in DIAGNOSTICS}
-        latest = r"截至|截止|为止|之前|最近|最后一次|最新|上一次|上一笔"
-        cutoff = "kind" in args or bool(re.search(latest, first))
-        # 后问的独立时间范围不能改变首问，也不能借用首问的批次代查日更。
-        independent = bool(re.search(latest, follow) or DAILY_LEARNING.search(follow))
-        failed_followup = None
-
-        def single_target(part):
-            # 明确的单项要求可约束选项。复合问题仍由模型根据证据选择下一步。
-            if part and not re.search(r"和|以及|并|，|、|,|然后|再查", part):
-                return diagnostic_intent(part)
-
-        start = single_target(ordered.group("first").strip(" ，,。")) if ordered else None
-        target = single_target(follow)
-
-        def available():
-            # 首次查询必须保留用户给的筛选条件。续查只能用同轮事实，不拼接两个独立的“最新”。
-            choices = {}
-            requested = target if history else start
-            for name, spec in specs.items():
-                if requested and name != requested:
-                    continue
-                if name == LEARNING:
-                    # 续查只沿已定位的配时批次核验采用情况，不由模型猜学习来源日。
-                    if not history and "time" in args:
-                        continue
-                    if history and (not scope.get("batch_id") or not history.keys() & {SEND, SENT, WHY}):
-                        continue
-                if name in history or (history and name in (LATEST, GENERATED, SENT)):
-                    continue
-                if not history and "time" in args:
-                    # “截至 08:00 最近一次”可在更早的批次，不能替代“08:00 这一轮”。
-                    if cutoff != (name in (LATEST, SENT)):
-                        continue
-                if SENT in history and name not in (WHY, WAVE, LEARNING):
-                    continue  # 最近发送只锚定了该批，不能把截止时刻当作过车窗口。
-                params = tool_arguments(name, scope)
-                if not history and args.keys() - params.keys():
-                    continue
-                if not missing_fields(name, params):
-                    choices[name] = spec.description
-            return choices
-
-        def execute(name):
-            def call():
-                nonlocal last, failed_followup
-                params = tool_arguments(name, scope)
-                if name == LATEST and (kinds := report_kinds(first)):
-                    params["kind"] = kinds.pop()
-                previous = turn.tool, turn.arguments
-                result = host._execute(name, params, turn)
-                status = (result.get("data") or {}).get("status", result["status"])
-                history[name] = {"status": status, "summary": result["summary"]}
-                if last is not None and result["status"] != "ok":
-                    # 会话锚定最后成功查到的证据。失败调用单独留在 history 和 Trace。
-                    failed_followup = name
-                    turn.tool, turn.arguments = previous
-                else:
-                    last = result
-                return status
-
-            return call
-
-        def invoke(gateway, instructions, payload, event, *, extra_body=None):
-            event.update(model=model_label(gateway.model), provider=gateway.provider_name,
-                         role="primary" if gateway is host.gateway else "backup",
-                         invoked=False, network_attempted=False)
-            remaining = deadline - monotonic()
-            if remaining <= 0:
-                raise TimeoutError("调查超时")
-            breakers = host.breakers if host.breakers is not None else shared_breakers()
-            reply = breakers.invoke(
-                gateway,
-                ModelRequest(
-                    messages=[
-                        {"role": "system", "content": instructions},
-                        {"role": "user", "content": json.dumps(payload, ensure_ascii=False)},
-                    ],
-                    temperature=0, max_tokens=512, max_retries=0, timeout_seconds=min(8, remaining),
-                    extra_body=extra_body,
-                ),
-                event,
-            )
-            raw = reply.raw or {}
-            event["model"] = model_label(raw.get("model") or gateway.model)
-            # 返回格式损坏也可能已产生用量，先记录计数再解析模型的选择。
-            event["usage"] = reported_usage(raw.get("usage"))
-            return _parse_json_response(reply.content)
-
-        def select():
-            nonlocal selected
-            candidates = [g for g in (host.gateway, host.backup) if g is not None]
-            for index, gateway in enumerate(candidates):
-                with_backup = index + 1 < len(candidates)
-                try:
-                    with step(
-                        "model.select", degradation="try_backup" if with_backup else "clarify",
-                    ) as event:
-                        try:
-                            decision = invoke(
-                                gateway,
-                                ('用户要求分步调查。先匹配第一问的对象。发送方案指平台出站记录，过车指经过路口的车辆。'
-                                 if ordered else '') +
-                                '只能从可用工具中选择最符合问题的第一步。仅返回 {"tool_name":"工具名"}，'
-                                '不传参数。条件不够或没有适用工具时返回 {"tool_name":"clarify"}。',
-                                {"问题": first, "已给条件": sorted(args), "可用工具": initial}, event,
-                            )
-                        except Exception:
-                            # 必须在步骤结束前确定实际降级路径，避免明细把同端点冷却误记为切备。
-                            if (with_backup and (event.get("endpoint_fault") or event.get("skipped"))
-                                    and event["endpoint_id"] == endpoint_id(candidates[index + 1])):
-                                event["degradation"] = "clarify"
-                            raise
-                        name = decision.get("tool_name") if isinstance(decision, dict) else None
-                        if name == "clarify" and set(decision) == {"tool_name"}:
-                            event.update(degradation="clarify")
-                            return None
-                        if not isinstance(name, str) or name not in initial or set(decision) != {"tool_name"}:
-                            event["action_error"] = (
-                                "invalid_json" if decision is None else
-                                "unexpected_field" if isinstance(decision, dict) and set(decision) - {"tool_name"}
-                                else "unknown_tool"
-                            )
-                            raise ValueError("unknown_or_unclear_tool")
-                        selected = gateway
-                        event.update(tool=name, degradation=None)
-                        return name
-                except Exception:
-                    if event.get("degradation") == "clarify":
-                        break
-
-        def review():
-            nonlocal stop_reason
-            name = next(reversed(history))
-            data = last.get("data") or {}
-            if failed_followup or last["status"] != "ok":
-                stop_reason = "tool_failed"
-                return
-            if independent:
-                stop_reason = "separate_scope"
-                return
-            if len(history) >= MAX_TOOL_CALLS:
-                stop_reason = "tool_limit"
-                return
-            if name in (LATEST, GENERATED, MEMBER, WAVE, LEARNING):
-                # 终点工具直接交付，报文内容、来源路径和原始标识无需发给模型。
-                stop_reason = "terminal_tool"
-                return
-            linked = _link_evidence(name, data, scope)
-            choices = available() if linked else {}
-            if name == PASSAGES and not linked:
-                stop_reason = "flow_not_unique" if data.get("status") == "matched" else data["status"]
-                if data.get("verified"):
-                    last["summary"] += "如需核对是否计入，请指定唯一的 FLOW 接收标识或文件行号。"
-                return
-            summary = last["summary"] if name != PASSAGES else "该分钟有唯一可关联的过车记录。"
-            sentences = [part + "。" for part in summary.strip("。").split("。") if part]
-            try:
-                with step("model.summary", degradation="use_tool_result") as event:
-                    setting = ("AITC_OPS_SUMMARY_FORMAT" if selected is host.gateway
-                               else "AITC_OPS_FALLBACK_SUMMARY_FORMAT")
-                    structured = os.getenv(setting) == "json_schema"
-                    event["response_format"] = "json_schema" if structured else "prompt"
-                    order_size = len(sentences) if name != PASSAGES else 0
-                    instructions, extra = _summary_contract(
-                        choices, order_size, ordered=bool(ordered and len(history) == 1), structured=structured,
-                    )
-                    answer = invoke(
-                        selected, instructions,
-                        {"已查": {k: v["status"] for k, v in history.items()},
-                         "证据句": sentences, "可续查": choices, "问题": follow or text}, event, extra_body=extra,
-                    )
-                    action = _summary_action(answer, choices, order_size, event)
-                    event["action"] = action
-                    if action == "next":
-                        event.update(tool=answer["next"], degradation=None)
-                        return answer["next"]
-                    if action == "order":
-                        last["summary"] = "".join(sentences[x] for x in answer["order"])
-                        last["meta"]["summary_source"] = "model_selected_evidence"
-                    event.update(source=last["meta"]["summary_source"], degradation=None)
-                    stop_reason = "answered" if linked else data.get("status", "no_link")
-            except Exception:
-                stop_reason = "use_tool_result"  # Trace 记录具体失败，不重跑已完成的查询。
-
-        class DiagnosticModel(BaseChatModel):
-            # Cython 生成的方法与普通函数类型不同，Pydantic 不应将 bind_tools 解释为字段。
-            model_config = ConfigDict(ignored_types=(type(execute),))
-
-            @property
-            def _llm_type(self):
-                return "aitc-diagnostic-gateway"
-
-            def bind_tools(self, tools, **kwargs):
-                return self
-
-            def _generate(self, messages, stop=None, run_manager=None, **kwargs):
-                nonlocal stop_reason
-                if monotonic() >= deadline:
-                    name = None
-                    stop_reason = "deadline"
-                else:
-                    name = review() if isinstance(messages[-1], ToolMessage) else select()
-                if name and monotonic() >= deadline:
-                    stop_reason = "deadline"
-                    name = None
-                msg = AIMessage(
-                    content="", tool_calls=[{"name": name, "args": {}, "id": uuid4().hex}] if name else [],
-                )
-                return ChatResult(generations=[ChatGeneration(message=msg)])
-
-        initial = available()
-        if not initial:
+        run = _Investigation(self, text, args, turn)
+        if not run.initial:
             return _clarify("没有符合这些条件的查询，请核对路口、北京时间、批次和 FLOW 接收标识。")
-        tools = [
-            StructuredTool.from_function(execute(name), name=name, description=spec.description)
-            for name, spec in specs.items()
-        ]
-        create_agent(DiagnosticModel(), tools=tools).invoke(
-            {"messages": [{"role": "user", "content": text}]}, {"recursion_limit": 2 * MAX_TOOL_CALLS + 4}
+
+        evidence_agent(tuple(run.descriptions.items())).invoke(
+            {"messages": [{"role": "user", "content": "只读查证"}]},
+            {"recursion_limit": 2 * MAX_TOOL_CALLS + 4}, context=run,
         )
+        return run.result()
+
+
+def _single_target(part):
+    # 明确的单项要求可约束选项。复合问题仍由模型根据证据选择下一步。
+    if part and not re.search(r"和|以及|并|，|、|,|然后|再查", part):
+        return diagnostic_intent(part)
+
+
+class _Investigation:
+    """单次查询的宿主上下文。图消息只传动作与执行状态，原始业务证据留在本次查询中。"""
+
+    def __init__(self, host, text, args, turn):
+        self.host, self.text, self.args, self.turn = host, text, args, turn
+        self.deadline = monotonic() + LOOP_SECONDS
+        self.ordered = ordered = ORDERED.search(text)
+        self.first = text[:ordered.end("first")].strip(" ，,。") if ordered else text
+        self.follow = text[ordered.end():].strip(" ，,。") if ordered else ""
+        self.scope = dict(args)
+        self.history = {}
+        self.last = self.selected = self.failed_followup = None
+        self.stop_reason = "clarify"
+        self.descriptions = {s.name: s.description for s in host.registry.all_specs() if s.name in DIAGNOSTICS}
+        latest = r"截至|截止|为止|之前|最近|最后一次|最新|上一次|上一笔"
+        self.cutoff = "kind" in args or bool(re.search(latest, self.first))
+        # 后问的独立时间范围不能改变首问，也不能借用首问的批次代查日更。
+        self.independent = bool(re.search(latest, self.follow) or DAILY_LEARNING.search(self.follow))
+        self.start = _single_target(ordered.group("first").strip(" ，,。")) if ordered else None
+        self.target = _single_target(self.follow)
+        self.initial = self.available()
+
+    def next_tool(self, *, after_tool):
+        if monotonic() < self.deadline:
+            name = self.review() if after_tool else self.select()
+            if not name or monotonic() < self.deadline:
+                return name
+        self.stop_reason = "deadline"
+        return None
+
+    def available(self):
+        history, args, scope = self.history, self.args, self.scope
+        # 首次查询必须保留用户给的筛选条件。续查只能用同轮事实，不拼接两个独立的“最新”。
+        choices = {}
+        requested = self.target if history else self.start
+        for name, description in self.descriptions.items():
+            if requested and name != requested:
+                continue
+            if name == LEARNING:
+                # 续查只沿已定位的配时批次核验采用情况，不由模型猜学习来源日。
+                if not history and "time" in args:
+                    continue
+                if history and (not scope.get("batch_id") or not history.keys() & {SEND, SENT, WHY}):
+                    continue
+            if name in history or (history and name in (LATEST, GENERATED, SENT)):
+                continue
+            if not history and "time" in args:
+                # “截至 08:00 最近一次”可在更早的批次，不能替代“08:00 这一轮”。
+                if self.cutoff != (name in (LATEST, SENT)):
+                    continue
+            if SENT in history and name not in (WHY, WAVE, LEARNING):
+                continue  # 最近发送只锚定了该批，不能把截止时刻当作过车窗口。
+            params = tool_arguments(name, scope)
+            if not history and args.keys() - params.keys():
+                continue
+            if not missing_fields(name, params):
+                choices[name] = description
+        return choices
+
+    def execute(self, name, call_id):
+        turn = self.turn
+        params = tool_arguments(name, self.scope)
+        if name == LATEST and (kinds := report_kinds(self.first)):
+            params["kind"] = kinds.pop()
+        previous = turn.tool, turn.arguments
+        result = self.host._execute(name, params, turn, call_id=call_id)
+        status = (result.get("data") or {}).get("status", result["status"])
+        self.history[name] = {"status": status, "summary": result["summary"]}
+        if self.last is not None and result["status"] != "ok":
+            # 会话锚定最后成功查到的证据。失败调用单独记入本轮证据与 Trace。
+            self.failed_followup = name
+            turn.tool, turn.arguments = previous
+        else:
+            self.last = result
+        return status
+
+    def invoke(self, gateway, instructions, payload, event, *, extra_body=None):
+        event.update(model=model_label(gateway.model), provider=gateway.provider_name,
+                     role="primary" if gateway is self.host.gateway else "backup",
+                     invoked=False, network_attempted=False)
+        remaining = self.deadline - monotonic()
+        if remaining <= 0:
+            raise TimeoutError("调查超时")
+        breakers = self.host.breakers if self.host.breakers is not None else shared_breakers()
+        reply = breakers.invoke(
+            gateway,
+            ModelRequest(
+                messages=[
+                    {"role": "system", "content": instructions},
+                    {"role": "user", "content": json.dumps(payload, ensure_ascii=False)},
+                ],
+                temperature=0, max_tokens=512, max_retries=0, timeout_seconds=min(8, remaining),
+                extra_body=extra_body,
+            ),
+            event,
+        )
+        raw = reply.raw or {}
+        event["model"] = model_label(raw.get("model") or gateway.model)
+        # 返回格式损坏也可能已产生用量，先记录计数再解析模型的选择。
+        event["usage"] = reported_usage(raw.get("usage"))
+        return _parse_json_response(reply.content)
+
+    def select(self):
+        candidates = [g for g in (self.host.gateway, self.host.backup) if g is not None]
+        for index, gateway in enumerate(candidates):
+            with_backup = index + 1 < len(candidates)
+            try:
+                with step(
+                    "model.select", degradation="try_backup" if with_backup else "clarify",
+                ) as event:
+                    try:
+                        decision = self.invoke(
+                            gateway,
+                            ('用户要求分步调查。先匹配第一问的对象。发送方案指平台出站记录，过车指经过路口的车辆。'
+                             if self.ordered else '') +
+                            '只能从可用工具中选择最符合问题的第一步。仅返回 {"tool_name":"工具名"}，'
+                            '不传参数。条件不够或没有适用工具时返回 {"tool_name":"clarify"}。',
+                            {"问题": self.first, "已给条件": sorted(self.args), "可用工具": self.initial}, event,
+                        )
+                    except Exception:
+                        # 必须在步骤结束前确定实际降级路径，避免明细把同端点冷却误记为切备。
+                        if (with_backup and (event.get("endpoint_fault") or event.get("skipped"))
+                                and event["endpoint_id"] == endpoint_id(candidates[index + 1])):
+                            event["degradation"] = "clarify"
+                        raise
+                    name = decision.get("tool_name") if isinstance(decision, dict) else None
+                    if name == "clarify" and set(decision) == {"tool_name"}:
+                        event.update(degradation="clarify")
+                        return None
+                    if not isinstance(name, str) or name not in self.initial or set(decision) != {"tool_name"}:
+                        event["action_error"] = (
+                            "invalid_json" if decision is None else
+                            "unexpected_field" if isinstance(decision, dict) and set(decision) - {"tool_name"}
+                            else "unknown_tool"
+                        )
+                        raise ValueError("unknown_or_unclear_tool")
+                    self.selected = gateway
+                    event.update(tool=name, degradation=None)
+                    return name
+            except Exception:
+                if event.get("degradation") == "clarify":
+                    break
+
+    def review(self):
+        last, history = self.last, self.history
+        name = next(reversed(history))
+        data = last.get("data") or {}
+        if self.failed_followup or last["status"] != "ok":
+            self.stop_reason = "tool_failed"
+            return
+        if self.independent:
+            self.stop_reason = "separate_scope"
+            return
+        if len(history) >= MAX_TOOL_CALLS:
+            self.stop_reason = "tool_limit"
+            return
+        if name in (LATEST, GENERATED, MEMBER, WAVE, LEARNING):
+            # 终点工具直接交付，报文内容、来源路径和原始标识无需发给模型。
+            self.stop_reason = "terminal_tool"
+            return
+        linked = _link_evidence(name, data, self.scope)
+        choices = self.available() if linked else {}
+        if name == PASSAGES and not linked:
+            self.stop_reason = "flow_not_unique" if data.get("status") == "matched" else data["status"]
+            if data.get("verified"):
+                last["summary"] += "如需核对是否计入，请指定唯一的 FLOW 接收标识或文件行号。"
+            return
+        summary = last["summary"] if name != PASSAGES else "该分钟有唯一可关联的过车记录。"
+        sentences = [part + "。" for part in summary.strip("。").split("。") if part]
+        try:
+            with step("model.summary", degradation="use_tool_result") as event:
+                setting = ("AITC_OPS_SUMMARY_FORMAT" if self.selected is self.host.gateway
+                           else "AITC_OPS_FALLBACK_SUMMARY_FORMAT")
+                structured = os.getenv(setting) == "json_schema"
+                event["response_format"] = "json_schema" if structured else "prompt"
+                order_size = len(sentences) if name != PASSAGES else 0
+                instructions, extra = _summary_contract(
+                    choices, order_size, ordered=bool(self.ordered and len(history) == 1), structured=structured,
+                )
+                answer = self.invoke(
+                    self.selected, instructions,
+                    {"已查": {k: v["status"] for k, v in history.items()},
+                     "证据句": sentences, "可续查": choices, "问题": self.follow or self.text}, event, extra_body=extra,
+                )
+                action = _summary_action(answer, choices, order_size, event)
+                event["action"] = action
+                if action == "next":
+                    event.update(tool=answer["next"], degradation=None)
+                    return answer["next"]
+                if action == "order":
+                    last["summary"] = "".join(sentences[x] for x in answer["order"])
+                    last["meta"]["summary_source"] = "model_selected_evidence"
+                event.update(source=last["meta"]["summary_source"], degradation=None)
+                self.stop_reason = "answered" if linked else data.get("status", "no_link")
+        except Exception:
+            self.stop_reason = "use_tool_result"  # Trace 记录具体失败，不重跑已完成的查询。
+
+    def result(self):
+        last, history = self.last, self.history
+        target, failed_followup = self.target, self.failed_followup
+        stop_reason = self.stop_reason
         if last is None:
             last = _clarify("未能确定要查哪项，请说明要查上报、生成方案、发送、原因还是过车记录。")
         elif len(history) > 1:
             # 先前工具的证据也要交付。
-            history[turn.tool]["summary"] = last["summary"]
+            history[self.turn.tool]["summary"] = last["summary"]
             last["meta"]["evidence"] = history
             # 查因也会返回发送记录。同轮重复出现的证据句只展示一次。
             sentences = dict.fromkeys(
                 part for row in history.values() for part in row["summary"].split("。") if part
             )
             last["summary"] = "。".join(sentences) + "。"
-        if history and last["status"] == "ok" and (independent or failed_followup or (target and target not in history)):
+        if history and last["status"] == "ok" and (self.independent or failed_followup or (target and target not in history)):
             last["meta"]["completion"] = "partial"
             if failed_followup or target:
                 last["meta"]["pending_tool"] = failed_followup or target
-            if independent:
+            if self.independent:
                 last["summary"] += "后问涉及独立时间范围，请另行指定查询日期或截止时间。"
             else:
                 last["summary"] += "后续查证尚未完成，以上仅保留已查到的证据和查询状态。"

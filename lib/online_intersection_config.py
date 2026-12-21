@@ -13,7 +13,7 @@ import copy
 import os
 from contextlib import nullcontext
 
-from lib._local_json_store import read_json_object, write_json_object
+from lib._local_json_store import read_json_object, unique_keys, write_json_object
 from lib.data_ANS.experience_pool import pool_update_lock as file_update_lock
 
 
@@ -73,17 +73,10 @@ def load_online_overrides():
         return {}
 
 
-def _unique_keys(pairs):
-    data = dict(pairs)
-    if len(data) != len(pairs):
-        raise ValueError("duplicate JSON key")
-    return data
-
-
 def _read_for_api():
     # 更新和删除都会重写全表。逐口校验但保留原字段，避免覆盖其他路口的配置。
     try:
-        data = read_json_object(ONLINE_CONFIG_PATH, object_pairs_hook=_unique_keys)
+        data = read_json_object(ONLINE_CONFIG_PATH, object_pairs_hook=unique_keys)
         for cross_id, rows in data.items():
             if _normalize_cross_id(cross_id) != cross_id:
                 raise ValueError("invalid Cross_id")

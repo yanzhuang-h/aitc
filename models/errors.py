@@ -25,3 +25,10 @@ class ModelRequestError(ModelGatewayError):
 
 class ModelResponseError(ModelGatewayError):
     """服务响应不是约定的 JSON/文本结构。"""
+
+
+def is_transport_timeout(error: Exception) -> bool:
+    """网关与用量记录共用同一判定。urllib 可能把 socket 超时包在 URLError.reason。"""
+    cause = error.__cause__
+    return (getattr(error, "status_code", None) in (408, 504) or isinstance(error, TimeoutError)
+            or isinstance(getattr(cause, "reason", cause), TimeoutError))

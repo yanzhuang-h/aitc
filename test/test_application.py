@@ -69,6 +69,34 @@ class ApplicationTest(unittest.TestCase):
         self.assertFalse(app._llm_probe.is_alive())
         self.assertEqual(llm.checked, 1)
 
+    def test_probe_logging_uses_endpoint_id_and_never_exposes_connection_details(self):
+        import traceback
+        from models.usage import endpoint_id
+        from models.openai_compatible import LLMServiceError
+        from models import ModelUnavailableError
+
+        client = _LLMClient()
+        client.base_url = "https://private-probe@example.org/v1?secret=private-probe"
+        app = AITCApplication(
+            config_sync_manager=_Component(), http_server=_Component(), tcp_server=_Component(),
+            decision_pipeline=_Pipeline(), prediction_scheduler=_Component(), decision_interval=1,
+            llm_client=client, llm_required=True,
+        )
+        app.logger = Mock()
+        app._check_llm_ready()
+        self.assertNotIn("private-probe", str(app.logger.info.call_args_list))
+        self.assertIn(endpoint_id(client), str(app.logger.info.call_args_list))
+        client.list_models = Mock(side_effect=LLMServiceError("private-probe", status_code=503))
+        try:
+            app._check_llm_ready()
+        except RuntimeError as error:
+            self.assertIsInstance(error.__cause__, ModelUnavailableError)
+            self.assertEqual(error.__cause__.status_code, 503)
+            self.assertNotIn("private-probe", traceback.format_exc())
+        else:
+            self.fail("必需模型不可用时应拒绝启动")
+        self.assertNotIn("private-probe", str(app.logger.error.call_args_list))
+
     def test_llm_unavailable_warns_but_starts(self):
         config, http, tcp, scheduler, pipeline = _Component(), _Component(), _Component(), _Component(), _Pipeline()
         llm = _LLMClient(ok=False)

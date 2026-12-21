@@ -29,6 +29,15 @@ class ToolRegistryTest(unittest.TestCase):
         self.assertEqual(schemas[0]["description"], "回显测试工具")
         self.assertIn("properties", schemas[0]["parameters"])
 
+    def test_registration_isolates_shared_nested_schema(self) -> None:
+        shape = {"properties": {"value": {"enum": [1, 2]}}}
+        self.registry.register("first", "共用", shape, _handler)
+        self.registry.register("second", "共用", shape, _handler)
+        shape["properties"]["value"]["enum"].append(3)
+        first, second = self.registry.all_specs()[1:]
+        first.parameters["properties"]["value"]["enum"].append(4)
+        self.assertEqual(second.parameters["properties"]["value"]["enum"], [1, 2])
+
     def test_invoke_calls_handler_with_arguments(self) -> None:
         result = self.registry.invoke("echo", {"value": 42})
         self.assertEqual(result["status"], "ok")

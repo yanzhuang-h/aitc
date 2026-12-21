@@ -4,9 +4,8 @@ from dataclasses import dataclass, field
 from datetime import date, datetime
 import re
 
-from datahub.flow_index import FLOW_ID
 from .observation_queries import (
-    BJ, FIELDS, GENERATED, KINDS, LATEST, LEARNING, MEMBER, PASSAGES, RECORD, SENT, TOOLS, archive_limit,
+    BJ, FIELDS, GENERATED, KINDS, LATEST, LEARNING, MEMBER, PASSAGES, SENT, TOOLS, archive_limit,
 )
 from .ops_memory import pending_fields
 from .ops_time import normalize_time
@@ -424,7 +423,7 @@ def _follow_up(previous, text, args, name, route):
 
 def missing_fields(name, args):
     if name in TOOLS:
-        if args.get("cross_id") is not None and not re.fullmatch(r"[0-9]{1,16}", str(args["cross_id"])):
+        if args.get("cross_id") is not None and not re.fullmatch(FIELDS["cross_id"]["pattern"], str(args["cross_id"])):
             raise ValueError("请提供数字路口编号")
         required = TOOLS[name][2]
         if name == LEARNING and args.get("all_roads") and args.get("batch_id"):
@@ -494,7 +493,7 @@ def validate_request(body, known):
                     raise ValueError
             except ValueError:
                 raise ValueError("请提供有效日期 YYYY-MM-DD") from None
-    if body.get("time") is not None and not re.fullmatch(r"(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d)?", body["time"]):
+    if body.get("time") is not None and not re.fullmatch(FIELDS["time"]["pattern"], body["time"]):
         raise ValueError("请提供有效北京时间 HH:MM 或 HH:MM:SS")
     if body.get("kind") is not None and body["kind"] not in KINDS:
         raise ValueError("不支持的报文类型")
@@ -506,10 +505,10 @@ def validate_request(body, known):
         if body.get(key) is not None and not re.fullmatch(FIELDS[key]["pattern"], body[key]):
             raise ValueError("请核对路口编号或批次 ID。")
     review = body.get("review_id")
-    if review is not None and (".." in review or not re.fullmatch(FIELDS["review_id"]["pattern"], review)):
+    if review is not None and not re.fullmatch(FIELDS["review_id"]["pattern"], review):
         raise ValueError("请核对复核任务编号。")
     obs = body.get("observation_id")
-    if obs is not None and not (FLOW_ID.fullmatch(obs) or RECORD.fullmatch(obs)):
+    if obs is not None and not re.fullmatch(FIELDS["observation_id"]["pattern"], obs):
         raise ValueError("请核对 FLOW 标识或文件行号。")
 
 

@@ -163,7 +163,7 @@ class TcpRuntimeServer(LoggingMixin):
         try:
             payload = json.loads(line)
         except json.JSONDecodeError as error:
-            self._error("JSON Decode Error: %s, Data: %s", error, line)
+            self._error("JSON Decode Error: line %d column %d", error.lineno, error.colno)
             return
 
         if isinstance(payload, (dict, list)):

@@ -48,6 +48,11 @@ class PredictionSchedulerTest(unittest.TestCase):
             [job[2]["id"] for job in registered.jobs],
             ["flow_prediction", "queue_prediction"],
         )
+        for _, trigger, settings in registered.jobs:
+            self.assertEqual(trigger, "cron")
+            self.assertEqual((settings["hour"], settings["minute"]), (3, 5))
+            self.assertEqual(settings["misfire_grace_time"], 300)
+            self.assertTrue(settings["replace_existing"])
         self.assertEqual(registered.shutdown_calls, [{"wait": False}])
 
 
