@@ -3,8 +3,11 @@
 在版本目录执行：
   python tools/backfill_experience.py
   python tools/backfill_experience.py --apply
-  python tools/backfill_experience.py --start 2026-11-09 --end 2026-11-15 --roads 19 --apply
+  python tools/backfill_experience.py --auto --apply
+  python tools/backfill_experience.py --start 2026-11-09 --end 2026-11-15 --roads tongzhou --apply
 
+--auto 按实际文件发现今天以前的来源日。断档、缺件或待重建时报告问题并继续检查后续日期。
+只补实际发现的区间。若历史止于昨天以前，单独提示最晚通过检查的来源日。
 默认只预览。--apply 沿用自动日更的首尾检查，缺件、未收齐或读取失败时跳过该日。
 已有次日文件时，补取事件时间落在来源日的迟到记录，共用日更去重规则。
 --force 仅复查日记录。已入池后才补齐的样本须从保留基表按日期顺序重建。
@@ -17,6 +20,7 @@ import datetime as dt
 import json
 import os
 import sys
+import time
 from pathlib import Path
 
 
@@ -43,6 +47,40 @@ def _date_range(parser, args):
     return start, end
 
 
+def _discover_dates(runtime, today):
+    """只取实际存在的来源日。取并集才能报告单侧到档，不能给断档补造任务。"""
+    paths = runtime._run_paths(today)
+    days = set()
+    for kind in ("flow", "extend"):
+        directory = paths[kind].parent
+        found = set()
+        if directory.exists():
+            for path in directory.iterdir():
+                if not path.name.endswith(f"_{kind}.txt"):
+                    continue
+                try:
+                    day = dt.date.fromisoformat(path.name[:10])
+                except ValueError:
+                    continue
+                if day < today and path.name == f"{day}_{kind}.txt" and path.is_file():
+                    found.add(day)
+        span = f"{min(found)} ~ {max(found)}" if found else "无历史文件"
+        print(f"{kind.upper()} 目录: {directory}（{span}，共{len(found)}天）")
+        days.update(found)
+    return sorted(days)
+
+
+def _report_gaps(days):
+    missing = 0
+    delta = dt.timedelta(days=1)
+    for left, right in zip(days, days[1:]):
+        count = (right - left).days - 1
+        if count:
+            print(f"历史断档: {left + delta} ~ {right - delta}，共{count}天缺少 FLOW 和 EXTEND，跳过。")
+            missing += count
+    return missing
+
+
 def _road_ids(value, root):
     from lib.intersection_strategy import PLATFORM_PHASE_ROAD_IDS
     from lib.road_groups import TONGZHOU
@@ -57,9 +95,31 @@ def _road_ids(value, root):
     return sorted({item.strip() for item in value.split(",") if item.strip()})
 
 
+def _report_blockers(report, *, auto):
+    status = str(report.get("status", ""))
+    if report.get("queue_error_roads"):
+        print(f"  排队记录异常，暂缓路口: {','.join(report['queue_error_roads'])}")
+    missing_crosses = report.get("missing_crosses", [])
+    rebuild_roads = report.get("rebuild_required_roads", [])
+    unverified = report.get("unverified_history_roads", [])
+    if unverified:
+        print(f"  旧日记录无配置指纹，新出现的样本未写入，需核对历史配置: {','.join(unverified)}")
+    if auto and report.get("historical_config_unverified"):
+        print("  原始日志缺失，无法核实历史采样配置，请恢复来源文件后复核。")
+    if rebuild_roads:
+        print(f"  需要顺序重建的路口: {','.join(rebuild_roads)}")
+        print("  请从受影响日期之前的基表和样本池副本按日期顺序重建，--force 不会补入这些样本。")
+    if missing_crosses:
+        print(f"  跳过缺配置路口: {','.join(missing_crosses)}")
+    if auto and (unverified or report.get("historical_config_unverified")):
+        return True
+    return status.startswith("skipped") or bool(missing_crosses or rebuild_roads or report.get("queue_error_roads"))
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description="按日期区间补跑在线经验池（默认最近7个完整日）")
     parser.add_argument("--root", default=".", help="版本目录，配置相对路径以此为基准")
+    parser.add_argument("--auto", action="store_true", help="按 FLOW 和 EXTEND 日志自动查找今天以前的所有来源日")
     parser.add_argument("--start", type=dt.date.fromisoformat, help="起始日期 YYYY-MM-DD")
     parser.add_argument("--end", type=dt.date.fromisoformat, help="结束日期 YYYY-MM-DD")
     parser.add_argument("--days", type=int, help="最近完整天数，默认7，不含当天")
@@ -69,7 +129,12 @@ def main(argv=None) -> int:
     parser.add_argument("--force", action="store_true", help="锁内复查日记录，已入池样本仍去重")
     parser.add_argument("--apply", action="store_true", help="实际执行（默认只预览）")
     args = parser.parse_args(argv)
-    start, end = _date_range(parser, args)
+    if args.auto:
+        if any(value is not None for value in (args.start, args.end, args.days)):
+            parser.error("--auto 不能与 --days、--start 或 --end 混用")
+    else:
+        start, end = _date_range(parser, args)
+        days = _dates(start, end)
     if args.min_samples < 1:
         parser.error("--min-samples必须大于0")
 
@@ -100,19 +165,36 @@ def main(argv=None) -> int:
     print(f"范围: 共{len(roads)}个，通州{len(selected & TONGZHOU)}个，"
           f"其他平台路口{len(selected & other_platform_roads)}个，"
           f"其他路口{len(selected - TONGZHOU - other_platform_roads)}个")
+    skipped = False
+    if args.auto:
+        started = time.monotonic()
+        today = dt.date.today()
+        try:
+            days = _discover_dates(runtime, today)
+        except OSError as exc:
+            print(f"读取历史日志目录失败: {exc}")
+            return 1
+        if not days:
+            print("未找到今天以前的 FLOW 或 EXTEND 历史文件，无法补训。")
+            return 1
+        start, end = days[0], days[-1]
+        print(f"历史来源日: 最早 {start}，最晚 {end}，共{len(days)}天，不含今天及未来日期。")
+        skipped = bool(_report_gaps(days))
+        available = 0
+        latest_available = None
     print(f"日期: {start} ~ {end}，最小样本: {args.min_samples}")
     print(f"发布运行表: {table}")
     print(f"版本清单: {ExperienceReleaseSettings().active_manifest_path}")
     if read_table != table:
         print(f"注意：分配器实际读取另一份表: {read_table}")
 
-    skipped = False
     source_issue_labels = {"missing": "缺文件", "incomplete": "未收齐", "unreadable": "无法读取"}
-    for day in _dates(start, end):
+    for index, day in enumerate(days, 1):
         paths = runtime._run_paths(day)
         previous = runtime._existing_terminal_manifest(paths, target_road_ids=roads)
         reuse = previous and not args.force and previous["status"] != "skipped_missing_source_data"
-        pending = None if reuse else runtime._source_pair_status(paths, day)
+        # 自动扫描即使能复用旧记录，也要报告当前缺件或截断的来源日。
+        pending = runtime._source_pair_status(paths, day) if args.auto or not reuse else None
         input_check = "复用已有日记录" if reuse else "通过首尾检查"
         if reuse and previous.get("historical_config_unverified"):
             input_check = "仅能复用历史结果，原始日志缺失，未核验当时配置"
@@ -122,16 +204,29 @@ def main(argv=None) -> int:
                 for key, label in source_issue_labels.items() if key in pending
             )
             input_check = f"待收齐（{details}）"
-        print(f"[{day}] 自动补跑预检={input_check} "
-              f"记录={previous.get('status') if previous else '待检查'}")
-        if not args.apply:
-            continue
+        progress = f"[{index}/{len(days)}] " if args.auto else ""
+        print(f"{progress}[{day}] 自动补跑预检={input_check} "
+              f"记录={previous.get('status') if previous else '待检查'}", flush=args.auto)
         if pending:
-            skipped = True
-            print("  本日未处理，补齐 FLOW 和 EXTEND 后再执行。")
+            if args.apply or args.auto:
+                skipped = True
+                print("  本日未处理，补齐 FLOW 和 EXTEND 后再执行。")
             continue
+        if args.auto:
+            available += 1
+            latest_available = day
+        if not args.apply:
+            if args.auto and previous:
+                skipped |= _report_blockers(previous, auto=True)
+            continue
+        day_started = time.monotonic()
         report = runtime.run_experience_pool_day(day, recheck=args.force)
         status = str(report.get("status", ""))
+        outcome = runtime._run_execution_summary(report)
+        if args.auto:
+            outcome_status = outcome.get("status", status)
+            label = runtime._CATCHUP_PROGRESS_LABELS.get(outcome_status, outcome_status)
+            print(f"  {label}，本日耗时 {time.monotonic() - day_started:.1f} 秒", flush=True)
         if status == "waiting_stable_learning_configuration":
             skipped = True
             print("  扫描期间采样配置有变化，未写入经验，请使用稳定配置重试。")
@@ -151,12 +246,7 @@ def main(argv=None) -> int:
             else:
                 print("  锁内复查发现日志未收齐，本日未处理。")
             continue
-        if report.get("queue_error_roads"):
-            skipped = True
-            print(f"  排队记录异常，暂缓路口: {','.join(report['queue_error_roads'])}")
-        missing_crosses = report.get("missing_crosses", [])
-        rebuild_roads = report.get("rebuild_required_roads", [])
-        skipped |= status.startswith("skipped") or bool(missing_crosses or rebuild_roads)
+        skipped |= _report_blockers(report, auto=args.auto)
         if report.get("source_day_changed") and not report.get("report_reused"):
             print(f"  来源日补档，已复核: {','.join(report['source_day_changed']).upper()}")
         if report.get("learning_input_changed") and not report.get("report_reused"):
@@ -165,14 +255,6 @@ def main(argv=None) -> int:
                          if road in selected and item["status"] == "missing_lane_mapping"]
         if missing_lanes:
             print(f"  检测器已登记但对应车道均缺映射，无法采样: {','.join(missing_lanes)}")
-        if report.get("unverified_history_roads"):
-            print(f"  旧日记录无配置指纹，新出现的样本未写入，需核对历史配置: {','.join(report['unverified_history_roads'])}")
-        if rebuild_roads:
-            print(f"  需要顺序重建的路口: {','.join(rebuild_roads)}")
-            print("  请从受影响日期之前的基表和样本池副本按日期顺序重建，--force 不会补入这些样本。")
-        if missing_crosses:
-            print(f"  跳过缺配置路口: {','.join(missing_crosses)}")
-        outcome = runtime._run_execution_summary(report)
         print(f"  status={outcome.get('status', status)} candidates={report.get('candidate_count', 0)} "
               f"table_updated={outcome.get('table_updated', False)}")
         if report.get("next_day_input") and not report.get("report_reused"):
@@ -194,6 +276,13 @@ def main(argv=None) -> int:
         if paths["run_manifest"].is_file():
             print(f"  已有日记录: {paths['run_manifest']}")
 
+    if args.auto:
+        print(f"自动扫描完成，{len(days)}个来源日中{available}天通过首尾检查，合计耗时 {time.monotonic() - started:.1f} 秒。")
+        yesterday = today - dt.timedelta(days=1)
+        if latest_available is None:
+            print("无可用的完整来源日，请核对 FLOW 和 EXTEND 文件。")
+        elif latest_available < yesterday:
+            print(f"注意：通过首尾检查的最晚来源日为 {latest_available}，未覆盖昨天 {yesterday}，请核对日志截止日。")
     if args.apply:
         data = json.loads(table.read_text(encoding="utf-8-sig")) if table.is_file() else {}
         print(f"经验表: {table}（{len(data)}个路口）")
