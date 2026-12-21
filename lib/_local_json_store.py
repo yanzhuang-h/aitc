@@ -3,6 +3,13 @@ import os
 import tempfile
 
 
+def unique_keys(pairs):
+    data = dict(pairs)
+    if len(data) != len(pairs):
+        raise ValueError("duplicate JSON key")
+    return data
+
+
 def read_json_object(path, *, object_pairs_hook=None, required=False):
     # exists() 也会在无权限或软链接断开时返回 False，不能据此新建空表。
     try:

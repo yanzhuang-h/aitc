@@ -12,7 +12,7 @@ from threading import Lock
 from models.usage import BEIJING
 
 STEP_FIELDS = (
-    "name", "status", "elapsed_ms", "tool", "mode", "planner", "model", "role", "http_status",
+    "name", "status", "elapsed_ms", "tool", "mode", "planner", "tool_call_id", "model", "role", "http_status",
     "network_attempted", "breaker_state", "probe", "error", "action_error", "degradation",
     "result_status", "stop_reason", "completion", "summary_source", "run_status", "table_updated",
     "requires_chronological_rebuild", "source_count", "lookup_modes", "kind",
