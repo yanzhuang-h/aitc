@@ -2,6 +2,7 @@
 
 from contextlib import closing
 from hashlib import sha256
+from importlib import import_module
 import logging
 import os
 from pathlib import Path
@@ -37,7 +38,7 @@ def local_session(*, archive: Path, db: Path, ttl_seconds: int, token_env: str):
     if db.is_relative_to(archive) or db.suffix not in {".sqlite3", ".db"} or (db.exists() and not db.is_file()):
         raise ValueError("会话库须是归档目录以外的独立 .sqlite3 或 .db 文件")
     try:
-        import sqlite3
+        sqlite3 = import_module("sqlite3")
     except ImportError:
         raise ValueError("本机会话试用需要 Python SQLite 支持") from None
     if db.exists():

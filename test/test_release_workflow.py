@@ -1,10 +1,13 @@
 """只核对部署脚本与交付元数据，不运行部署或生成发布包。"""
 
 import json
+import os
 from pathlib import Path
 import shutil
 from tempfile import TemporaryDirectory
 from unittest import TestCase
+from unittest.mock import patch
+from urllib.request import proxy_bypass_environment
 
 from tools import release
 
@@ -20,6 +23,19 @@ class ReleaseWorkflowTest(TestCase):
         (self.root / "tools").mkdir()
         for name in self.scripts:
             shutil.copyfile(release.REPO / "tools" / name, self.root / "tools" / name)
+
+    def test_gate_bypasses_proxy_only_for_local_tests_and_keeps_existing_exclusions(self):
+        for key, value in (("NO_PROXY", "127.*,internal.test"), ("no_proxy", "*")):
+            original = {key: value, "http_proxy": "http://proxy.test"}
+            with self.subTest(key=key), patch.dict(os.environ, original, clear=True):
+                env = release._test_environment(self.root)
+                self.assertEqual(os.environ[key], value)
+                self.assertEqual(env["http_proxy"], os.environ["http_proxy"])
+                self.assertEqual(env["no_proxy"], env["NO_PROXY"])
+                self.assertEqual(env["no_proxy"], "*" if value == "*" else value + ",localhost,127.0.0.1")
+                for host in ("127.0.0.1:18200", "localhost", "internal.test", "external.test"):
+                    bypass = proxy_bypass_environment(host, {"no": env["no_proxy"]})
+                    self.assertEqual(bypass, host != "external.test" or value == "*")
 
     def test_deployment_scripts_survive_pruning_and_stay_outside_compilation(self):
         release.prune(self.root)

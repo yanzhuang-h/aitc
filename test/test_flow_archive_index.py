@@ -12,6 +12,7 @@ from unittest.mock import patch
 
 from datahub import flow_index
 from datahub.archive import read_rows
+from datahub.archive_index import index_status
 from datahub.flow_index import build_index, indexed_lines
 from tools.index_flow_archive import main
 
@@ -62,6 +63,7 @@ class FlowArchiveIndexTests(unittest.TestCase):
     def test_missing_sqlite_support_does_not_disable_queries(self):
         build_index(self.source, self.directory)
         with patch.dict(sys.modules, {"sqlite3": None}):
+            self.assertEqual(index_status(self.source, "flow")["state"], "sqlite_unavailable")
             self.assertIsNone(indexed_lines(self.source, 1))
             self.assertEqual(self.rows(1), ([1, 3, 4, 5], "read_ok"))
 

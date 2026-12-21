@@ -301,9 +301,18 @@ class ConfigApiTestCase(unittest.TestCase):
 
     def test_online_config_io_errors_are_not_a_missing_file(self):
         self.online_path.write_bytes(b'{"1100308":[]}')
-        with mock.patch("builtins.open", side_effect=PermissionError("denied")):
+        # 编译后 open 可能已被绑定，在配置读取边界注入权限错误。
+        with mock.patch.object(online_intersection_config, "read_json_object",
+                               side_effect=PermissionError("denied")) as reader:
             self._assert_online_unreadable()
+            reader.assert_called()
         self.assertEqual(self.online_path.read_bytes(), b'{"1100308":[]}')
+
+    def test_online_config_directory_is_not_a_missing_file(self):
+        # 真实 I/O 错误，root 环境下同样可复现。
+        self.online_path.mkdir()
+        self._assert_online_unreadable()
+        self.assertTrue(self.online_path.is_dir())
 
     def test_online_config_broken_link_is_not_a_first_install(self):
         self.online_path.symlink_to(self.online_path.with_suffix(".missing"))

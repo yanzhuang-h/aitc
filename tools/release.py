@@ -76,7 +76,11 @@ WRAPPER_TEMPLATE = '''"""入口包装：实现已编译为 {impl}。
 import sys
 from pathlib import Path
 
-_ROOT = Path(__file__).resolve().parents[{depth}]
+_ENTRY = Path(__file__).resolve()
+_ROOT = _ENTRY.parents[{depth}]
+# 直接执行脚本时去掉入口子目录，避免 agents/tools.so 遮蔽项目的 tools 包。
+if __name__ == "__main__" and sys.path and sys.path[0] == str(_ENTRY.parent):
+    sys.path.pop(0)
 if str(_ROOT) not in sys.path:
     sys.path.insert(0, str(_ROOT))
 
@@ -707,6 +711,17 @@ def cleanup_test_leftovers(root: Path) -> None:
         shutil.rmtree(cache, ignore_errors=True)
 
 
+def _test_environment(root: Path) -> dict:
+    env = dict(os.environ, PYTHONPATH=str(root))
+    env.pop("PYTHONHOME", None)
+    # urllib 不将 127.* 识别为通配符。本机测试直连，保留其他地址的代理配置。
+    bypass = env.get("no_proxy", env.get("NO_PROXY", ""))
+    if bypass.strip() != "*":
+        bypass = (bypass + ",localhost,127.0.0.1").lstrip(",")
+    env["no_proxy"] = env["NO_PROXY"] = bypass
+    return env
+
+
 def run_test_gate(root: Path) -> dict:
     """把仓库测试套件跑在编译产物上：只靠 import 冒烟发现不了语义差异。"""
     step("7/8 回归测试（编译产物）")
@@ -725,8 +740,7 @@ def run_test_gate(root: Path) -> dict:
     target = root / "test"
     shutil.rmtree(target, ignore_errors=True)
     shutil.copytree(tests_src, target)
-    env = dict(os.environ, PYTHONPATH=str(root))
-    env.pop("PYTHONHOME", None)
+    env = _test_environment(root)
     started = time.time()
     try:
         proc = subprocess.run(

@@ -224,6 +224,7 @@ class OpsAgent:
         from langchain_core.messages import AIMessage, ToolMessage
         from langchain_core.outputs import ChatResult, ChatGeneration
         from langchain_core.tools import StructuredTool
+        from pydantic import ConfigDict
 
         host = self
         deadline = monotonic() + LOOP_SECONDS
@@ -384,6 +385,9 @@ class OpsAgent:
                 stop_reason = "use_tool_result"  # Trace 记录具体失败，不重跑已完成的查询。
 
         class DiagnosticModel(BaseChatModel):
+            # Cython 生成的方法与普通函数类型不同，Pydantic 不应将 bind_tools 解释为字段。
+            model_config = ConfigDict(ignored_types=(type(execute),))
+
             @property
             def _llm_type(self):
                 return "aitc-diagnostic-gateway"
