@@ -192,7 +192,7 @@ def _fields(body, text, name, route):
     return fields, None
 
 
-ORDERED = re.compile(r"先.+(?:然后|接着|再(?:查|看|核|确|追))")
+ORDERED = re.compile(r"先(?P<first>.+?)(?:然后|接着|再(?=查|看|核|确|追))")
 
 
 def diagnostic_intent(text):

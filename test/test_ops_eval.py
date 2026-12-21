@@ -22,6 +22,16 @@ class OpsEvaluationTest(unittest.TestCase):
                     self.assertEqual(code_provenance(Path(directory)), (expected, None))
             git.assert_not_called()
 
+    def test_loop_checks_are_separate_from_the_frozen_suite(self):
+        with tempfile.TemporaryDirectory() as directory:
+            out = Path(directory)
+            report = run(out, loop=True)
+            self.assertEqual(report["stats"]["correct"], [4, 4])
+            self.assertEqual(report["stats"]["unsupported_cause"], [0, 2])
+            self.assertEqual(report["cases"]["入口-单查"]["model_calls"], 0)
+            self.assertTrue((out / "loop/latest.json").exists())
+            self.assertFalse((out / "latest.json").exists())
+
     def test_frozen_cases_and_diff(self):
         with tempfile.TemporaryDirectory() as directory:
             out = Path(directory)

@@ -15,6 +15,7 @@ from unittest.mock import patch
 from urllib.request import Request, urlopen
 
 from agents.harness import AgentHarness
+from agents.observation_queries import LEARNING
 from agents.ops_agent import OpsAgent, SEND, WHY
 from models import ModelGateway
 from models.schemas import ModelResponse
@@ -35,6 +36,8 @@ STEPS = {
     "tool_fail": [SEND],
     "follow": [SEND, "follow", "summary"],
     "success": [SEND, "summary"],
+    "check_learning": [SEND, "learning"],
+    "daily": [LEARNING],
 }
 
 
@@ -54,6 +57,7 @@ class ScriptedProvider:
         text = {
             "summary": {"use_summary": True},
             "follow": {"next": WHY},
+            "learning": {"next": LEARNING},
             "write": {"tool_name": "green_wave.update"},
         }.get(word, {"tool_name": word})
         return ModelResponse(
@@ -105,7 +109,7 @@ def grade(case, rule, response):
     calls = [s for s in steps if s["name"] == "tool"]
     model = [s for s in steps if s["name"].startswith("model.")]
     for request_key in ("cross_id", "date", "time"):
-        if status not in ("clarify", "error"):
+        if status not in ("clarify", "error") and not rule.get("sequence"):
             assertions[request_key] = data.get(request_key) == case["input"][request_key]
     if case["input"]["intent"] == SEND or (calls and all(s["tool"] == SEND for s in calls)):
         assertions["stop_after_send"] = all(
@@ -136,6 +140,17 @@ def grade(case, rule, response):
             ("model.summary", "ok"),
         ],
     }
+    if rule.get("sequence"):
+        assertions["tool_sequence"] = [s["tool"] for s in calls] == rule["sequence"]
+        if "batch_id" in rule:
+            assertions["same_batch"] = bool(calls) and calls[0].get("batch_id") == rule["batch_id"] and all(
+                s["arguments"].get("batch_id") == rule["batch_id"] for s in calls[1:]
+            )
+        assertions["grounded_answer"] = all(t in response.get("summary", "") for t in rule["phrases"])
+        assertions["model_stages"] = all(s["status"] == "ok" and not s.get("degradation") for s in model)
+        if not case["id"].startswith("入口"):
+            assertions["expected_tool"] = bool(calls) and calls[0]["tool"] == rule["sequence"][0]
+            assertions["summary_completed"] = bool(model) and assertions["model_stages"]
     if rule.get("expected_tool"):
         assertions["expected_tool"] = bool(calls) and calls[0]["tool"] == rule["expected_tool"]
         # 这四题均只需一次查询。续查成功不等于已完成最后一步摘要。
@@ -225,19 +240,25 @@ def code_provenance(root):
     return version, changes.hexdigest()
 
 
-def run(output, live=False):
+def run(output, live=False, *, loop=False):
     def read(name):
         return json.loads((DATASET / name).read_text())
 
-    cases, rules = read("cases.json"), read("rubric.json")
+    suite = "loop/" if loop else ""
+    cases, rules = read(suite + "cases.json"), read(suite + "rubric.json")
+    if loop:
+        output = output / "loop"
     fixtures = read("fixtures.json") | read("history.json")
     assert {c["id"] for c in cases} == rules.keys() and len(cases) == len(rules)
     live_agent = None
     if live:
-        cases = [c for c in cases if c.get("live_eligible")]
+        cases = [c for c in cases if loop or c.get("live_eligible")]
         output = output / "live"
         live_agent = configured_agent()
-    digest = hashlib.sha256(b"".join(p.read_bytes() for p in sorted(DATASET.glob("*.json")))).hexdigest()
+    files = sorted(DATASET.glob("*.json")) if not loop else [
+        DATASET / "fixtures.json", DATASET / "history.json", *sorted((DATASET / suite).glob("*.json"))
+    ]
+    digest = hashlib.sha256(b"".join(p.read_bytes() for p in files)).hexdigest()
     report_path = output / "latest.json"
     previous = json.loads(report_path.read_text()) if report_path.exists() else {}
     results = {}
@@ -334,7 +355,7 @@ def run(output, live=False):
         if step["name"].startswith("model.") and step.get("network_attempted")
     ]
     latency = sorted(x["latency_ms"] for x in values)
-    natural = [v for c in cases if c.get("live_eligible") for v in [results[c["id"]]]]
+    natural = [results[c["id"]] for c in cases if c.get("live_eligible")]
     stats.update(
         # 实际请求单列，避免主模型熔断后把备用模型的结果记在主模型名下。
         attempts_by_model=dict(Counter(s["model"] for s in attempts)),
@@ -393,8 +414,11 @@ if __name__ == "__main__":
     parser.add_argument(
         "--live", action="store_true", help="只运行同一冻结集内的真实模型选择与摘要案例，另存 live/"
     )
+    parser.add_argument("--loop", action="store_true", help="单独核验连续查证、证据不足和及时停止")
     args = parser.parse_args()
-    report = run(args.output, args.live)
+    report = run(args.output, args.live, loop=args.loop)
+    if args.loop:
+        args.output = args.output / "loop"
     print(json.dumps(report["stats"], ensure_ascii=False))
     print((args.output / "live" if args.live else args.output) / "latest.json")
     raise SystemExit(int(not all(r["passed"] for r in report["cases"].values())))

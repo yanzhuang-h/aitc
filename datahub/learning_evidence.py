@@ -32,7 +32,7 @@ _RUNS = {
     "completed_already_applied": "本轮可处理的样本已入池，未重复积累",
     "completed_no_qualified_samples": "未产生达标样本",
     "completed_pool_updated_no_table_change": "已积累样本，表未变化",
-    "completed_table_updated": "该池当日日记录显示表已更新",
+    "completed_table_updated": "日记录显示全池已更新表",
 }
 
 
@@ -245,12 +245,16 @@ def _daily(out, report):
     if out["qualified_samples"] is not None:
         notes.append(f"达标候选 {out['qualified_samples']} 个")
     if out["table_updated"] is not None:
-        notes.append("日记录显示全池已更新表" if out["table_updated"] else "日记录显示全池未更新表")
+        state = "日记录显示全池已更新表" if out["table_updated"] else "日记录显示全池未更新表"
+        if state != out["reason"]:
+            notes.append(state)
     if road and out["other_rebuild_count"]:
         notes.append(f"另有 {out['other_rebuild_count']} 个路口需按日期顺序重建")
     elif rebuild and not road:
         notes.append("另需按日期顺序重建的路口有 " + "、".join(sorted(rebuild)[:10])
                      + (f" 等 {len(rebuild)} 个" if len(rebuild) > 10 else ""))
+    elif not road:
+        notes.append("日记录未列出需顺序重建的路口")
     return "，".join(notes)
 
 

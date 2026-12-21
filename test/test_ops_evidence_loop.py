@@ -87,6 +87,8 @@ class EvidenceLoopTests(unittest.TestCase):
         reply = self.ask([{"tool_name": SEND}, {"next": LEARNING}],
                          f"{ROAD} {DAY} 08:00 先查实际发了什么，再查同批经验是否影响绿时")
         self.assertEqual(self.steps[0]["planner"], "langchain.create_agent")
+        self.assertNotIn("经验", self.requests[0]["问题"])
+        self.assertIn("同批经验", self.requests[1]["问题"])
         self.assertEqual([s["tool"] for s in self.calls], [SEND, LEARNING])
         self.assertEqual(self.calls[1]["arguments"], dict(cross_id=ROAD, date=DAY, batch_id="B1"))
         self.assertEqual(len(self.requests), 2)

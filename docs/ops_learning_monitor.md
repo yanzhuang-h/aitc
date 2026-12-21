@@ -24,6 +24,11 @@ printf '%s' "$AITC_OPS_LOCAL_TOKEN" | clip.exe
 
 明确的路口、来源日和补训问题直接执行。要检查一次配时是否采用了经验，可通过配置模型的总控入口询问“先查 1700035 2026-12-15 00:00 实际发了什么，再查同批经验是否改变绿时”。LangChain 按已查证据选择下一步，宿主只在发送或决策能唯一定位时提供同批续查。学习来源日和配时日期分别解释。工具返回的历史事实与用户提问中的 table_updated 值不一致时会提示核对任务，避免混用原日记录和本次补训结果。
 
+单独运行新增的 4 题。第一题验证已明确的查询不调用模型，其余三题验证工具选择、同批续查和停止条件。仅提供脱敏样例。以下第二条命令需要已配置的模型，报告分别保存在 loop 和 loop/live 子目录，评分文件仅由评分程序读取。
+
+    .venv/bin/python -m tools.eval_ops_agent --loop --output "$AITC_OPS_EVAL_DIR"
+    .venv/bin/python -m tools.eval_ops_agent --loop --live --output "$AITC_OPS_EVAL_DIR"
+
 ## 工具契约
 
 `POST /api/agent/query` 传入任一请求。使用 `python -m agents.mcp_server --diagnostics-only` 时，调用 query_learning_evidence 工具并省略 intent。明确条件由宿主直接执行，不经过模型。未指定路口时需要明确要求查全部。复核目录由宿主授权，不能在请求中指定路径。
