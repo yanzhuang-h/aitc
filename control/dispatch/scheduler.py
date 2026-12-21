@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from concurrent.futures import Future, wait
+from concurrent.futures import FIRST_COMPLETED, Future, wait
 from copy import deepcopy
 from dataclasses import dataclass
 import logging
@@ -93,7 +93,14 @@ class SynergyScheduler:
             if region.region_id == corridor.corridor_id or not set(region.members) <= batch["roads"].keys():
                 raise ValueError("区域编号重复或超出采集范围")
             jobs.append((region.region_id, "region", self.region, region))
-        results, pending, arrivals = {}, {}, {}
+        results = {key: None for key, *_ in jobs}
+        pending, arrivals = {}, {}
+
+        def review():
+            return arbitrate_shadow(batch, {corridor.corridor_id: corridor}, results, {
+                "as_of_ms": _now_ms(), "deadline_ms": deadline_ms, "received_at_ms": arrivals,
+                "decisions": decisions, "flow_control_final": finals,
+            }, region=region)
 
         def skip(key, kind, scope, reason):
             results[key] = {
@@ -115,7 +122,7 @@ class SynergyScheduler:
 
         for key, kind, strategy, scope in jobs:
             if not scope.enabled or strategy is None:
-                results[key] = None
+                continue
             elif _now_ms() >= deadline_ms:
                 skip(key, kind, scope, "timeout")
             elif not self._slots[kind].acquire(blocking=False):
@@ -130,20 +137,30 @@ class SynergyScheduler:
                 except RuntimeError as error:
                     self._slots[kind].release()
                     future.set_exception(error)
-        done, _ = wait(pending, timeout=max(0, deadline_ms - _now_ms()) / 1000)
-        for future, (key, kind, scope) in pending.items():
-            if future not in done:
-                skip(key, kind, scope, "timeout")
-                continue
-            if (error := future.exception()) is not None:
-                (logger or self.logger).warning("corridor_review_failed batch_id=%s strategy=%s error=%s",
-                                                batch["batch_id"], kind, type(error).__name__)
-                skip(key, kind, scope, "strategy_error")
-                continue
-            results[key], arrivals[key] = future.result()
-            if arrivals[key] >= deadline_ms:
-                skip(key, kind, scope, "late_result")
-        return arbitrate_shadow(batch, {corridor.corridor_id: corridor}, results, {
-            "as_of_ms": _now_ms(), "deadline_ms": deadline_ms, "received_at_ms": arrivals,
-            "decisions": decisions, "flow_control_final": finals,
-        }, region=region)
+        wait_until = deadline_ms
+        while pending:
+            done, _ = wait(pending, timeout=max(0, wait_until - _now_ms()) / 1000,
+                           return_when=FIRST_COMPLETED)
+            if not done:
+                for key, kind, scope in pending.values():
+                    skip(key, kind, scope, "timeout")
+                break
+            for future in done:
+                key, kind, scope = pending.pop(future)
+                if (error := future.exception()) is not None:
+                    (logger or self.logger).warning("corridor_review_failed batch_id=%s strategy=%s error=%s",
+                                                    batch["batch_id"], kind, type(error).__name__)
+                    skip(key, kind, scope, "strategy_error")
+                    continue
+                results[key], arrivals[key] = future.result()
+                if arrivals[key] >= deadline_ms:
+                    skip(key, kind, scope, "late_result")
+            if pending:
+                # 仅已通过预检的建议可缩短另一方的等待。按先到期的有效期或总截止，
+                # 留出剩余时间的 20%（最多 50ms）给调度唤醒和复核，最终仍以实际时钟裁决。
+                first = review()
+                for item in (*first["corridors"].values(), first.get("region")):
+                    if item and not item["issues"]:
+                        end = min(deadline_ms, item["valid_until_ms"])
+                        wait_until = end - min(50, max(1, (end - first["as_of_ms"]) // 5))
+        return review()

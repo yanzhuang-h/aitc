@@ -1,7 +1,9 @@
 """只读策略接入。使用同批样例构造不可信建议，正式链路的结果另由集成测试核对。"""
 
+from concurrent.futures import wait
 from copy import deepcopy
 from dataclasses import replace
+from datetime import time
 import json
 from pathlib import Path
 from threading import Event
@@ -93,6 +95,33 @@ class StrategyDispatchTest(TestCase):
         strategy.recommend.assert_called_once()
         release.set()
 
+    def test_slow_peer_leaves_room_before_both_deadlines_and_cannot_backdate_review(self):
+        # 首个建议正常返回，第二个策略在等待窗口内始终未完成。模拟实际唤醒延迟。
+        for budget, late in ((100, False), (50000, False), (100, True)):
+            with self.subTest(budget=budget, late=late):
+                release = Event()
+                self.addCleanup(release.set)
+                region = Mock(recommend=Mock(side_effect=lambda *a, **kw: release.wait(5)))
+                self.clock.return_value = self.now
+
+                def advance(pending, *, timeout, return_when):
+                    if len(pending) == 2:
+                        return wait(pending, timeout=2, return_when=return_when)
+                    self.clock.return_value = self.now + (budget if late else round(timeout * 1000))
+                    return set(), set(pending)
+
+                with patch("control.dispatch.scheduler.wait", side_effect=advance):
+                    result = self.review(SynergyScheduler(self.wave, region_controller=region),
+                                         region=self.region, timeout_ms=budget)
+                release.set()
+                self.assertEqual(result["region"]["issues"][0]["reason"], "timeout")
+                self.assertEqual(result["as_of_ms"], self.clock.return_value)
+                if late:
+                    self.assert_retained(result, "deadline_elapsed")
+                else:
+                    self.assertLess(result["as_of_ms"], min(result["deadline_ms"], self.proposal["valid_until_ms"]))
+                    self.assertEqual(result["roads"]["B"]["choice"], "compare_green_wave")
+
     def test_no_mutation_and_cross_batch_result_cannot_change_current_choice(self):
         original = deepcopy(self.batch)
 
@@ -182,6 +211,10 @@ class StrategyDispatchTest(TestCase):
             ({"stage_greens_seconds": [22, 30]}, "below_minimum_total_green"),
             ({"stage_greens_seconds": [42, 37]}, "common_cycle_mismatch"),
             ({"green_start_seconds": 90}, "invalid_green_start"),
+            ({"green_start_seconds": 27}, "invalid_green_start"),
+            ({"travel_seconds": 26}, "green_window_mismatch"),
+            ({"green_windows_seconds": [[20, 60]]}, "green_window_mismatch"),
+            ({"arrival_light": "outside_green"}, "green_window_mismatch"),
             ({"coordination_stage_index": False}, "coordination_stage_mismatch"),
         ):
             with self.subTest(reason=reason):
@@ -190,6 +223,27 @@ class StrategyDispatchTest(TestCase):
                 self.assertEqual(roads["B"], dict(original, **edits))
         del roads["B"]
         self.assert_retained(self.check(), "invalid_proposal")
+
+    def test_shadow_checks_period_end_and_published_validity_without_rewriting_advice(self):
+        self.route = replace(self.route, enabled_periods=((time(15), time(16, 0, 2)),))
+        original = deepcopy(self.proposal)
+        self.assert_retained(self.check(), "validity_exceeds_enabled_period")
+        self.assertEqual(self.proposal, original)
+        self.proposal = self.wave.recommend(self.batch, self.route)
+        self.assertEqual(self.proposal["valid_until_ms"], self.now + 2000)
+        permission = self.context["decisions"][1]["flow_dispatch"]
+        permission["valid_until"] = self.now / 1000 + 2
+        self.assertEqual(self.check()["roads"]["B"]["choice"], "compare_green_wave")
+        for expiry in (None, float("nan"), self.now / 1000 - 1, self.now / 1000 + 1.5):
+            permission["valid_until"] = expiry
+            self.assert_retained(self.check(), "published_validity_unverified")
+
+    def test_registered_wrapping_green_window_matches_json_replay(self):
+        a, b, c = self.route.roads
+        self.route = replace(self.route, roads=(a, b, replace(c, travel_seconds=94)))
+        self.proposal = json.loads(json.dumps(self.wave.recommend(self.batch, self.route)))
+        self.assertEqual(len(self.proposal["roads"]["C"]["green_windows_seconds"]), 2)
+        self.assertEqual(self.check()["roads"]["C"]["choice"], "compare_green_wave")
 
     def test_business_day_feedback_expiry_and_publication_safety_match(self):
         self.assertEqual(self.check()["business_date"], "2027-01-15")

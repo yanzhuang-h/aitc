@@ -209,8 +209,12 @@ def arbitrate_shadow(batch, corridors, recommendations, context, *, region=None)
             continue
         if not regional:
             current = datetime.fromtimestamp(now / 1000, _SHANGHAI)
-            if not any(start <= current.time() < end for start, end in scope.enabled_periods):
+            ends = [end for start, end in scope.enabled_periods if start <= current.time() < end]
+            if not ends:
                 issues.append({"reason": "outside_enabled_period"})
+                continue
+            if expires > int(datetime.combine(current.date(), max(ends), _SHANGHAI).timestamp() * 1000):
+                issues.append({"reason": "validity_exceeds_enabled_period"})
                 continue
             if result.get("reference_road_id") != members[0]:
                 issues.append({"reason": "reference_road_mismatch"})
@@ -223,6 +227,7 @@ def arbitrate_shadow(batch, corridors, recommendations, context, *, region=None)
                 entry, proposals[road], captured=captured, expires=expires,
                 max_age_s=scope.max_feedback_age_seconds, decision=decision,
                 wave_road=wave_roads.get(road), cycle=result.get("common_cycle_seconds"),
+                arrival_lead_s=None if regional else scope.arrival_lead_seconds,
             )
             review["safety"][road] = check
             if check["issues"]:

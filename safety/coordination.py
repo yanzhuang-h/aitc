@@ -2,7 +2,7 @@
 
 from math import isfinite
 
-from control.synergy.green_wave import stage_number
+from control.synergy.green_wave import _windows, stage_number
 from lib.control_functions.global_processors.phase_adapter import MINIMUM_TOTAL_GREEN_SECONDS
 from .coverage import read_bounds_check
 
@@ -13,7 +13,7 @@ def _seconds(values, count):
 
 
 def check_advice(entry, advice, *, captured, expires, max_age_s, decision,
-                 wave_road=None, cycle=None):
+                 wave_road=None, cycle=None, arrival_lead_s=None):
     """区域与绿波共用逐口复查。未知的现场规则始终留空，不能据此宣称完整安全。"""
     issues, checked = [], []
     missing = {name: "no_authoritative_rule" for name in (
@@ -62,6 +62,15 @@ def check_advice(entry, advice, *, captured, expires, max_age_s, decision,
             or type(until) not in (int, float) or type(until) is float and not isfinite(until)
             or expires > min(until * 1000, observed + max_age_s * 1000)):
         return reject("validity_unverified")
+    # 旧离线样例只含候选有效期。若有入仓许可时钟，建议也不得延长该许可。
+    permission = decision.get("flow_dispatch")
+    if isinstance(permission, dict) and "valid_until" in permission:
+        published_until = permission["valid_until"]
+        if (type(published_until) not in (int, float)
+                or type(published_until) is float and not isfinite(published_until)
+                or expires > published_until * 1000):
+            return reject("published_validity_unverified")
+        checked.append("published_validity")
     if latest.get("program") != program:
         return reject("feedback_program_mismatch")
     current = stage_number(latest.get("stage_no"))
@@ -122,8 +131,18 @@ def check_advice(entry, advice, *, captured, expires, max_age_s, decision,
         # clearance_seconds 是走廊提供的合计间隔，无法据此拆出黄灯或全红。
         if type(cycle) is not int or total + wave_road.clearance_seconds != cycle:
             return reject("common_cycle_mismatch")
-        if type(start) is not int or not 0 <= start < cycle or (wave_road.travel_seconds == 0 and start):
+        travel = wave_road.travel_seconds
+        if type(arrival_lead_s) is not int or arrival_lead_s < 0:
             return reject("invalid_green_start")
+        lead = min(arrival_lead_s, greens[index] - 1) if travel else 0
+        if type(start) is not int or start != (travel - lead) % cycle:
+            return reject("invalid_green_start")
+        windows = advice.get("green_windows_seconds")
+        if (type(advice.get("travel_seconds")) is not int or advice["travel_seconds"] != travel
+                or advice.get("arrival_light") != "green" or not isinstance(windows, list)
+                or not all(isinstance(w, (list, tuple)) and _seconds(list(w), 2) for w in windows)
+                or [tuple(w) for w in windows] != _windows(start, greens[index], cycle)):
+            return reject("green_window_mismatch")
         checked.append("wave_stage_cycle_offset")
     if not issues:
         report["status"] = "partial"
