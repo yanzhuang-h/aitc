@@ -108,7 +108,18 @@ class LearningEvidenceTest(unittest.TestCase):
         self.assertEqual(self.query()["insufficient_lane_cells"], 1)
         cells[ROAD + "/L/30/1"] = {"decision": "eligible_cumulative_densest_cluster"}
         write(self.root / RUN, self.run)
+        self.assertIn("无法确认", self.query()["reason"])
+        pool["blend"] = {"missing_old_or_p80_points": 1, "lane_values_preserved": 1}
+        write(self.root / RUN, self.run)
+        for road in (ROAD, None):
+            self.assertIn("未融合", self.query(road)["reason"])
+        pool["blend"] = {"lane_values_blended": 1, "lane_values_unchanged_after_rounding": 1}
+        write(self.root / RUN, self.run)
         self.assertIn("融合后表值未变化", self.query()["reason"])
+        cells[OTHER + "/L/30/0"] = {"decision": "eligible_cumulative_p80"}
+        pool["blend"]["lane_values_preserved"] = 1
+        write(self.root / RUN, self.run)
+        self.assertIn("无法确认", self.query()["reason"])
         self.run["table_update_road_ids"] = []
         write(self.root / RUN, self.run)
         self.assertIn("不在本轮更新范围", self.query()["reason"])
@@ -146,10 +157,57 @@ class LearningEvidenceTest(unittest.TestCase):
         self.assertEqual(result["review_id"], name)
         self.assertEqual(result["active_release_id"], "experience_old")
 
+    def fingerprints(self, *folders):
+        return {f"{folder}/{item}": sha256((self.root / folder / item).read_bytes()).hexdigest()
+                for folder in folders for item in (TABLE, MANIFEST, RUN)}
+
+    def test_unchanged_historical_run_is_not_this_review_result(self):
+        self.run.update(status="completed_table_updated", table_updated=True)
+        for folder in ("before", "candidate"):
+            self.pool(self.root / folder)
+        review = dict(mode="prepare", result=0, table_changed=False, files=self.fingerprints("before", "candidate"))
+        write(self.root / "review.json", review)
+        result = self.query()
+        self.assertTrue(result["table_updated"])
+        self.assertFalse(result["review_table_changed"])
+        self.assertTrue(result["day_record_matches_before"])
+        self.assertIn("与补训前一致", result["summary"])
+        self.assertIn("此次补训前后全池表未变化", result["summary"])
+        self.assertNotIn("本轮已更新表", result["summary"])
+        write(self.root / "candidate" / RUN, dict(self.run, candidate_count=1))
+        review.update(files=self.fingerprints("before", "candidate"))
+        write(self.root / "review.json", review)
+        self.assertFalse(self.query()["day_record_matches_before"])
+
+    def test_review_does_not_adopt_residual_files_from_other_exports(self):
+        for mode, folder in (("collect", "before"), ("prepare", "candidate")):
+            self.pool(self.root / folder)
+            for item in (RUN, MANIFEST, TABLE):
+                with self.subTest(mode=mode, item=item):
+                    files = self.fingerprints(folder)
+                    del files[f"{folder}/{item}"]
+                    write(self.root / "review.json", dict(mode=mode, files=files))
+                    result = self.query()
+                    self.assertEqual(result["status"], "error")
+                    self.assertNotIn("run_status", result)
+            write(self.root / "review.json", dict(mode=mode))
+            self.assertEqual(self.query()["status"], "partial")
+
+    def test_missing_road_is_distinct_from_missing_table(self):
+        self.pool(self.root)
+        result = self.query(OTHER)
+        self.assertFalse(result["road_present_in_table"])
+        self.assertIn("未找到该路口的非空经验行", result["summary"])
+        self.assertNotIn("该路口的非空经验行", self.query(None)["summary"])
+        (self.root / TABLE).unlink()
+        result = self.query(OTHER)
+        self.assertIsNone(result["road_present_in_table"])
+        self.assertIn("缺少归档运行表", result["summary"])
+
     def test_collect_export_and_cached_file_fingerprint(self):
         self.pool(self.root / "before")
         path = self.root / "before" / RUN
-        files = {"before/" + RUN: sha256(path.read_bytes()).hexdigest()}
+        files = self.fingerprints("before")
         write(self.root / "review.json", {"mode": "collect", "files": files})
         result = self.query()
         self.assertEqual(result["scope"], "before")
@@ -215,11 +273,12 @@ class LearningEvidenceTest(unittest.TestCase):
 
     def test_only_same_revision_and_same_targets_preserved_at_publication_count(self):
         self.pool(self.root)
-        self.decision.update(trace_id="decision-1", flow_dispatch={"mode": "observed_flow", "phases": ["L"]},
-                             formatted_plan={"phase": [{"duration": 30}]})
+        self.decision.update(trace_id="decision-1",
+                             flow_dispatch={"mode": "observed_flow", "phases": ["L"], "program": "5"},
+                             formatted_plan={"programID": 5, "phase": [{"duration": 30}]})
         fine = dict(observed_at=NOW, experience_revision=self.candidate["experience_road_sha256"],
                     phase_reference=[40], phase_candidate=[30], stage_reasons=["方向经验"], matched_targets={"L": 30})
-        flow = dict(success=True, cross_id=ROAD, batch_id="test", fine_turn=fine, phase_names=["L"])
+        flow = dict(success=True, cross_id=ROAD, batch_id="test", state="5", fine_turn=fine, phase_names=["L"])
         write(self.root / SHADOW, self.candidate)
 
         def check(**changes):
@@ -236,6 +295,24 @@ class LearningEvidenceTest(unittest.TestCase):
         build_evidence_index(self.root / "server.log", index, "trace")
         with patch.dict("os.environ", AITC_ARCHIVE_INDEX_DIR=str(index)):
             self.assertEqual(self.query(batch_id="test"), result)
+        for state in ("2", None):
+            flow["state"] = state
+            self.assertIsNone(check()["batch"]["final_green_changed"])
+        flow["flow_dispatch"] = {"program": "5"}
+        self.assertTrue(check()["batch"]["final_green_changed"])
+        flow["state"] = "5"
+        flow["flow_dispatch"]["program"] = "2"
+        self.assertIsNone(check()["batch"]["final_green_changed"])
+        del flow["flow_dispatch"]
+        text = "INFO flow_control " + json.dumps(flow)
+        log = write(self.root / "server.log", "\n".join((text, text[:-2], "INFO " + json.dumps(self.decision))))
+        bad = self.query(batch_id="test")
+        self.assertEqual(bad["status"], "partial")
+        self.assertIsNone(bad["batch"]["final_green_changed"])
+        self.assertIn("完整可读的同批阶段调整依据", bad["missing"])
+        build_evidence_index(log, index, "trace")
+        with patch.dict("os.environ", AITC_ARCHIVE_INDEX_DIR=str(index)):
+            self.assertEqual(self.query(batch_id="test"), bad)
         for changes in (dict(observed_at="2026-12-11T23:59:59+08:00"), dict(experience_revision="0" * 64),
                         dict(stage_reasons=["缺测守底数"]), dict(matched_targets={"L": 31}),
                         dict(phase_candidate=[31]), dict(phase_reference=[30])):

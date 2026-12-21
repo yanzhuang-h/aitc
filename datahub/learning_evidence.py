@@ -79,7 +79,7 @@ def _read(path, root, out, expected=None):
         return {}, None
     doc, digest, canonical = _document(_safe(path).read_bytes(), path.name == _TABLE.name)
     out["sources"].append(str(path.relative_to(root)))
-    if expected and expected != digest:
+    if expected is not None and expected != digest:
         raise ValueError("复核文件指纹不符")
     return doc, canonical
 
@@ -105,8 +105,9 @@ def _pool(root, day, review_id, out):
         work = reviews / (review_id or current)
     elif _first(root / run, root / "runs" / run.name, root / run.name) or not reviews.is_dir():
         if _first(root / "before" / run):
-            return root / "before", "before", {}
-        return root, "shared", {}
+            out["missing"].append("复核文件指纹清单")
+            return root / "before", "before", None
+        return root, "shared", None
     else:
         choices = sorted(p.name for p in reviews.iterdir()
                          if _identifier(p.name) and _first(p / "review.json")
@@ -116,7 +117,7 @@ def _pool(root, day, review_id, out):
                        review_ids=choices[:10])
             return None
         if not choices:
-            return root, "shared", {}
+            return root, "shared", None
         work = reviews / choices[0]
     path = _first(work / "review.json")
     if not path:
@@ -131,7 +132,15 @@ def _pool(root, day, review_id, out):
     )
     scope = "before" if before else "current" if selected else "candidate"
     # 启动后的日更会继续写入所选池，不能再要求与准备时的快照一致。
-    return work / ("before" if before else "candidate"), scope, {} if selected else review.get("files", {})
+    files = None
+    if scope != "current":
+        if "files" not in review:
+            out["missing"].append("复核文件指纹清单")
+        elif not isinstance(review["files"], dict):
+            raise ValueError("复核文件指纹清单无效")
+        else:
+            files = review["files"]
+    return work / ("before" if before else "candidate"), scope, files
 
 
 def _reason(out, report, pool, item):
@@ -178,11 +187,22 @@ def _reason(out, report, pool, item):
             if (pool.get("status") == "pool_updated_threshold_not_met"
                     and compression.get("summary", {}).get("insufficient_lane_cells")):
                 return "允许更新的车道点累计样本未达到门槛"
-            if pool.get("status") == "pool_updated_no_table_change":
+        # 达标点可能因缺旧点且禁止扩点而被保留。融合计数只按全池记录，不能套给某一口。
+        eligible = {k for k, v in compression.get("lane_cells", {}).items()
+                    if v.get("decision") in ("eligible_cumulative_p80", "eligible_cumulative_densest_cluster")}
+        if (not road and pool.get("status") == "pool_updated_no_table_change"
+                or any(not road or k.startswith(road + "/") for k in eligible)):
+            blend = pool.get("blend", {})
+            blended = _number(blend.get("lane_values_blended", 0))
+            preserved = _number(blend.get("lane_values_preserved", 0))
+            if (blended and not preserved and (not road or blended == len(eligible))
+                    and not blend.get("lane_values_changed")):
                 return "已有达标车道点，融合后表值未变化"
-        if any(c.get("decision") in ("eligible_cumulative_p80", "eligible_cumulative_densest_cluster")
-               for c in cells):
-            return "已有达标车道点，融合后表值未变化"
+            if (not blended and preserved and (not road or preserved == len(eligible))
+                    and blend.get("missing_old_or_p80_points")):
+                return "已有达标车道点，缺少可配对的经验点，未融合"
+            out["missing"].append("对应车道点的融合记录")
+            return "已有达标车道点，全池表未变化，无法确认这些点是否实际融合"
         out["missing"].append("对应车道点的累计样本及融合记录")
         return "池已更新，无法确定表未变化的具体原因"
     return _RUNS.get(status, "无法确定本轮处理原因")
@@ -225,7 +245,7 @@ def _daily(out, report):
     if out["qualified_samples"] is not None:
         notes.append(f"达标候选 {out['qualified_samples']} 个")
     if out["table_updated"] is not None:
-        notes.append("全池本轮已更新表" if out["table_updated"] else "全池本轮未更新表")
+        notes.append("日记录显示全池已更新表" if out["table_updated"] else "日记录显示全池未更新表")
     if road and out["other_rebuild_count"]:
         notes.append(f"另有 {out['other_rebuild_count']} 个路口需按日期顺序重建")
     elif rebuild and not road:
@@ -239,11 +259,15 @@ def _trace_scan(path, flow_lines, road, batch):
     with path.open("rb") as stream:
         for n, line in enumerate(stream, 1):
             if DECISION_MARKER in line:
-                yield n, line
+                if flow_lines is not None:
+                    yield n, line
             elif (b"flow_control {" in line and batch in line and road in line
                   and re.search(rb'"batch_id"\s*:\s*"' + batch + rb'"', line)
-                  and re.search(rb'"cross_id"\s*:\s*"' + road + rb'"', line) and len(flow_lines) < 2):
-                flow_lines.append((n, line))
+                  and re.search(rb'"cross_id"\s*:\s*"' + road + rb'"', line)):
+                if flow_lines is None:
+                    yield n, line
+                elif len(flow_lines) < 2:
+                    flow_lines.append((n, line))
 
 
 def _one_record(root, out, kind, path, flow=None):
@@ -290,7 +314,11 @@ def _one_record(root, out, kind, path, flow=None):
 def _adjustments(out, path, flow, candidate, decision, revision, matched, final):
     """只报告同批有方向依据、且逐阶段保留到格式化结果的调整。"""
     road = out["road"]
-    rows = filtered_records(path, "cross_id", {road}, marker=b"flow_control {", lines=flow.get("lines"))
+    lines = flow.get("lines")
+    if lines is None:
+        lines = _trace_scan(path, None, road.encode(), out["batch_id"].encode())
+    audit = {}
+    rows = filtered_records(path, "cross_id", {road}, marker=b"flow_control {", lines=lines, audit=audit)
     control = None
     for row in rows:
         if row.get("cross_id") != road or row.get("batch_id") != out["batch_id"]:
@@ -299,6 +327,9 @@ def _adjustments(out, path, flow, candidate, decision, revision, matched, final)
             out["missing"].append("唯一的同批阶段调整依据")
             return []
         control = row
+    if audit.get("state") != "read_ok":
+        out["missing"].append("完整可读的同批阶段调整依据")
+        return []
     if (not control or control.get("success") is not True
             or control.get("timing_source", "fine_turn") != "fine_turn"):
         return []
@@ -306,12 +337,21 @@ def _adjustments(out, path, flow, candidate, decision, revision, matched, final)
     stamp = _stamp(fine.get("observed_at"))
     phases = control.get("phase_names") or []
     dispatch = decision["flow_dispatch"]
+    # 同名阶段可被不同方案复用。旧记录允许缺一处编号，但调整前后都必须能定位方案。
+    proof = control.get("flow_dispatch") or {}
+    original = [control.get("state"), proof.get("program")]
+    published = [dispatch.get("program"), decision["formatted_plan"].get("programID")]
+    if (not any(p is not None for p in original) or not any(p is not None for p in published)
+            or len({str(p) for p in original + published if p is not None}) != 1):
+        out["missing"].append("调整与入仓一致的方案号")
+        return []
     reference, proposed = fine.get("phase_reference") or [], fine.get("phase_candidate") or []
     reasons = fine.get("stage_reasons") or []
     if (not stamp or stamp.date().isoformat() != out["source_date"]
             or fine.get("input_issue") or fine.get("experience_revision") != revision
             or not 1 <= len(phases) == len(reference) == len(reasons) == len(proposed) <= 8
-            or phases != dispatch.get("phases", phases) or proposed != dispatch.get("checked_greens", proposed)
+            or any(phases != item.get("phases", phases) or proposed != item.get("checked_greens", proposed)
+                   for item in (proof, dispatch))
             or proposed != [p.get("duration") for p in final]
             or not all(_number(t) is not None for t in [*reference, *proposed])
             or decision.get("fallback_reason") or (decision.get("safety_report") or {}).get("fallback_source")):
@@ -434,8 +474,13 @@ def learning_evidence(root: Path, *, road: str | None, day: str, batch_id: str |
         result["scope"] = scope
 
         def read(path):
-            key = str(path.relative_to(base.parent)) if path else None
-            return _read(path, root, result, expected.get(key))
+            # 导出按 files 白名单打包，解包目录可能残留其他任务的同名材料。
+            if not path or expected is None:
+                return _read(path, root, result)
+            key = str(path.relative_to(base.parent))
+            if not isinstance(expected.get(key), str):
+                raise ValueError("文件不在复核清单内或缺少指纹")
+            return _read(path, root, result, expected[key])
 
         main = base / "experience_pool/runs" / f"{day}.json"
         run = (_first(main, base / "runs" / main.name, base / main.name, base / "logs_data" / main.relative_to(base))
@@ -444,6 +489,13 @@ def learning_evidence(root: Path, *, road: str | None, day: str, batch_id: str |
         if run:
             report, _ = read(run)
             notes.append(f"{day} {_SCOPE[scope]}，" + _daily(result, report))
+            if scope == "candidate" and expected is not None:
+                old = expected.get("before/" + str(run.relative_to(base)))
+                if isinstance(old, str) and re.fullmatch("[0-9a-f]{64}", old):
+                    same = old == expected[str(run.relative_to(base.parent))]
+                    result["day_record_matches_before"] = same
+                    if same:
+                        notes.append("日记录与补训前一致，无法证明此次补训重新处理了该日")
         else:
             result["missing"].append("来源日任务记录")
             notes.append(f"{day} {_SCOPE[scope]}缺少来源日任务记录")
@@ -472,7 +524,13 @@ def learning_evidence(root: Path, *, road: str | None, day: str, batch_id: str |
             notes.append("清单与表指纹不一致")
         if result.get("table_updated") is False and result["road_present_in_table"]:
             notes.append("该池归档表中仍有该路口的经验行")
+        if result["road_present_in_table"] is False:
+            notes.append("该池归档表中未找到该路口的非空经验行")
+        elif road and digest is None:
+            notes.append("缺少归档运行表，无法核对该路口的经验行")
         if scope == "candidate":
+            if result.get("review_table_changed") is not None:
+                notes.append("此次补训前后全池表有变化" if result["review_table_changed"] else "此次补训前后全池表未变化")
             if result.get("review_result"):
                 notes.append("补训未通过")
             notes.append("候选池的更新不能证明已上线")
