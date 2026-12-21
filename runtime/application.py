@@ -62,7 +62,7 @@ from agents.tools import DataQueryTools
 from control.synergy.green_wave_service import GreenWaveDataService
 from models import (
     DeepSeekProvider, DisabledProvider, MockProvider, ModelGateway, OpenAICompatibleLLMClient, QwenProvider,
-    as_model_gateway,
+    ModelGatewayError, as_model_gateway,
 )
 from app.core.tools import SingleIntersectionSignalTimingTool
 from app.core.tools.control_function_tools import ControlFunctionTools
@@ -160,7 +160,9 @@ class AITCApplication(LoggingMixin):
             reason = type(error).__name__
             if self.llm_required:
                 self._error("LLM 服务不可用且 llm_required=true，应用启动失败: %s", reason)
-                raise RuntimeError(f"LLM service is required but unavailable: {reason}") from None
+                # 保留网关的可判断类型和状态码，避免入口打印底层传输异常中的私有数据。
+                cause = type(error)(reason, error.status_code) if isinstance(error, ModelGatewayError) else None
+                raise RuntimeError(f"LLM service is required but unavailable: {reason}") from cause
             if not self._stop_event.is_set():
                 self._warning("LLM 服务不可用，Agent 相关功能将降级: %s", reason)
 
