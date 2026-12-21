@@ -121,6 +121,12 @@ def _record(raw, head):
                        and clean.get("decision_trace_id"))
         if not linked_wave and clean.get("status") not in {"sent", "located", "published", "included", "excluded"}:
             clean.pop("batch_id", None)
+    anchor = raw.get("round_anchor")
+    if (isinstance(anchor, dict) and anchor.keys() == {"cross_id", "date", "time", "batch_id"}
+            and all(isinstance(v, str) and re.fullmatch(_FIELDS[k], v) for k, v in anchor.items())
+            and all(clean.get(k) == anchor[k] for k in ("cross_id", "date"))
+            and clean.get("batch_id", anchor["batch_id"]) == anchor["batch_id"]):
+        clean["round_anchor"] = anchor
     if clean.get("status") == "clarify" and (pending := pending_fields(raw.get("pending"))):
         clean["pending"] = pending
     if type(raw.get("supersedes")) is int and 0 < raw["supersedes"] <= head:
@@ -152,6 +158,7 @@ def _summarize(topics, rows):
     for number, encoded in rows:
         item = json.loads(encoded)
         item.pop("alternatives", None)
+        item.pop("round_anchor", None)  # 仅供当前会话续查，不随主题跨会话召回。
         item.pop("pending", None)  # 待补条件只供紧接着的一轮使用，不作为已核实的事实。
         item["turn"] = number
         item["unresolved"] = item.get("status") not in {

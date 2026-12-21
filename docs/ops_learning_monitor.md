@@ -29,6 +29,26 @@ printf '%s' "$AITC_OPS_LOCAL_TOKEN" | clip.exe
     .venv/bin/python -m tools.eval_ops_agent --loop --output "$AITC_OPS_EVAL_DIR"
     .venv/bin/python -m tools.eval_ops_agent --loop --live --output "$AITC_OPS_EVAL_DIR"
 
+### 同一批次的多项查证
+
+以下请求用脱敏样例演示，路口和日期仅供评测。业务入口为 `POST /api/agent/query`。
+
+```json
+{
+  "intent": "ops_query",
+  "request_text": "1900001 2026-11-25 08:00 先查实际发了什么，再查为什么这么发，然后查同批经验是否影响绿时，最后查这轮绿波建议"
+}
+```
+
+- 首问确定范围。后问新增时间、改查其他路口或切换批次时，先补问。已定位同一批次时，按本次请求的顺序提供可查工具。每个工具至多一次，共用四次调用和 24 秒预算。
+- 用 `meta.evidence` 查看已查各项，用 `data` 取最后成功的结构化结果。查到同批决策但缺少绿波对照时，可继续查同批经验。查完整个问题仍可能缺少证明经验有效或信号机实际执行的记录。
+- 如果模型早停、跳过目标、超时或工具失败，已有成功结果保留。`meta.completion=partial` 表示有后问未完成，`pending_tools` 按用户顺序列出待查项，兼容字段 `pending_tool` 取第一项。观测面板的返回步骤也显示待查工具。短期会话可沿用已核实的路口、日期、时刻和批次，回答须重新查询。该定位不会进入长期摘要。
+
+10 道多步题独立保存在 [multi](../test/fixtures/ops_eval/multi)。第一条运行模型桩、故障注入和范围检查，第二条仅用已配置的真实模型执行其中 4 道查证题。报告分别在 `multi/latest.json` 与 `multi/live/latest.json`，不会覆盖原 60 题或 4 道续查题。比较时固定题集、评分程序和模型配置，先看各步工具是否符合问题、实际返回批次是否一致，再看耗时与 Token。
+
+    .venv/bin/python -m tools.eval_ops_agent --multi --output "$AITC_OPS_EVAL_DIR"
+    .venv/bin/python -m tools.eval_ops_agent --multi --live --output "$AITC_OPS_EVAL_DIR"
+
 ## 工具契约
 
 `POST /api/agent/query` 传入任一请求。使用 `python -m agents.mcp_server --diagnostics-only` 时，调用 query_learning_evidence 工具并省略 intent。明确条件由宿主直接执行，不经过模型。未指定路口时需要明确要求查全部。复核目录由宿主授权，不能在请求中指定路径。

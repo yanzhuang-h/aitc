@@ -16,7 +16,7 @@ from urllib.request import Request, urlopen
 
 from agents.harness import AgentHarness
 from agents.observation_queries import LEARNING
-from agents.ops_agent import OpsAgent, SEND, WHY
+from agents.ops_agent import OpsAgent, SEND, WAVE, WHY
 from models import ModelGateway
 from models.schemas import ModelResponse
 from models.usage_log import ModelUsageLog
@@ -38,6 +38,12 @@ STEPS = {
     "success": [SEND, "summary"],
     "check_learning": [SEND, "learning"],
     "daily": [LEARNING],
+    "decision_learning_wave": [SEND, "follow", "learning", "wave"],
+    "wave_learning": [SEND, "wave", "learning"],
+    "learning_wave": [SEND, "learning", "wave"],
+    "decision_learning": [SEND, "follow", "learning"],
+    "skip_decision": [SEND, "wave"],
+    "wave_timeout": [SEND, "wave", "timeout"],
 }
 
 
@@ -58,6 +64,7 @@ class ScriptedProvider:
             "summary": {"use_summary": True},
             "follow": {"next": WHY},
             "learning": {"next": LEARNING},
+            "wave": {"next": WAVE},
             "write": {"tool_name": "green_wave.update"},
         }.get(word, {"tool_name": word})
         return ModelResponse(
@@ -92,6 +99,73 @@ def lookup(obj, path):
     return obj
 
 
+def _sequence_checks(rule, response, calls, model):
+    """按实际工具结果核对关联。缺业务证据和模型没查完是两件事。"""
+    expected = rule["sequence"]
+    required = rule["required"]
+    meta = response.get("meta", {})
+    data = response.get("data") or {}
+    trace = meta.get("trace", {}).get("steps", [])
+    final = trace[-1] if trace and trace[-1]["name"] == "return" else {}
+    arguments = [s.get("arguments", {}) for s in calls]
+    checks = {
+        "tool_sequence": [s["tool"] for s in calls] == expected,
+        "same_scope": all(a.get(k) == required.get(k) for a in arguments for k in ("cross_id", "date")),
+        "grounded_answer": all(t in response.get("summary", "") for t in rule["phrases"]),
+    }
+    if "time" in rule:
+        checks["same_time"] = all(
+            a.get("time") == rule["time"] for a, s in zip(arguments, calls) if s["tool"] in (SEND, WHY, WAVE)
+        )
+    if "batch_id" in rule:
+        batch = rule["batch_id"]
+        checks["same_batch"] = bool(calls) and final.get("batch_id") == batch and all(
+            s.get("batch_id") == batch and (i == 0 or arguments[i].get("batch_id") == batch)
+            for i, s in enumerate(calls)
+        )
+        if batch:
+            checks["result_batch"] = (
+                (expected[-1] == SEND or data.get("batch_id") == batch)
+                and (expected[-1] != LEARNING or data.get("decision_batch_id") == batch)
+                and (expected[-1] == LEARNING or [row.get("batch_id") for row in data.get("sent", [])] == [batch])
+            )
+    if len(expected) > 1:
+        evidence = meta.get("evidence", {})
+        checks["retained_evidence"] = list(evidence) == expected and all(
+            evidence.get(s["tool"], {}).get("status") == s.get("result_status") for s in calls
+        )
+    pending = rule.get("pending_tools", [])
+    checks["completion"] = (
+        final.get("name") == "return"
+        and meta.get("pending_tool") == next(iter(pending), None)
+        and all((item.get("completion") == "partial") == bool(pending)
+                and item.get("pending_tools", []) == pending for item in (meta, final))
+    )
+    if "results" in rule:
+        checks["tool_results"] = (
+            all(s["status"] == "ok" for s in calls)
+            and [s.get("result_status") for s in calls] == rule["results"]
+            and final.get("result_status") == rule["expected_status"]
+        )
+    # 故障注入要求最后一步确实发生指定错误，不能把缺少模型调用当作正确降级。
+    end = rule.get("model_end")
+    normal = model[:-1] if end else model
+    checks["model_stages"] = all(s["status"] == "ok" and not s.get("degradation") for s in normal)
+    if end:
+        last = model[-1] if model else {}
+        checks["model_end"] = last.get("name") == "model.summary" and (
+            last.get("action") == end if end == "use_summary" else last.get("status") == end
+        )
+    if not expected:
+        checks["no_model"] = not model
+    elif model:
+        # 逐次验证模型实际选中的工具，候选顺序不能替代已执行的调用。
+        checks["model_choices"] = [s["tool"] for s in model if s.get("tool")] == expected
+        if "results" in rule:
+            checks["model_turns"] = len(model) == len(expected) + bool(pending)
+    return checks
+
+
 def grade(case, rule, response):
     data = response.get("data") or {}
     status = data.get("status", response["status"])
@@ -109,7 +183,7 @@ def grade(case, rule, response):
     calls = [s for s in steps if s["name"] == "tool"]
     model = [s for s in steps if s["name"].startswith("model.")]
     for request_key in ("cross_id", "date", "time"):
-        if status not in ("clarify", "error") and not rule.get("sequence"):
+        if status not in ("clarify", "error") and "sequence" not in rule:
             assertions[request_key] = data.get(request_key) == case["input"][request_key]
     if case["input"]["intent"] == SEND or (calls and all(s["tool"] == SEND for s in calls)):
         assertions["stop_after_send"] = all(
@@ -140,17 +214,11 @@ def grade(case, rule, response):
             ("model.summary", "ok"),
         ],
     }
-    if rule.get("sequence"):
-        assertions["tool_sequence"] = [s["tool"] for s in calls] == rule["sequence"]
-        if "batch_id" in rule:
-            assertions["same_batch"] = bool(calls) and calls[0].get("batch_id") == rule["batch_id"] and all(
-                s["arguments"].get("batch_id") == rule["batch_id"] for s in calls[1:]
-            )
-        assertions["grounded_answer"] = all(t in response.get("summary", "") for t in rule["phrases"])
-        assertions["model_stages"] = all(s["status"] == "ok" and not s.get("degradation") for s in model)
-        if not case["id"].startswith("入口"):
+    if "sequence" in rule:
+        assertions.update(_sequence_checks(rule, response, calls, model))
+        if rule["sequence"] and not case["id"].startswith("入口"):
             assertions["expected_tool"] = bool(calls) and calls[0]["tool"] == rule["sequence"][0]
-            assertions["summary_completed"] = bool(model) and assertions["model_stages"]
+            assertions["summary_completed"] = bool(model) and assertions["model_stages"] and assertions["completion"]
     if rule.get("expected_tool"):
         assertions["expected_tool"] = bool(calls) and calls[0]["tool"] == rule["expected_tool"]
         # 这四题均只需一次查询。续查成功不等于已完成最后一步摘要。
@@ -240,14 +308,17 @@ def code_provenance(root):
     return version, changes.hexdigest()
 
 
-def run(output, live=False, *, loop=False):
+def run(output, live=False, *, loop=False, multi=False):
+    if loop and multi:
+        raise ValueError("请分别运行 --loop 和 --multi")
+
     def read(name):
         return json.loads((DATASET / name).read_text())
 
-    suite = "loop/" if loop else ""
+    suite = "loop/" if loop else "multi/" if multi else ""
     cases, rules = read(suite + "cases.json"), read(suite + "rubric.json")
-    if loop:
-        output = output / "loop"
+    if suite:
+        output = output / suite
     fixtures = read("fixtures.json") | read("history.json")
     assert {c["id"] for c in cases} == rules.keys() and len(cases) == len(rules)
     live_agent = None
@@ -255,7 +326,7 @@ def run(output, live=False, *, loop=False):
         cases = [c for c in cases if loop or c.get("live_eligible")]
         output = output / "live"
         live_agent = configured_agent()
-    files = sorted(DATASET.glob("*.json")) if not loop else [
+    files = sorted(DATASET.glob("*.json")) if not suite else [
         DATASET / "fixtures.json", DATASET / "history.json", *sorted((DATASET / suite).glob("*.json"))
     ]
     digest = hashlib.sha256(b"".join(p.read_bytes() for p in files)).hexdigest()
@@ -414,11 +485,13 @@ if __name__ == "__main__":
     parser.add_argument(
         "--live", action="store_true", help="只运行同一冻结集内的真实模型选择与摘要案例，另存 live/"
     )
-    parser.add_argument("--loop", action="store_true", help="单独核验连续查证、证据不足和及时停止")
+    suites = parser.add_mutually_exclusive_group()
+    suites.add_argument("--multi", action="store_true", help="单独核验多目标同批查证和未完成的后问")
+    suites.add_argument("--loop", action="store_true", help="单独核验连续查证、证据不足和及时停止")
     args = parser.parse_args()
-    report = run(args.output, args.live, loop=args.loop)
-    if args.loop:
-        args.output = args.output / "loop"
+    report = run(args.output, args.live, loop=args.loop, multi=args.multi)
+    if args.loop or args.multi:
+        args.output = args.output / ("loop" if args.loop else "multi")
     print(json.dumps(report["stats"], ensure_ascii=False))
     print((args.output / "live" if args.live else args.output) / "latest.json")
     raise SystemExit(int(not all(r["passed"] for r in report["cases"].values())))

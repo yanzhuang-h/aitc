@@ -12,7 +12,8 @@ from datahub.flow_index import FLOW_ID
 from models import ModelRequest, as_model_gateway
 from .observation_queries import LATEST, GENERATED, SENT, PASSAGES, MEMBER, LEARNING
 from .ops_routing import (
-    DAILY_LEARNING, DIAGNOSTICS, ORDERED, SEND, WHY, WAVE, QueryTurn, linked_send_batch, missing_fields, report_kinds,
+    DAILY_LEARNING, DIAGNOSTICS, ORDERED, ORDERED_NEXT, SEND, WHY, WAVE, QueryTurn,
+    linked_send_batch, missing_fields, report_kinds,
     diagnostic_intent, resolve_query, tool_arguments, validate_request,
 )
 from models.usage import model_label, reported_usage
@@ -61,7 +62,7 @@ def _summary_contract(choices, order_size, *, ordered, structured):
     if ordered and len(choices) == 1:
         # 此时只有一项可查。提示中不再列举本步不可用的其他工具。
         tool = next(iter(choices))
-        prompt += ('用户明确要求分步查证。证据句仅回答了第一问。当前问题是尚未查的后问。'
+        prompt += ('用户明确要求分步查证。上一项已查完，当前问题尚未查证。'
                    f'若 {tool} 能直接核实后问，输出 {{"next":"{tool}"}}。只有无关或证据无法关联时才停止。')
     elif ordered and choices:
         prompt += ('这次只处理用户后续问题。已查工具不再可选，证据句是上一项的结果。'
@@ -116,7 +117,11 @@ def _link_evidence(name, data, scope):
         if isinstance(obs, str) and FLOW_ID.fullmatch(obs):
             scope["observation_id"] = obs
             return True
-    if name in (SEND, SENT, WHY) and data.get("status") in ("sent", "located"):
+    if name == LEARNING:
+        # 经验记录可缺项，只有核实到同批决策后才续查。不能把请求参数的回显当证据。
+        return bool(scope.get("batch_id") and data.get("decision_batch_id") == scope["batch_id"])
+    wave_decision = name == WAVE and (data.get("decision") or {}).get("trace_id")
+    if wave_decision or (name in (SEND, SENT, WHY) and data.get("status") in ("sent", "located")):
         batch = linked_send_batch(data) if name == SEND else data.get("batch_id")
         if not isinstance(batch, str) or not re.fullmatch(r"[\w-]{1,128}", batch):
             return False
@@ -125,9 +130,9 @@ def _link_evidence(name, data, scope):
         if name == SENT:
             at = data["at"]
             scope.update(date=at[:10], time=at[11:19])
-        if name == WHY:
+        if name in (WHY, WAVE, SEND):
             sent = data.get("sent", [])
-            if len(sent) == 1 and sent[0].get("batch_id") == batch:
+            if len(sent) == 1 and sent[0].get("batch_id") == batch and sent[0].get("at"):
                 scope["send_time"] = sent[0]["at"][11:19]
         scope["batch_id"] = batch
         return True
@@ -144,6 +149,17 @@ def _trace_batch(data):
     if status in ("located", "published", "included", "excluded") or (data.get("decision") or {}).get("trace_id"):
         return data.get("batch_id")
     return None
+
+
+def _scope_conflict(args, data):
+    # 截至时间查询可能命中更早的记录。只有已绑定批次才要求配时日与返回记录相同。
+    if args.get("cross_id") and data.get("cross_id") and str(data["cross_id"]) != str(args["cross_id"]):
+        return True
+    batch = args.get("batch_id")
+    if not batch:
+        return False
+    return (data.get("date", args.get("date")) != args.get("date")
+            or any(value and value != batch for value in (data.get("batch_id"), _trace_batch(data))))
 
 
 def _clarify(message):
@@ -199,6 +215,7 @@ class OpsAgent:
             with step(
                 "return",
                 completion=result.get("meta", {}).get("completion"),
+                pending_tools=result.get("meta", {}).get("pending_tools", []),
                 result_status=data.get("status", result["status"]),
                 stop_reason=result.get("meta", {}).get("stop_reason", turn.route["mode"]),
                 summary_source=result.get("meta", {}).get(
@@ -226,6 +243,11 @@ class OpsAgent:
                 result = ToolResponse.error("工具执行失败：" + type(error).__name__).to_dict()
                 event["error"] = type(error).__name__
             data = result.get("data") or {}
+            if call_id and result["status"] == "ok" and _scope_conflict(args, data):
+                # 工具异常返回了其他批次时，不把错配摘要或定位信息带进本轮及会话。
+                event["error"] = "evidence_scope_mismatch"
+                result = ToolResponse.error("返回的证据与本轮查询范围不一致，请核对归档。").to_dict()
+                data = {}
             event.update(
                 status="ok" if result["status"] == "ok" else "failed",
                 result_status=data.get("status"),
@@ -253,9 +275,32 @@ class OpsAgent:
 
 
 def _single_target(part):
-    # 明确的单项要求可约束选项。复合问题仍由模型根据证据选择下一步。
+    # 只对可独立识别的请求限定工具。
     if part and not re.search(r"和|以及|并|，|、|,|然后|再查", part):
-        return diagnostic_intent(part)
+        return diagnostic_intent(part) or (SEND if re.fullmatch(r"(?:查|看|核对)?发送", part) else None)
+
+
+_GOAL_LABELS = {
+    SEND: "本轮发送", WHY: "配时依据", LEARNING: "经验影响", WAVE: "绿波建议",
+    PASSAGES: "过车记录", MEMBER: "当批是否计入", LATEST: "最近上报", SENT: "最近发送", GENERATED: "最近生成",
+}
+
+
+def _follow_targets(text):
+    """仅提取明确要求的证据项。保留用户顺序，同一工具查一次，工具参数始终由宿主绑定。"""
+    targets = {}
+    for part in re.split(ORDERED_NEXT + r"|以及|并且|并(?=查|看|核)|[，,、；;和]", text):
+        part = part.strip(" 。")
+        if not part or re.search(r"不问|不用|无需|不要|不必|别查|不查", part):
+            continue
+        name = _single_target(part)
+        if not name and PASSAGES in targets and re.search("计入|参与|算进|纳入", part):
+            name = MEMBER
+        if not name and re.fullmatch(r"(?:查|看|核对)?(?:同批)?经验(?:表)?", part):
+            name = LEARNING
+        if name:
+            targets.setdefault(name, part)
+    return targets
 
 
 class _Investigation:
@@ -277,7 +322,8 @@ class _Investigation:
         # 后问的独立时间范围不能改变首问，也不能借用首问的批次代查日更。
         self.independent = bool(re.search(latest, self.follow) or DAILY_LEARNING.search(self.follow))
         self.start = _single_target(ordered.group("first").strip(" ，,。")) if ordered else None
-        self.target = _single_target(self.follow)
+        self.targets = _follow_targets(self.follow)
+        self.round_anchor = None
         self.initial = self.available()
 
     def next_tool(self, *, after_tool):
@@ -288,11 +334,19 @@ class _Investigation:
         self.stop_reason = "deadline"
         return None
 
+    def pending(self):
+        return [tool for tool in self.targets if tool not in self.history or tool == self.failed_followup]
+
     def available(self):
         history, args, scope = self.history, self.args, self.scope
         # 首次查询必须保留用户给的筛选条件。续查只能用同轮事实，不拼接两个独立的“最新”。
         choices = {}
-        requested = self.target if history else self.start
+        requested = self.start
+        if history:
+            pending = self.pending()
+            if self.targets and not pending:
+                return {}
+            requested = pending[0] if pending else None
         for name, description in self.descriptions.items():
             if requested and name != requested:
                 continue
@@ -300,7 +354,7 @@ class _Investigation:
                 # 续查只沿已定位的配时批次核验采用情况，不由模型猜学习来源日。
                 if not history and "time" in args:
                     continue
-                if history and (not scope.get("batch_id") or not history.keys() & {SEND, SENT, WHY}):
+                if history and not self.round_anchor:
                     continue
             if name in history or (history and name in (LATEST, GENERATED, SENT)):
                 continue
@@ -414,18 +468,31 @@ class _Investigation:
         if len(history) >= MAX_TOOL_CALLS:
             self.stop_reason = "tool_limit"
             return
-        if name in (LATEST, GENERATED, MEMBER, WAVE, LEARNING):
+        if name in (LATEST, GENERATED, MEMBER) or (name in (WAVE, LEARNING) and not self.pending()):
             # 终点工具直接交付，报文内容、来源路径和原始标识无需发给模型。
             self.stop_reason = "terminal_tool"
             return
         linked = _link_evidence(name, data, self.scope)
+        if linked and name in (SEND, SENT, WHY, WAVE):
+            scope = self.scope
+            self.round_anchor = dict(cross_id=scope["cross_id"], date=scope["date"],
+                                     time=scope.get("send_time", scope["time"]), batch_id=scope["batch_id"])
+        if not linked and name in (WAVE, LEARNING):
+            self.stop_reason = "unlinked_evidence"
+            return
         choices = self.available() if linked else {}
         if name == PASSAGES and not linked:
             self.stop_reason = "flow_not_unique" if data.get("status") == "matched" else data["status"]
             if data.get("verified"):
                 last["summary"] += "如需核对是否计入，请指定唯一的 FLOW 接收标识或文件行号。"
             return
-        summary = last["summary"] if name != PASSAGES else "该分钟有唯一可关联的过车记录。"
+        summary = last["summary"]
+        if name == PASSAGES:
+            summary = "该分钟有唯一可关联的过车记录。"
+        elif name in (WAVE, LEARNING):
+            summary = "已定位同一批次，上一项的查证结果已保留。"
+        pending = self.pending()
+        question = self.targets[pending[0]] if pending else self.follow or self.text
         sentences = [part + "。" for part in summary.strip("。").split("。") if part]
         try:
             with step("model.summary", degradation="use_tool_result") as event:
@@ -433,14 +500,14 @@ class _Investigation:
                            else "AITC_OPS_FALLBACK_SUMMARY_FORMAT")
                 structured = os.getenv(setting) == "json_schema"
                 event["response_format"] = "json_schema" if structured else "prompt"
-                order_size = len(sentences) if name != PASSAGES else 0
+                order_size = 0 if name in (PASSAGES, WAVE, LEARNING) else len(sentences)
                 instructions, extra = _summary_contract(
-                    choices, order_size, ordered=bool(self.ordered and len(history) == 1), structured=structured,
+                    choices, order_size, ordered=bool(pending or (self.ordered and len(history) == 1)), structured=structured,
                 )
                 answer = self.invoke(
                     self.selected, instructions,
                     {"已查": {k: v["status"] for k, v in history.items()},
-                     "证据句": sentences, "可续查": choices, "问题": self.follow or self.text}, event, extra_body=extra,
+                     "证据句": sentences, "可续查": choices, "问题": question}, event, extra_body=extra,
                 )
                 action = _summary_action(answer, choices, order_size, event)
                 event["action"] = action
@@ -457,7 +524,9 @@ class _Investigation:
 
     def result(self):
         last, history = self.last, self.history
-        target, failed_followup = self.target, self.failed_followup
+        pending = self.pending()
+        if self.failed_followup and self.failed_followup not in pending:
+            pending.insert(0, self.failed_followup)
         stop_reason = self.stop_reason
         if last is None:
             last = _clarify("未能确定要查哪项，请说明要查上报、生成方案、发送、原因还是过车记录。")
@@ -470,14 +539,17 @@ class _Investigation:
                 part for row in history.values() for part in row["summary"].split("。") if part
             )
             last["summary"] = "。".join(sentences) + "。"
-        if history and last["status"] == "ok" and (self.independent or failed_followup or (target and target not in history)):
+        if self.round_anchor and self.turn.tool in (LEARNING, WAVE):
+            last["meta"]["round_anchor"] = self.round_anchor
+        if history and last["status"] == "ok" and (self.independent or pending):
             last["meta"]["completion"] = "partial"
-            if failed_followup or target:
-                last["meta"]["pending_tool"] = failed_followup or target
+            if pending:
+                last["meta"].update(pending_tool=pending[0], pending_tools=pending)
             if self.independent:
                 last["summary"] += "后问涉及独立时间范围，请另行指定查询日期或截止时间。"
             else:
-                last["summary"] += "后续查证尚未完成，以上仅保留已查到的证据和查询状态。"
+                missing = "、".join(_GOAL_LABELS[t] for t in pending)
+                last["summary"] += f"{missing}尚未完成查证，以上仅保留已查到的证据和查询状态。"
                 if stop_reason == "answered":
                     stop_reason = "follow_up_incomplete"
         last["meta"]["stop_reason"] = stop_reason

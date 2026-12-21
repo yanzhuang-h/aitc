@@ -1,0 +1,244 @@
+{
+  "多查-四项": {
+    "expected_status": "missing_evidence",
+    "required": {
+      "cross_id": "1900001",
+      "date": "2026-11-25"
+    },
+    "insufficient": true,
+    "sequence": [
+      "query_round_send",
+      "diagnose_round",
+      "query_learning_evidence",
+      "query_round_green_wave"
+    ],
+    "results": [
+      "sent",
+      "located",
+      "partial",
+      "missing_evidence"
+    ],
+    "phrases": [
+      "08:00:14",
+      "21, 42",
+      "同批发送与发布一致",
+      "冷启动候选保留",
+      "无法确认经验是否改变最终绿时",
+      "无法判定绿波建议",
+      "信号机执行未核实"
+    ],
+    "pending_tools": [],
+    "batch_id": "B1",
+    "time": "08:00"
+  },
+  "多查-绿波后经验": {
+    "expected_status": "partial",
+    "required": {
+      "cross_id": "1900001",
+      "date": "2026-11-25"
+    },
+    "insufficient": true,
+    "sequence": [
+      "query_round_send",
+      "query_round_green_wave",
+      "query_learning_evidence"
+    ],
+    "results": [
+      "sent",
+      "missing_evidence",
+      "partial"
+    ],
+    "phrases": [
+      "08:00:14",
+      "21, 42",
+      "无法判定绿波建议",
+      "信号机执行未核实",
+      "无法确认经验是否改变最终绿时"
+    ],
+    "pending_tools": [],
+    "batch_id": "B1",
+    "time": "08:00"
+  },
+  "多查-经验后绿波": {
+    "expected_status": "missing_evidence",
+    "required": {
+      "cross_id": "1900001",
+      "date": "2026-11-25"
+    },
+    "insufficient": true,
+    "sequence": [
+      "query_round_send",
+      "query_learning_evidence",
+      "query_round_green_wave"
+    ],
+    "results": [
+      "sent",
+      "partial",
+      "missing_evidence"
+    ],
+    "phrases": [
+      "08:00:14",
+      "21, 42",
+      "无法确认经验是否改变最终绿时",
+      "无法判定绿波建议",
+      "信号机执行未核实"
+    ],
+    "pending_tools": [],
+    "batch_id": "B1",
+    "time": "08:00"
+  },
+  "多查-决策后经验": {
+    "expected_status": "partial",
+    "required": {
+      "cross_id": "1900001",
+      "date": "2026-11-25"
+    },
+    "insufficient": true,
+    "sequence": [
+      "query_round_send",
+      "diagnose_round",
+      "query_learning_evidence"
+    ],
+    "results": [
+      "sent",
+      "located",
+      "partial"
+    ],
+    "phrases": [
+      "08:00:14",
+      "21, 42",
+      "同批发送与发布一致",
+      "冷启动候选保留",
+      "无法确认经验是否改变最终绿时"
+    ],
+    "pending_tools": [],
+    "batch_id": "B1",
+    "time": "08:00"
+  },
+  "中断-首步早停": {
+    "expected_status": "sent",
+    "required": {
+      "cross_id": "1900001",
+      "date": "2026-11-25"
+    },
+    "insufficient": true,
+    "sequence": [
+      "query_round_send"
+    ],
+    "results": [
+      "sent"
+    ],
+    "phrases": [
+      "08:00:14",
+      "21, 42"
+    ],
+    "pending_tools": [
+      "diagnose_round",
+      "query_learning_evidence"
+    ],
+    "batch_id": "B1",
+    "time": "08:00",
+    "model_end": "use_summary"
+  },
+  "中断-跳过原因": {
+    "expected_status": "sent",
+    "required": {
+      "cross_id": "1900001",
+      "date": "2026-11-25"
+    },
+    "insufficient": true,
+    "sequence": [
+      "query_round_send"
+    ],
+    "results": [
+      "sent"
+    ],
+    "phrases": [
+      "08:00:14",
+      "21, 42"
+    ],
+    "pending_tools": [
+      "diagnose_round",
+      "query_round_green_wave"
+    ],
+    "batch_id": "B1",
+    "time": "08:00",
+    "model_end": "failed"
+  },
+  "中断-第二步超时": {
+    "expected_status": "missing_evidence",
+    "required": {
+      "cross_id": "1900001",
+      "date": "2026-11-25"
+    },
+    "insufficient": true,
+    "sequence": [
+      "query_round_send",
+      "query_round_green_wave"
+    ],
+    "results": [
+      "sent",
+      "missing_evidence"
+    ],
+    "phrases": [
+      "08:00:14",
+      "21, 42",
+      "无法判定绿波建议",
+      "信号机执行未核实"
+    ],
+    "pending_tools": [
+      "query_learning_evidence"
+    ],
+    "batch_id": "B1",
+    "time": "08:00",
+    "model_end": "timeout"
+  },
+  "边界-多批": {
+    "expected_status": "ambiguous",
+    "required": {
+      "cross_id": "1900001",
+      "date": "2026-11-25"
+    },
+    "insufficient": true,
+    "sequence": [
+      "query_round_send"
+    ],
+    "results": [
+      "ambiguous"
+    ],
+    "phrases": [
+      "08:00:14",
+      "08:00:44",
+      "B1",
+      "B2"
+    ],
+    "pending_tools": [
+      "diagnose_round",
+      "query_learning_evidence"
+    ],
+    "batch_id": null,
+    "time": "08:00"
+  },
+  "边界-跨路口": {
+    "expected_status": "clarify",
+    "required": {},
+    "insufficient": true,
+    "sequence": [],
+    "results": [],
+    "phrases": [
+      "分开查询"
+    ],
+    "pending_tools": []
+  },
+  "边界-跨日": {
+    "expected_status": "clarify",
+    "required": {},
+    "insufficient": true,
+    "sequence": [],
+    "results": [],
+    "phrases": [
+      "分开查询"
+    ],
+    "pending_tools": []
+  }
+}
