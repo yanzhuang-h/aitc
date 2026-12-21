@@ -14,7 +14,30 @@
 | `gen_online_config.py` | 由 `lib/Global_intersection_coordinate` 的 `road_map`/`online_map_info` 计算互联网数据映射 | 当前目录下 `intersection_to_rid_lambda.py`、`new_online_data_map_lambda.py`；核对后手工合并进 `Lambdas.py`，不要提交（已在 `.gitignore` 中） |
 | `gen_api_docs.py` | 生成《AITC 对外 HTTP 接口说明》Word 文档，依赖 `python-docx` | 仓库 `docs/对外HTTP接口说明.docx`，路径按脚本位置定位，与当前目录无关 |
 
-## 生产环境经验补训与只读诊断
+## 单个 ZIP 交付、提前补训与回传
+
+开发机在已验证的干净主分支运行 `.venv/bin/python tools/release.py`。只转交 `../releases/AITC-V*.zip` 中本次生成的 ZIP。校验值和报告留在开发机。默认包内含离线依赖、.env、release-info.json 和维护命令，按受限生产材料传递。
+
+**运维先做准备，保留旧服务运行。** 使用原服务账户在生产机的 shared 同级目录操作。把 ZIP 文件名换成收到的版本。需要 Linux、Python 3.11（含 venv）、unzip、flock、nice，预留样本池副本、按日中间文件和回传包所需磁盘。若 python3.11 不在 PATH，先设置 `export AITC_PYTHON=/实际路径/python3.11`。
+
+~~~bash
+zip=AITC-V3.0.1221.0.zip
+unzip -q "$zip" && cd "${zip%.zip}" && { nohup bash tools/deploy.sh prepare >prepare.log 2>&1 </dev/null & }
+~~~
+
+在版本目录用 `tail -f prepare.log` 查看进度，退出查看不影响任务。首次运行会用包内离线依赖准备版本自己的 .venv，并用较低 CPU 优先级顺序处理历史。请错开业务高峰与中午日更。这个命令不启动交通服务，不改当前运行表、样本池和服务环境。首次来源默认同级 shared。若上一版已绑定独立经验池，新版准备时必须在 prepare 后加 `--from-review 旧任务编号`，防止误用切换前的 shared。若已回滚原池，明确传入 `--from-review shared`。
+
+- 默认从 shared/logs_data 下实际保存的 FLOW、EXTEND 日志自动发现北京日期，按先后检查到昨天，不限制 7 天或 30 天。沿用原通州清单、日更首尾检查、次日迟到记录核验、去重和发布门槛。只在隔离副本签发候选，30 条按经验点计。完成扫描不代表有新增经验。
+- 等日志出现“请回传”，只回传这一个 .tar.gz。包含补训前及候选的运行表、样本池、可用滚动表、日记录、活动与回滚快照、时段表、本次进度和 review.json（版本、配置指纹、文件 SHA-256 及结果）。不打包原始过车文件、逐车观测、.env 或密钥。仅需取当前池时，在活动版本目录执行 `bash tools/deploy.sh collect`，不补训。
+- 若日更持锁、环境未就绪、池或清单缺失，按错误处理后重试。出现“暂不切换”仍回传生成的包。处理断档、旧采样配置无法核实或顺序重建提示后再复查，不用 --force 强行写入。
+
+**我方在测试机复核。** 核对 review.json 的 result、Git 提交、配置指纹和每个文件的 SHA-256。用同一配置、历史报文、接收窗口分别指定 before 和 candidate 的运行表和清单做隔离回放，核对有效样本、实际命中、配时变化及安全检查。原始日志沿用测试机已有材料。不同日期回放只能作对照。确认可上线后回复对应任务编号。
+
+**切换单独执行。** 在新版本目录先执行 `bash tools/deploy.sh check 任务编号`。通过后，按现场原流程停旧服务，再执行 `bash tools/deploy.sh select 任务编号`。select 复核后只把新版本 .env 绑定到该候选副本，不启停服务。成功后沿用现场启动方式，使用本版本的 `.venv/bin/python Server_AITC.py`。禁止双实例下发。跨日、旧池日更、日志补档或配置变化时需重新 prepare 并复核。若 select 未通过，继续原版。回滚时先停新版，再按原方式恢复旧版。
+
+选中后 `shared/experience_reviews/任务编号/candidate` 是新版本持续使用的经验目录，**不得清理**。日更与配时读取同一张表，后续取证使用 collect。未变更服务原有的启动补跑和每日任务。
+
+## 手动日期和只读诊断
 
 服务自动补跑缺失日期。手动补训通过同一在线经验池处理生产保存的同日 FLOW 和 EXTEND。独立离线制表见 [offline_tools](../offline_tools/README.md)。
 
@@ -22,8 +45,8 @@
 # 预览过去7个完整日，不含当天；默认19组＋已登记的平台路口
 .venv/bin/python tools/backfill_experience.py
 
-# 在生产版本目录执行，积累经验并按原质量门槛发布
-.venv/bin/python tools/backfill_experience.py --apply
+# 只预览通州所有留存日，直接加 --apply 会改当前池，提前补训请使用上面的 prepare
+.venv/bin/python tools/backfill_experience.py --auto --roads tongzhou
 
 # 只读核查任务记录、发布文件、当前配置的读取表和最近候选日志
 .venv/bin/python tools/check_online_learning.py --cross 1700125 --cross 1700240
@@ -33,13 +56,13 @@
 - 手动日期默认昨天结束，向前七天，也可用 `--days` 或 `--start/--end`。生产默认在启动 5 分钟后及每天中午 12:00 按日期从旧到新重查截至昨天的最近 10 天。11 月 19 日启动时覆盖 11 月 9–18 日。显式设置 `AITC_EXPERIENCE_POOL_INITIAL_DELAY_SECONDS=0` 时仅运行中午任务。
 - 补训启动后，终端按已检查的来源日显示进度条。`[###-------] 已检查 3/10` 表示已检查三天，各行同时显示发布、复用或待收齐状态。后台可在 `server.log` 查看。
 - 自动处理要求同日 `FLOW` 和 `EXTEND` 都存在，其尾部落盘记录在日末最后一个学习窗口内。待收齐的日期记录在 `experience_pool_catchup` 日志中。复用历史报告时，日更及补跑日志标为 `reused_existing_report`，`table_updated` 表示本次执行是否发布。
-- `--roads online` 覆盖【19组】和本地已登记的平台路口。也可指定 `19`、`49` 或路口编号列表。旧 `all` 按 `plan_id_overrides.json` 的全部路口键处理。
+- `--roads online` 使用已登记的平台路口。通州使用 `--roads tongzhou`，个别路口可用逗号分隔的编号列表。旧 `all` 按 `plan_id_overrides.json` 的全部路口键处理。
 - 预览显示所选路口总数和各范围计数，并按自动补跑的日末检查逐日提示缺文件、未收齐或无法读取。
 - 正式门槛默认30样本。缺文件、缺配置等跳过会在报告说明，执行结束返回非零；零候选及未达到发布门槛不伪装为已发布。
 - `--force` 在锁内复查日记录，已入池样本继续去重。若某路口已有更晚入池记录，该路口在对应旧日进入 `rebuild_required_roads`，其余路口继续。待重建路口用保留基表按日期重建。
-- `run_experience_pool_now.py` 复用同一实现并立即执行，默认 T-1、30 样本和 19 组＋平台路口。正式周补训使用上述入口。
+- `run_experience_pool_now.py` 复用同一实现并立即执行，默认 T-1、30 样本和 19 组＋平台路口。独立提前补训使用 prepare。
 - 诊断逐行扫描日志，分别显示阶段反馈达标情况与窗口内 FLOW 时间点数，并核对最近七个完整日的运行记录与范围、发布表与清单指纹、分配器配置读取路径和最新日志经验指纹。路径不同可能是有意对照，指纹不同也可能是日志早于文件更新；需结合时段判断，不能单凭诊断证明另一进程已加载或信号机已执行。
-- 生产补训完成后回传终端输出及输出中列出的逐日报告；正常部署排查仍沿用[运维与问题](https://dkrg-heu.feishu.cn/wiki/MYYgwcG52iK4rjk0gTkcTaddnCc)的回传流程。
+- 提前补训只回传脚本生成的一个压缩包，正常部署排查仍沿用[运维与问题](https://dkrg-heu.feishu.cn/wiki/MYYgwcG52iK4rjk0gTkcTaddnCc)的回传流程。
 
 ## 20—30分钟短时试运行
 
