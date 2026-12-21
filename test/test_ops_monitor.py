@@ -10,6 +10,7 @@ import unittest
 from unittest.mock import patch
 
 from agents.ops_monitor import OpsMonitor
+from tools.eval_ops_agent import DATASET, install_inputs, make_agent
 from tools.ops_memory_local import local_server
 
 
@@ -129,6 +130,68 @@ class OpsMonitorTests(unittest.TestCase):
         self.assertFalse(data["traces"][0]["degraded"])
         self.assertEqual(data["stats"]["queries"], 1)
         self.assertEqual(self.server._monitor.snapshot("other")["traces"], [])
+
+    def test_all_suites_use_separate_reports_and_keep_private_cases_out(self):
+        for prefix, folder, count in (("", "", 60), ("loop_", "loop", 4), ("multi_", "multi", 10)):
+            for live in (True, False):
+                target = self.reports / folder / ("live" if live else "") / "latest.json"
+                target.parent.mkdir(exist_ok=True, parents=True)
+                total = 4 if live else count
+                stats = dict(correct=[total, total], unsupported_cause=[0, 0],
+                             tool_choice=[1, 1], grounded_summary=[1, 1])
+                target.write_text(json.dumps(dict(code="abcdef", dataset_sha256="12"*32, stats=stats,
+                                                 cases={"private": "do-not-copy"}, regressions=[],
+                                                 real_model_evaluated=live)))
+                reports = self.send()["evaluations"]
+                report = reports[prefix + ("live" if live else "offline")]
+                self.assertEqual(report["correct"], [total, total])
+                self.assertIs(report["live"], live)
+                self.assertNotIn("do-not-copy", str(reports))
+        self.assertEqual(len(reports), 6)
+        (self.reports / "multi/live/latest.json").write_text("{")
+        reports = self.send()["evaluations"]
+        self.assertEqual(reports["multi_live"]["status"], "invalid")
+        self.assertEqual(reports["multi_offline"]["correct"], [10, 10])
+
+    def test_monitor_keeps_model_fingerprints_and_each_returned_batch(self):
+        cases = json.loads((DATASET / "multi/cases.json").read_text())
+        case = next(c for c in cases if c["id"] == "多查-四项")
+        install_inputs(self.archive, case["available"], json.loads((DATASET / "fixtures.json").read_text()))
+        self.server.agent_harness.ops_agent.gateway = make_agent(case["model"]).gateway
+        reply = self.send(case["input"], path="/api/agent/query")
+        row = self.send()["traces"][0]
+        actual = [s for s in reply["meta"]["trace"]["steps"] if s["name"].startswith("model.")]
+        models = [s for s in row["steps"] if s["name"].startswith("model.")]
+        self.assertEqual([s["prompt_sha256"] for s in models], [s["prompt_sha256"] for s in actual])
+        self.assertNotIn("skill", models[0])
+        self.assertEqual([s["skill_section"] for s in models[1:]], ["decision", "learning", "wave"])
+        self.assertTrue(all(s["skill"] == "aitc-timing-evidence" and s["action"] == "next" for s in models[1:]))
+        tools = [s for s in row["steps"] if s["name"] == "tool"]
+        self.assertEqual([s["batch_id"] for s in tools], ["B1"] * 4)
+        self.assertEqual(tools[1]["decision_trace_id"], "T1")
+        self.assertEqual([s["result_status"] for s in tools], ["sent", "located", "partial", "missing_evidence"])
+        self.assertEqual(row["steps"][-1]["pending_tools"], [])
+        self.assertFalse(row["degraded"])
+        for private in (case["input"]["request_text"], reply["summary"], "arguments", "sources"):
+            self.assertNotIn(private, str(row))
+
+    def test_monitor_rejects_invalid_fields_and_keeps_legacy_pending_tool(self):
+        monitor = OpsMonitor()
+        secret = "不应导出的内容"
+        trace = dict(query_trace_id="q", elapsed_ms=1, steps=[
+            dict(name="model.summary", status="ok", skill_status="unavailable", prompt_sha256=secret,
+                 action=secret, response_format=secret, prompt=secret, answer=secret),
+            dict(name="model.summary", status="ok", skill=secret, skill_section=secret, tool=secret),
+            dict(name="tool", status="ok", tool="query_round_send", arguments={"batch_id": "REQUEST_ONLY"},
+                 batch_id=secret, decision_trace_id=secret, prompt_sha256="f" * 64, sources=[secret]),
+            dict(name="return", status="ok", result_status="sent", completion="partial"),
+        ])
+        monitor.record("user", dict(meta=dict(trace=trace, pending_tool="diagnose_round")))
+        row = monitor.snapshot("user")["traces"][0]
+        self.assertEqual(row["steps"][0], dict(name="model.summary", status="ok", skill_status="unavailable"))
+        self.assertEqual(row["steps"][2], dict(name="tool", status="ok", tool="query_round_send"))
+        self.assertEqual(row["steps"][-1]["pending_tools"], ["diagnose_round"])
+        self.assertNotIn(secret, str(row))
 
     def test_unfinished_check_not_hidden_by_successful_send_lookup(self):
         monitor = OpsMonitor()

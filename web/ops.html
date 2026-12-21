@@ -20,9 +20,10 @@ button{cursor:pointer}button:hover{border-color:#077966;background:#effaf6}butto
 button:disabled{opacity:.5;cursor:wait}.sub{font-size:13px;border:none;background:#eff4f7;padding:5px 9px}
 #sample{margin:10px 0 18px}#result{white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.8;border-left:3px solid #12a689;padding:10px 14px;background:#f2faf7}
 #extra,pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:13px}summary{cursor:pointer;color:#076a61;margin-top:12px}
-#activity{max-height:340px;overflow:auto;margin-top:12px}.item{display:grid;grid-template-columns:74px 1fr auto;width:100%;border:0;border-top:1px solid #e2e9eb;border-radius:0;text-align:left;font-size:13px;padding:11px 6px;gap:8px}
+#activity{max-height:340px;overflow:auto;margin-top:12px}.item{display:grid;grid-template-columns:74px 1fr auto;width:100%;border:0;border-top:1px solid #e2e9eb;border-radius:0;text-align:left;font-size:13px;padding:11px 6px;gap:8px;overflow-wrap:anywhere}
 .item[aria-current=true]{background:#e4f4f0}.bad{color:#a04b0a}#timeline{border-top:1px solid #dce4e9;margin-top:12px;padding-top:12px;overflow-wrap:anywhere}
-#timeline div{border-left:2px solid #42ad9c;margin:8px 0;padding-left:12px}
+#timeline div{border-left:2px solid #42ad9c;margin:10px 0;padding-left:12px}
+#timeline .bad{border-color:#c5732a}#timeline code{display:block;font-size:12px;user-select:all}
 #reports{display:flex;gap:18px;flex-wrap:wrap}#reports div{flex:auto}#reports b{display:block}#topics{margin-top:10px}
 #status{font-size:13px;color:#bde6e2}#auth{margin-left:auto;display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 @media(max-width:780px){.grid,#counts{grid-template-columns:1fr}#counts{grid-template-columns:1fr 1fr;gap:10px}#counts div{padding:0 12px}#auth{margin-left:0}section{padding:14px}}
@@ -66,6 +67,14 @@ async function api(path,body){
  if(!res.ok)throw Error(reply.error || '访问失败');
  return reply;
 }
+const toolNames={
+ query_round_send:'本轮发送',diagnose_round:'配时依据',query_learning_evidence:'经验查证',query_round_green_wave:'绿波建议',
+ query_flow_passages:'过车记录',query_flow_membership:'当批计入',query_latest_report:'最近上报',query_latest_send:'最近发送',query_latest_plan:'最近生成'
+};
+const toolName=name=>toolNames[name]||name;
+const stages={'model.select':'选工具','model.summary':'复核证据',tool:'执行工具'};
+const actions={next:'续查',order:'重排证据句',use_summary:'沿用工具摘要'};
+const sections={decision:'配时依据',learning:'经验影响',wave:'绿波建议'};
 function inspect(row){
  current=row.query_trace_id;
  for(const b of $('activity').children)b.setAttribute('aria-current',String(b.dataset.trace===current));
@@ -73,30 +82,59 @@ function inspect(row){
  for(const [title,value] of [['配时批次',row.batch_id],['决策 Trace',row.decision_trace_id],['文字来源',row.summary_source],['会话状态',row.memory_state]]){
   if(value)panel.append(el('p',title+' · '+value));
  }
+ const last=row.steps.at(-1);
+ if(last?.completion==='partial'){
+  const pending=last.pending_tools?.map(toolName).join('、');
+  const warning=el('div','部分完成'+(pending?' · 待查工具 · '+pending:''));
+  warning.className='bad';panel.append(warning);
+ }
+ if(last?.stop_reason)panel.append(el('p','停止原因 · '+last.stop_reason));
+ const details=el('details','');
+ details.append(el('summary','全部步骤与调试字段（'+row.steps.length+' 步）'));
  for(const s of row.steps){
-  const part=el('div',s.name+'　'+s.status+'　'+s.elapsed_ms+' ms');
-  if(s.pending_tools?.length)part.append(el('p','待查工具 · '+s.pending_tools.join('、')));
-  const values=Object.entries(s).filter(([k,v])=>!['name','status','elapsed_ms','pending_tools'].includes(k)&&v!=null);
-  if(values.length)part.append(el('p',values.map(([k,v])=>k+' = '+v).join(' · ')));
+  const timing=s.elapsed_ms==null?'':' · '+s.elapsed_ms+' ms';
+  const raw=el('div',s.name+' · '+s.status+timing);
+  const values=Object.entries(s).filter(([k,v])=>!['name','status','elapsed_ms'].includes(k)&&v!=null&&v.length!==0);
+  if(values.length)raw.append(el('p',values.map(([k,v])=>k+' = '+v).join(' · ')));
+  details.append(raw);
+  if(!stages[s.name])continue;
+  const title=[stages[s.name],actions[s.action],toolName(s.tool),s.status].filter(Boolean).join(' · ');
+  const part=el('div','');part.append(el('b',title),el('small',timing));
+  if(s.name==='tool'){
+   if(s.result_status)part.append(el('p','证据状态 · '+s.result_status));
+   if(s.batch_id)part.append(el('p','返回批次 · '+s.batch_id));
+   if(s.decision_trace_id)part.append(el('p','决策 Trace · '+s.decision_trace_id));
+  }else{
+   if(s.model)part.append(el('p',[s.model,s.role,s.response_format].filter(Boolean).join(' · ')));
+   if(s.skill)part.append(el('p',['配时指引',s.skill,sections[s.skill_section],s.skill_section].filter(Boolean).join(' · ')));
+   if(s.skill_status==='unavailable')part.append(el('p','配时指引不可用，使用基础指令'));
+   if(s.prompt_sha256)part.append(el('small','系统指令 SHA-256'),el('code',s.prompt_sha256));
+  }
+  if(s.status!=='ok'||s.degradation||s.skill_status==='unavailable')part.className='bad';
+  if(s.error||s.action_error||s.degradation)part.append(el('p',[s.error,s.action_error,s.degradation].filter(Boolean).join(' · ')));
   panel.append(part);
  }
+ panel.append(details);
 }
 function paint({stats={},evaluations={},traces=[]}){
  $('counts').replaceChildren();$('activity').replaceChildren();$('reports').replaceChildren();
  for(const [title,v] of [['查询次数',stats.queries],['降级或异常',stats.degraded],['P95 延迟 / ms',stats.p95_ms],['已知 Token · 缺用量 '+(stats.missing_tokens??'–')+' 轮',stats.known_tokens]]){
   const block=el('div','');block.append(el('p',title),el('strong',v??'–'));$('counts').append(block);
  }
- for(const [key,name] of [['offline','离线回归'],['live','模型实测']]){
-  const r=evaluations[key],block=el('div','');block.append(el('b',name));
-  if(r?.status==='ok'&&r.live===(key==='live')){
-   block.append(el('p','通过 '+r.correct.join('/')+'　无依据归因 '+r.unsupported_cause.join('/')+'　选工具 '+r.tool_choice.join('/')));
-   block.append(el('small',r.code+(r.modified?' + 本地改动':'')+' · 题集 '+r.dataset+(r.comparable?' · 退步 '+r.regressions+' 题':'')));
-  }else block.append(el('p',!r?'未指定报告目录':r.status==='missing'?'暂无报告':'报告异常'));
-  $('reports').append(block);
+ for(const [suite,label] of [['','基础'],['loop_','续查'],['multi_','多目标']]){
+  for(const [mode,kind] of [['offline','离线回归'],['live','模型实测']]){
+   const key=suite+mode,name=label+' · '+kind;
+   const r=evaluations[key],block=el('div','');block.append(el('b',name));
+   if(r?.status==='ok'&&r.live===(mode==='live')){
+    block.append(el('p','通过 '+r.correct.join('/')+'　无依据归因 '+r.unsupported_cause.join('/')+'　选工具 '+r.tool_choice.join('/')));
+    block.append(el('small',r.code+(r.modified?' + 本地改动':'')+' · 题集 '+r.dataset+(r.comparable?' · 退步 '+r.regressions+' 题':'')));
+   }else block.append(el('p',!r?'未指定报告目录':r.status==='missing'?'暂无报告':'报告异常'));
+   $('reports').append(block);
+  }
  }
  for(const r of traces){
   const b=el('button','');b.className='item';b.dataset.trace=r.query_trace_id;
-  b.append(el('span',r.at.slice(11,19)),el('span',(r.cross_id||'—')+' · '+(r.tools.join(' → ')||r.steps[0].mode||'—')),el('span',r.steps.at(-1)?.completion==='partial'?'部分完成 · '+r.result:(r.result||'—')));
+  b.append(el('span',r.at.slice(11,19)),el('span',(r.cross_id||'—')+' · '+(r.tools.map(toolName).join(' → ')||r.steps[0]?.mode||'—')),el('span',r.steps.at(-1)?.completion==='partial'?'部分完成 · '+r.result:(r.result||'—')));
   if(r.degraded)b.classList.add('bad');
   b.onclick=()=>inspect(r);$('activity').append(b);
  }
