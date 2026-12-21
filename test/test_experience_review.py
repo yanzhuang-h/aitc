@@ -123,6 +123,20 @@ class ExperienceReviewTest(TestCase):
         with self.assertRaisesRegex(ValueError, "已完成"):
             review.check(self.version, self.shared, work)
 
+    def test_first_publication_only_has_a_prospective_rollback_path(self):
+        manifest = review._read(self.shared / review.MANIFEST)
+        Path(manifest["rollback_version_path"]).unlink()
+        manifest["previous_sha256"] = None
+        review._save(self.shared / review.MANIFEST, manifest)
+        make_logs(self.shared, self.yesterday)
+        work = self.prepare()
+        review.check(self.version, self.shared, work)
+        self.assertNotIn("previous.json", str(review._read(work / review.REPORT)["files"]))
+        manifest["previous_sha256"] = review._canonical_hash({"previous": True})
+        review._save(self.shared / review.MANIFEST, manifest)
+        with self.assertRaises(FileNotFoundError):
+            review.prepare(self.version, self.shared, self.shared)
+
     def test_missing_history_still_reports_no_activation(self):
         work = self.prepare(1)
         self.assertTrue((work / (work.name + ".tar.gz")).is_file())

@@ -98,7 +98,11 @@ def _files(root, *, original=None):
             path = Path(value)
             if path.parent != (original or root) / MANIFEST.parent or not path.name.startswith("experience_") or path.suffix != ".json":
                 raise ValueError(f"版本清单 {field} 与当前经验目录不符")
-            yield MANIFEST.parent / path.name
+            relative = MANIFEST.parent / path.name
+            # 首次从空表发布时清单仍预填回滚路径，但发布器没有写旧版快照。
+            if field == "rollback_version_path" and not manifest.get("previous_sha256") and not (root / relative).exists():
+                continue
+            yield relative
 
 
 def _validate(root):
