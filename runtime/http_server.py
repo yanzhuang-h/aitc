@@ -17,7 +17,7 @@ from infra.logging import LoggingMixin
 
 _USAGE_PATHS = {"/api/agent/usage": False, "/api/agent/usage/details": True}
 
-_PRIVATE_PATHS = {"/ops", "/api/agent/observability", "/api/agent/query", *_USAGE_PATHS}
+_PRIVATE_PATHS = {"/ops", "/api/agent/observability", "/api/agent/query", "/api/agent/calls", *_USAGE_PATHS}
 
 CONFIG_PATH_PREFIXES = (
     "/road_info",
@@ -104,6 +104,7 @@ class HttpRuntimeServer(LoggingMixin):
             )
         self.agent_harness = agent_harness
         self._server: ThreadingHTTPServer | None = None
+        self._thread: threading.Thread | None = None
         self._frontend_dir = Path(__file__).resolve().parent.parent / "web"
 
     @property
@@ -118,12 +119,13 @@ class HttpRuntimeServer(LoggingMixin):
         if self._server is not None:
             return
         server = ThreadingHTTPServer((self.host, self.port), self._build_handler())
+        listener = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.1}, daemon=True)
         try:
-            threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.1}, daemon=True).start()
+            listener.start()
         except RuntimeError:
             server.server_close()
             raise
-        self._server = server
+        self._server, self._thread = server, listener
         if self._ops_memory is not None:
             try:
                 self._ops_memory.start()
@@ -136,8 +138,9 @@ class HttpRuntimeServer(LoggingMixin):
         if self._server is not None:
             # shutdown 等待监听循环退出，必须由监听线程之外的调用方发起。
             self._server.shutdown()
+            self._thread.join()
             self._server.server_close()
-            self._server = None
+            self._server = self._thread = None
         if self._ops_memory is not None:
             self._ops_memory.close()
 

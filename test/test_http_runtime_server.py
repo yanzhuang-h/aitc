@@ -165,6 +165,17 @@ class HttpRuntimeServerTest(unittest.TestCase):
         self.assertIn("/api/agent/query", logs)
         self.assertNotIn("fixture-private", logs)
 
+    def test_call_history_is_private_even_with_a_query_string(self):
+        self.server.logger = Mock()
+        client = http.client.HTTPConnection(*self.server.address, timeout=2)
+        self.addCleanup(client.close)
+        client.request("GET", "/api/agent/calls?marker=private-calls")
+        with client.getresponse() as response:
+            self.assertEqual(response.status, 200)
+            self.assertEqual(response.getheader("Cache-Control"), "no-store")
+            response.read()
+        self.assertNotIn("private-calls", str(self.server.logger.info.call_args_list))
+
     def test_post_ingests_radar_payload(self):
         status, payload = self._request("POST", "/radar", json.dumps({"deviceNo": "d1"}))
 

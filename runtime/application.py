@@ -20,6 +20,7 @@ from phase_check import PeriodDispatchGuard, get_intersection_result_config, pha
 
 from app.config import RuntimeSettings
 from app.paths import LOGS_DIR, PROJECT_ROOT
+from models.usage import endpoint_id, model_label
 from models.usage_log import ModelUsageLog
 from lib.data_ANS.experience_reader import runtime_experience_path
 from control.policies import BaselineController
@@ -151,15 +152,17 @@ class AITCApplication(LoggingMixin):
                 return
             self._info(
                 "LLM 服务已就绪: %s (model=%s)",
-                self.model_gateway.base_url,
-                self.model_gateway.model,
+                endpoint_id(self.model_gateway),
+                model_label(self.model_gateway.model),
             )
         except Exception as error:
+            # HTTP 异常链可能包含原始地址和服务端响应，启动日志只记录故障类型。
+            reason = type(error).__name__
             if self.llm_required:
-                self._error("LLM 服务不可用且 llm_required=true，应用启动失败: %s", error)
-                raise RuntimeError(f"LLM service is required but unavailable: {error}") from error
+                self._error("LLM 服务不可用且 llm_required=true，应用启动失败: %s", reason)
+                raise RuntimeError(f"LLM service is required but unavailable: {reason}") from None
             if not self._stop_event.is_set():
-                self._warning("LLM 服务不可用，Agent 相关功能将降级: %s", error)
+                self._warning("LLM 服务不可用，Agent 相关功能将降级: %s", reason)
 
     def run(self) -> None:
         self.start()
