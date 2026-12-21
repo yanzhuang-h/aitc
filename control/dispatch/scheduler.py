@@ -111,8 +111,13 @@ class SynergyScheduler:
 
         def compute(strategy, scope, slot, future):
             try:
-                proposal = strategy.recommend(deepcopy(batch), scope, evaluated_at_ms=_now_ms())
-                result = deepcopy(proposal), _now_ms()
+                snapshot = deepcopy(batch)
+                started = _now_ms()
+                if started >= deadline_ms:
+                    result = None, None  # 调度排队或快照复制已耗尽预算，不调用策略。
+                else:
+                    proposal = strategy.recommend(snapshot, scope, evaluated_at_ms=started)
+                    result = deepcopy(proposal), _now_ms()
             except Exception as error:
                 slot.release()
                 future.set_exception(error)
@@ -152,8 +157,12 @@ class SynergyScheduler:
                                                     batch["batch_id"], kind, type(error).__name__)
                     skip(key, kind, scope, "strategy_error")
                     continue
-                results[key], arrivals[key] = future.result()
-                if arrivals[key] >= deadline_ms:
+                results[key], received = future.result()
+                if received is None:
+                    skip(key, kind, scope, "timeout")
+                    continue
+                arrivals[key] = received
+                if received >= deadline_ms:
                     skip(key, kind, scope, "late_result")
             if pending:
                 # 仅已通过预检的建议可缩短另一方的等待。按先到期的有效期或总截止，

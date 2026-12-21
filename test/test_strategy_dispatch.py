@@ -78,6 +78,66 @@ class StrategyDispatchTest(TestCase):
         strategy.recommend.side_effect = late
         self.assert_retained(self.review(scheduler), "late_result")
 
+    def test_expiry_during_snapshot_copy_prevents_start_and_releases_slot(self):
+        strategy = Mock(recommend=Mock(return_value=self.proposal))
+        scheduler = SynergyScheduler(strategy)
+
+        def slow_copy(batch):
+            self.clock.return_value = self.now + 1000
+            return deepcopy(batch)
+
+        with (patch("control.dispatch.scheduler.deepcopy", side_effect=slow_copy),
+              patch("control.dispatch.scheduler.Thread.start", new=lambda thread: thread.run())):
+            result = self.review(scheduler)
+        self.assert_retained(result, "timeout")
+        self.assertIsNone(result["corridors"][self.key]["received_at_ms"])
+        strategy.recommend.assert_not_called()
+        self.clock.return_value = self.now
+        self.assertEqual(self.review(scheduler)["roads"]["B"]["choice"], "compare_green_wave")
+
+    def test_same_millisecond_conflict_and_newer_feedback_hold_both_groups(self):
+        scheduler = SynergyScheduler(self.wave, region_controller=self.region_provider())
+        history = self.batch["roads"]["B"]["feedback"]["history"]
+        latest = history[-1]
+        for extra, reason in ((dict(latest, program="3"), "feedback_conflicting"),
+                              (dict(latest, stage_no="6"), "feedback_conflicting"),
+                              (dict(latest, observed_at_ms=self.now), "feedback_unverified")):
+            with self.subTest(extra=extra):
+                history.insert(-1, extra)
+                result = self.review(scheduler, region=self.region)
+                history.pop(-2)
+                self.assert_retained(result, reason)
+                self.assertIn({"road": "B", "reason": reason}, result["region"]["issues"])
+        history.insert(-1, dict(latest))
+        self.assertEqual(self.check()["roads"]["B"]["choice"], "compare_green_wave")
+
+    def test_stage_numbers_must_match_publication_in_order(self):
+        permission = self.context["decisions"][1]["flow_dispatch"]
+        slot = permission["platform_schedule"] = {"program": "2", "stage_numbers": ["01", 6]}
+        self.assertEqual(self.check()["roads"]["B"]["choice"], "compare_green_wave")
+        for edit in ({"stage_numbers": ["6", "1"]}, {"stage_numbers": ["1"]}, {"program": "9"}):
+            permission["platform_schedule"] = dict(slot, **edit)
+            self.assert_retained(self.check(), "publication_unverified")
+        del permission["platform_schedule"]
+        stages = self.batch["roads"]["B"]["candidate"]["stages"]
+        for number in (None, "01"):
+            stages[1]["stage_no"] = number
+            self.assert_retained(self.check(), "feedback_stage_unverified")
+
+    def test_zero_placeholder_cannot_be_current_but_is_preserved(self):
+        from safety.coordination import check_advice
+
+        entry = self.batch["roads"]["B"]
+        stages = entry["candidate"]["stages"]
+        advice = self.region_provider().recommend.return_value["roads"]["B"]
+        stages.insert(0, dict(phase="L", stage_no="7", min_green_s=0, max_green_s=0, green_s=0))
+        advice["before"]["stage_greens_seconds"].insert(0, 0)
+        advice["stage_greens_seconds"].insert(0, 0)
+        kwargs = dict(captured=self.now, expires=self.now + 1000, max_age_s=30, decision={})
+        self.assertEqual(check_advice(entry, advice, **kwargs)["issues"], [])
+        entry["feedback"]["history"][-1]["stage_no"] = "7"
+        self.assertEqual(check_advice(entry, advice, **kwargs)["issues"], ["feedback_stage_unverified"])
+
     def test_stuck_provider_is_bounded_and_cannot_feed_a_later_batch(self):
         entered, release = Event(), Event()
         self.addCleanup(release.set)

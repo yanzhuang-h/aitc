@@ -82,7 +82,8 @@ class GreenWaveShadow:
                 # 旧绿波查询只解释走廊。区域对照选择仅在上面的调度记录中出现。
                 event["roads"] = {
                     road: ({"choice": "retain_original_path", "corridors": row["corridors"]}
-                           if row["choice"] == "compare_region" else row)
+                           if row["choice"] == "compare_region"
+                           else {k: v for k, v in row.items() if k != "region_id"})
                     for road, row in review["roads"].items() if row["corridors"]
                 }
                 del event["region"]
