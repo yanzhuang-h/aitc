@@ -726,7 +726,8 @@ class OpsMemoryHTTPTests(unittest.TestCase):
 
     def test_learning_anchor_never_substitutes_for_fresh_evidence_or_another_scope(self):
         for prompt in ("1700036 这轮发了什么？", "2026-11-26 这轮发了什么？", "批次 B2 这轮发了什么？",
-                       "这次补训成功了吗？"):
+                       "改查 B2，为什么这么发？", "这次查 B2 实际发了什么？", "另外一个批次为什么这么发？",
+                       "这轮十分钟后的经验是否影响绿时？", "这次补训成功了吗？"):
             with self.subTest(prompt=prompt):
                 answer = self.post(prompt, memory=self.resume(self.investigate_learning()))
                 self.assertEqual(answer["data"]["status"], "clarify")

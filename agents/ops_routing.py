@@ -206,11 +206,18 @@ ORDERED_NEXT = (
 )
 ORDERED = re.compile(r"先(?P<first>.+?)" + ORDERED_NEXT, re.S)
 _SCOPE_SWITCH = re.compile(
-    r"(?:换[到成为]?|另外?|别的|其他|其它|不同|隔壁|相邻|[上下]游|[上下前后]一个)"
+    r"(?:换[到成为]?|另外?|别的|其他|其它|不同|隔壁|相邻|[上下]游|(?<!一)[上下前后])"
     r"\s*的?[一几]?[个处条]?(?:路口|口|交叉口|批|轮|日期|天|时段|时间|时刻|周期)"
+    r"|(?:[零〇一二两三四五六七八九十半几\d]+)\s*(?:分钟|小时|天|秒|个?周期)(?:以|之)?[前后]"
     r"|排除|除去|除外|以外|之外|除了?.{1,12}外"
     r"|(?:不(?:用|要)?|别)(?:查|看|用|选|含|包括|算)(?:本|同|该|这|那|当|此)一?个?(?:批|轮|口|路口|时段)"
 )
+
+
+def _switches_round(text, batch):
+    """同句后问和跨消息追问共用。未明确标成批次的 B2 也不能默认为首问的 B1。"""
+    ids = re.findall(r"(?<![A-Za-z0-9_-])([A-Za-z][A-Za-z0-9_-]*\d[A-Za-z0-9_-]*)(?![A-Za-z0-9_-])", text)
+    return bool(_SCOPE_SWITCH.search(text)) or any(value != batch for value in ids)
 
 
 def _ordered_scope(body, text, name, args):
@@ -220,10 +227,7 @@ def _ordered_scope(body, text, name, args):
         return None
     first, prompt = _fields(body, text[:ordered.end("first")], name, {})
     follow = text[ordered.end():]
-    # “再核对 B2 的依据”一类裸标识可能是另一个批次，不让模型猜，也不默认沿用首批。
-    ids = re.findall(r"(?<![A-Za-z0-9_-])([A-Za-z][A-Za-z0-9_-]*\d[A-Za-z0-9_-]*)(?![A-Za-z0-9_-])", follow)
-    if (prompt or first != args or _SCOPE_SWITCH.search(follow) or _RANK.search(follow)
-            or any(value != first.get("batch_id") for value in ids)):
+    if prompt or first != args or _switches_round(follow, first.get("batch_id")) or _RANK.search(follow):
         return "连续查证仅支持同一路口、同一批次。请在首问明确查询条件，不同范围请分开查询。"
 
 
@@ -393,12 +397,15 @@ def _follow_up(previous, text, args, name, route):
             args.setdefault("date", previous["date"])
         return
     anchor = previous.get("round_anchor")
-    if (anchor and not choices and (same_batch or name in DataQueryTools.ROUND_TOOLS)
-            and batch in (None, anchor["batch_id"]) and args.get("time", anchor["time"]) == anchor["time"]):
-        args.update(date=anchor["date"], batch_id=anchor["batch_id"])
-        if not same_batch:
-            args["time"] = anchor["time"]
-        return
+    if not choices and (same_batch or name in DataQueryTools.ROUND_TOOLS):
+        if _switches_round(text, batch or (anchor or previous).get("batch_id")):
+            return "请明确给出要改查的路口、日期和时刻，或明确指定批次。"
+        if (anchor and batch in (None, anchor["batch_id"])
+                and args.get("time", anchor["time"]) == anchor["time"]):
+            args.update(date=anchor["date"], batch_id=anchor["batch_id"])
+            if not same_batch:
+                args["time"] = anchor["time"]
+            return
     if same_batch:
         if choices and not batch:
             route["await_batch"] = LEARNING
