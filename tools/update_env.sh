@@ -5,6 +5,14 @@ set -euo pipefail
 
 PYTHON="${AITC_PYTHON:-python3}"
 python_flags=()
+if [[ $# == 1 && $1 == --ensure ]]; then
+  cd "$(dirname "${BASH_SOURCE[0]}")/.."
+  if [[ ! -L .venv && -x .venv/bin/python && -f .venv/.aitc-release && $(<.venv/.aitc-release) == "$(pwd -P)" ]]; then
+    echo "复用已验证的本版环境"
+    exit 0
+  fi
+  set -- --isolated
+fi
 if [[ $# == 1 && $1 == --isolated ]]; then
   python_flags=(-I)
   if [[ -z ${AITC_PYTHON:-} ]] && command -v python3.11 >/dev/null; then
@@ -17,7 +25,7 @@ if [[ $# == 1 && $1 == --isolated ]]; then
   unset "${!PIP_@}" PYTHONHOME PYTHONPATH PYTHONUSERBASE VIRTUAL_ENV
   export PIP_CONFIG_FILE=/dev/null
 elif [[ $# != 0 ]]; then
-  echo "用法: bash tools/update_env.sh [--isolated]" >&2
+  echo "用法: bash tools/update_env.sh [--isolated|--ensure]" >&2
   exit 2
 fi
 

@@ -366,7 +366,10 @@ def prune(root: Path) -> list[str]:
 
 def prepare_delivery(root: Path, version: str, commit: str) -> None:
     """仅检查归档中实际交付的脚本，避免工作区未提交文件掩盖缺件。"""
-    scripts = ("deploy.sh", "update_env.sh", "backfill_experience.py", "experience_review.py")
+    scripts = (
+        "deploy.sh", "backfill.sh", "export_experience.sh", "start.sh",
+        "update_env.sh", "backfill_experience.py", "experience_review.py",
+    )
     for name in scripts:
         path = root / "tools" / name
         if not path.is_file():
@@ -908,7 +911,10 @@ def main() -> int:
         log("  报告 : %s" % report_path)
         log("  耗时 : %.0fs" % (time.time() - started))
         log("  仅转交 ZIP 文件，校验文件和报告留在本地。")
-        log("  解压后进入 %s 目录，执行 bash tools/deploy.sh prepare" % pkg)
+        log("  解压后进入 %s 目录，旧服务继续运行。" % pkg)
+        log("  如需提前补训，执行 bash tools/backfill.sh 并等待完成。")
+        log("  执行 bash tools/deploy.sh 部署环境。成功后停旧服务，再执行 bash tools/start.sh。")
+        log("  如需导出当前经验池，执行 bash tools/export_experience.sh。")
         return 0
     except ReleaseError as exc:
         log("\n[失败] " + str(exc))

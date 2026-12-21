@@ -1,4 +1,4 @@
-"""生产经验的只读取证、隔离补跑和上线前复核。此入口不启停交通服务。"""
+"""版本目录的可选隔离补训、环境预检、启动和独立导出。只有 start 启动服务。"""
 
 import argparse
 from contextlib import contextmanager, ExitStack
@@ -10,7 +10,9 @@ import json
 import os
 from pathlib import Path
 import shutil
+import socket
 import subprocess
+import time
 import sys
 import tarfile
 from tempfile import mkdtemp, NamedTemporaryFile
@@ -28,6 +30,8 @@ MANIFEST = Path("experience_versions/active_manifest.json")
 TIMETABLE = Path("datahub/runtime/controller_timetable.json")
 CONFIG = ("lib/cross_info.json", "lib/road_info.json", "lib/plan_id_overrides.json")
 REPORT = "review.json"
+PENDING = ".aitc-backfill"
+ACTIVE = Path("experience_reviews/current")
 
 
 def _today():
@@ -134,12 +138,13 @@ def _copy(source, dest, relative):
     shutil.copyfile(src, out)
 
 
-def _snapshot(live, shared, before):
+def _snapshot(live, shared, before, *, collect_only=False):
     with _read_locks(live):
         _validate(live)
         for path in _files(live):
             _copy(live, before, path)
-        _copy(shared, before, TIMETABLE)
+        if not collect_only or (shared / TIMETABLE).is_file():
+            _copy(shared, before, TIMETABLE)
 
 
 def _seed(before, candidate):
@@ -186,7 +191,10 @@ def _run(version, shared, candidate, log):
 
 
 def _fingerprints(root, *, original=None):
-    return {str(path): _sha(root / path) for path in (*_files(root, original=original), TIMETABLE)}
+    paths = list(_files(root, original=original))
+    if (root / TIMETABLE).is_file():
+        paths.append(TIMETABLE)
+    return {str(path): _sha(root / path) for path in paths}
 
 
 def _pack(work, report):
@@ -213,13 +221,16 @@ def prepare(version, shared, live, *, collect_only=False):
     work = Path(mkdtemp(prefix=version.name + "-", dir=reviews))
     print(f"本次工作目录 {work}", flush=True)
     before, candidate = work / "before", work / "candidate"
-    _snapshot(live, shared, before)
+    _snapshot(live, shared, before, collect_only=collect_only)
     today = _today()
     report = dict(version=version.name, commit=_release(version), date=today.isoformat(), source=str(live),
                   config={key: _sha(version / key) for key in CONFIG},
                   files={"before/" + k: v for k, v in _fingerprints(before, original=live).items()})
     if collect_only:
         report["mode"] = "collect"
+        if not (before / TIMETABLE).is_file():
+            report["missing"] = [str(TIMETABLE)]
+            print("现场未找到时段表快照，已在清单标明，继续导出经验池。")
         _pack(work, report)
         return 0
     _seed(before, candidate)
@@ -241,11 +252,13 @@ def prepare(version, shared, live, *, collect_only=False):
     report["files"].update({"candidate/" + k: v for k, v in _fingerprints(candidate).items()})
     report["table_changed"] = (_read(before / MANIFEST)["active_sha256"]
                                != _read(candidate / MANIFEST)["active_sha256"])
-    _pack(work, report)
+    _save(work / REPORT, report)
     if not code:
-        print("请在回放认可后再复核，任务编号", work.name)
+        check(version, shared, work)
+        _write_marker(version / PENDING, work.name)
+        print("补训完成，已为本版本准备好经验，旧服务仍使用原池。")
     else:
-        print(f"存在缺档、待复核记录或执行异常（退出码 {code}），请保留工作目录，暂不切换。")
+        print(f"补训未通过（退出码 {code}），未选择本次结果，原池保持不变。")
     return code
 
 
@@ -258,25 +271,26 @@ def _review(shared, name):
 
 def _fresh_history(report, shared, candidate):
     today = _today()
-    if report["date"] != today.isoformat():
-        raise ValueError("已跨日，需重新补齐新增的来源日并复核")
-    yesterday = today - timedelta(days=1)
+    cutoff = date.fromisoformat(report["date"])
+    if cutoff > today:
+        raise ValueError("补训日期晚于系统时间")
+    yesterday = cutoff - timedelta(days=1)
     if any(f"{k}/{yesterday}_{k}.txt" not in report["history"] for k in ("flow", "extend")) or not (
         candidate / "experience_pool/runs" / f"{yesterday}.json"
     ).is_file():
-        raise ValueError("缺少昨天的成对来源或处理记录，请核实日志截止日")
-    if report["history"] != _history(shared, today):
+        raise ValueError("缺少补训截止日的成对来源或处理记录，请核实日志截止日")
+    if report["history"] != _history(shared, cutoff):
         raise ValueError("历史日志已变化，需复核补档")
 
 
 def check(version, shared, work):
-    """回放后复核同一任务，旧版仍在积累经验时不能只对比发布表。"""
+    """复核源池和候选。跨午夜时只复核已处理的来源日，后续日期仍由原日更接续。"""
     report = _read(work / REPORT)
     if report["version"] != version.name or report["mode"] != "prepare" or report["result"] != 0:
         raise ValueError("不是该版本已完成的补训任务，需核对结果")
     active = Path(report["source"])
-    if active != shared and active != _review(shared, active.parent.name) / "candidate":
-        raise ValueError("来源目录不在 shared 内")
+    if active != _source(shared):
+        raise ValueError("在用经验池已切换，请重新补训")
     candidate = work / "candidate"
     _fresh_history(report, shared, candidate)
     if _release(version) != report["commit"]:
@@ -288,7 +302,7 @@ def check(version, shared, work):
         raise ValueError("时段快照已变化，请重新补跑")
     if _fingerprints(candidate) != {k.removeprefix("candidate/"): v for k, v in expected.items()
                                     if k.startswith("candidate/")}:
-        raise ValueError("候选文件已变化，不能使用旧的回放结论")
+        raise ValueError("候选文件已变化，请重新补训")
     _validate(candidate)
     with _read_locks(active):
         _validate(active)
@@ -296,70 +310,129 @@ def check(version, shared, work):
         if current != {k: v for k, v in expected.items()
                        if k.startswith("before/") and k != "before/" + str(TIMETABLE)}:
             raise ValueError("旧版经验或日记录有更新，需从最新副本重跑")
-    print("候选与回传一致，旧版快照未变化。仍需人工确认回放结果并停旧后再启新。")
     return candidate
 
 
-def _select(version, candidate):
-    """仅供回放通过后在尚未启动的新版执行。保留旧版路径和原始 shared。"""
-    path = version / ".env"
-    original = path.read_text(encoding="utf-8")
-    keys = _paths(candidate)
-    if any(k in os.environ for k in keys) or path.is_symlink() or "#" in str(candidate):
-        raise ValueError("存在外部路径覆盖或配置路径无效，请核对新版环境")
-    if any(line.partition("=")[0].strip() == "AITC_EXPERIENCE_POOL_STATE_DIR" for line in original.splitlines()):
-        raise ValueError("该版本已设置独立经验池，禁止再次切换")
-    lines = [line for line in original.splitlines() if line.partition("=")[0].strip() not in keys]
-    lines.extend(f"{key}={value}" for key, value in keys.items())
-    with NamedTemporaryFile("w", dir=version, encoding="utf-8", delete=False) as stream:
-        stream.write("\n".join(lines) + "\n")
-    Path(stream.name).replace(path)
-    (candidate.parent / "selected").touch()
-    print("仅新版 .env 已绑定复核副本，旧版未变。请保留该副本并按原流程启动新版。")
+def _write_marker(path, name):
+    with NamedTemporaryFile("w", dir=path.parent, encoding="utf-8", delete=False) as temp:
+        temp.write(name + "\n")
+    Path(temp.name).replace(path)
 
 
-def _source(version, shared, previous):
-    # 已上线版本执行 collect 时，必须跟随该版本实际选择的经验池。
-    current = shared
-    config = (version / ".env").read_text(encoding="utf-8")
-    for line in config.splitlines():
-        if line.partition("=")[0].strip() == "AITC_EXPERIENCE_POOL_STATE_DIR":
-            pool = Path(line.partition("=")[2].strip())
-            current = _review(shared, pool.parent.parent.name) / "candidate"
-            if pool != current / TABLE.parent:
-                raise ValueError("无法确认当前版本使用的经验池路径")
-    if previous:
-        source = shared
-        if previous != "shared":
-            prior = _review(shared, previous)
-            if not (prior / "selected").is_file():
-                raise ValueError("所指定的旧任务未绑定上线版本")
-            source = prior / "candidate"
-        if current != shared and current != source:
-            raise ValueError("指定来源与该版本正在使用的经验池不符")
-        return source
-    if current == shared and any((shared / "experience_reviews").glob("*/selected")):
-        raise ValueError("检测到曾切换经验池，请指定 --from-review 在用编号，已回滚原池则填 shared")
-    return current
+def _source(shared):
+    """首版沿用原池，后续普通升级继承上次实际启动选中的池。"""
+    current = shared / ACTIVE
+    if not current.exists():
+        return shared
+    candidate = _review(shared, current.read_text().strip()) / "candidate"
+    if candidate.resolve() != candidate or not (candidate / MANIFEST).is_file():
+        raise ValueError("在用经验目录缺少清单，请核对 shared")
+    return candidate
+
+
+def _target(version, shared):
+    pending = version / PENDING
+    live = _source(shared)
+    if not pending.exists():
+        return live
+    work = _review(shared, pending.read_text().strip())
+    if work / "candidate" == live:
+        return live
+    return check(version, shared, work)
+
+
+def _ports_free(settings):
+    # 旧服务由运维停止。启动决策线程前确认两个监听口均可用。
+    with ExitStack() as sockets:
+        for name in ("http", "tcp"):
+            port = getattr(settings, f"{name}_port")
+            sock = sockets.enter_context(socket.socket())
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            try:
+                sock.bind((getattr(settings, f"{name}_host"), port))
+            except OSError as exc:
+                raise ValueError(f"{name.upper()} 端口 {port} 不可用，请核实旧服务已停止") from exc
+
+
+def _wait_listening(proc, settings):
+    """只认当前子进程实际监听的端口，避免把旧服务或短暂存活当成启动成功。"""
+    root = Path("/proc") / str(proc.pid)
+    deadline = time.monotonic() + 90
+    while proc.poll() is None:
+        try:
+            listeners = {}
+            for row in (root / "net/tcp").read_text().splitlines()[1:]:
+                fields = row.split()
+                if fields[3] == "0A":  # Linux TCP_LISTEN
+                    listeners[f"socket:[{fields[9]}]"] = int(fields[1].split(":")[1], 16)
+            ports = {listeners.get(os.readlink(fd)) for fd in (root / "fd").iterdir()}
+            if {settings.http_port, settings.tcp_port} <= ports and proc.poll() is None:
+                return
+        except FileNotFoundError:
+            pass  # 进程启动时文件描述符可能恰好被关闭
+        if time.monotonic() >= deadline:
+            raise ValueError("新版 90 秒内未完成监听，请检查 AITC.log 和 server.log")
+        time.sleep(0.3)
+    raise ValueError(f"服务已退出（{proc.returncode}），请查看 AITC.log 和 server.log")
+
+
+def _launch(version, shared, target, settings):
+    _ports_free(settings)
+    env = os.environ.copy()
+    if target != shared:
+        env.update({key: str(path) for key, path in _paths(target).items()})
+    with (version / "AITC.log").open("ab") as log:
+        proc = subprocess.Popen(
+            [sys.executable, "Server_AITC.py"], cwd=version, env=env,
+            stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
+            start_new_session=True,
+        )
+    try:
+        _wait_listening(proc, settings)
+        if target != _source(shared):
+            _write_marker(shared / ACTIVE, target.parent.name)
+    except (OSError, ValueError):
+        if proc.poll() is None:
+            proc.terminate()  # 仅处理本次新建且未完成启动的子进程
+            proc.wait(timeout=10)
+        raise
+    (version / PENDING).unlink(missing_ok=True)
+    print(f"新版已监听 HTTP 和 TCP，PID {proc.pid}。数据接收与下发请查 server.log。")
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    sub = parser.add_subparsers(dest="action", required=True)
-    for action in ("prepare", "collect"):
-        sub.add_parser(action).add_argument("--from-review", help="旧版已经启用的复核任务编号")
-    for action in ("check", "select"):
-        sub.add_parser(action).add_argument("review", help="已回传并完成复核的任务编号")
-    args = parser.parse_args(argv)
+    parser.add_argument("action", choices=("backfill", "export", "preflight", "start"))
+    action = parser.parse_args(argv).action
     os.umask(0o077)
     shared = (ROOT.parent / "shared").resolve(strict=True)
-    if args.action in ("prepare", "collect"):
-        live = _source(ROOT, shared, args.from_review)
-        return prepare(ROOT, shared, live, collect_only=args.action == "collect")
-    work = _review(shared, args.review)
-    candidate = check(ROOT, shared, work)
-    if args.action == "select":
-        _select(ROOT, candidate)
+    if action == "export":
+        return prepare(ROOT, shared, _source(shared), collect_only=True)
+    if action == "backfill":
+        # 重试失败或进程中断时不误选上一次成功的结果。
+        (ROOT / PENDING).unlink(missing_ok=True)
+        return prepare(ROOT, shared, _source(shared))
+
+    from app.config import RuntimeSettings
+
+    if any(key in os.environ for key in _paths(shared)):
+        raise ValueError("存在外部经验路径覆盖，请核对环境")
+    settings = RuntimeSettings.from_environment().validate()
+    for key, path in _paths(shared).items():
+        if os.environ.get(key) and (ROOT / os.environ[key]).resolve() != path:
+            raise ValueError(f"版本 .env 指定了其他经验路径，请核对 {key}")
+    if (ROOT / os.environ.get("AITC_DATA_ROOT", "")).resolve() != shared:
+        raise ValueError("版本 .env 的 AITC_DATA_ROOT 与 shared 位置不一致")
+    if not (ROOT / "Server_AITC.py").is_file():
+        raise ValueError("版本缺少 Server_AITC.py")
+    with (shared / ".aitc-start.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        target = _target(ROOT, shared)
+        print("本次使用补训结果" if target != _source(shared) else "沿用在用经验池", target / TABLE)
+        if action == "start":
+            _launch(ROOT, shared, target, settings)
+        else:
+            print("环境部署完成，未启动服务。请按原流程停止旧服务后执行 bash tools/start.sh。")
     return 0
 
 

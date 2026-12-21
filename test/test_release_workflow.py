@@ -10,7 +10,10 @@ from tools import release
 
 
 class ReleaseWorkflowTest(TestCase):
-    scripts = ("deploy.sh", "update_env.sh", "backfill_experience.py", "experience_review.py")
+    scripts = (
+        "deploy.sh", "backfill.sh", "export_experience.sh", "start.sh",
+        "update_env.sh", "backfill_experience.py", "experience_review.py",
+    )
 
     def setUp(self):
         self.root = Path(self.enterContext(TemporaryDirectory()))
@@ -37,8 +40,10 @@ class ReleaseWorkflowTest(TestCase):
                     release.prepare_delivery(self.root, "3.0.1218.1", "b" * 40)
                 shutil.copyfile(release.REPO / "tools" / name, path)
 
-    def test_syntax_check_covers_both_shell_scripts_without_executing_them(self):
-        for name in ("deploy.sh", "update_env.sh"):
+    def test_syntax_check_covers_all_shell_scripts_without_executing_them(self):
+        for name in self.scripts:
+            if not name.endswith(".sh"):
+                continue
             with self.subTest(name=name):
                 path = self.root / "tools" / name
                 path.write_text("touch unexpected\nif true; then\n", encoding="utf-8")
