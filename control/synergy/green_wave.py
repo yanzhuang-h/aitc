@@ -110,15 +110,18 @@ def stage_number(value: Any) -> str | None:
 
 
 def _read_candidate(
-    candidate: Mapping[str, Any], road: GreenWaveRoad,
+    candidate: Mapping[str, Any], road: GreenWaveRoad | None,
 ) -> tuple[str, tuple[int, ...], tuple[int, ...], tuple[int, ...], int]:
     """读取候选并保留原阶段顺序，用位置与放行方向校验协调阶段。"""
     stages = candidate.get("stages")
-    if not isinstance(stages, list) or not 0 <= road.stage_index < len(stages):
+    if not isinstance(stages, list) or not stages:
+        raise ValueError("coordination_stage_unmapped" if road else "candidate_invalid")
+    if road and not 0 <= road.stage_index < len(stages):
         raise ValueError("coordination_stage_unmapped")
-    selected = stages[road.stage_index]
-    if not isinstance(selected, Mapping) or selected.get("phase") != road.phase:
-        raise ValueError("coordination_stage_unmapped")
+    if road:
+        selected = stages[road.stage_index]
+        if not isinstance(selected, Mapping) or selected.get("phase") != road.phase:
+            raise ValueError("coordination_stage_unmapped")
 
     greens, minimums, maximums = [], [], []
     for index, stage in enumerate(stages):
@@ -129,7 +132,7 @@ def _read_candidate(
         )
         if not all(_nonnegative_integer(value) for value in (green, lower, upper)):
             raise ValueError("candidate_invalid")
-        if index == road.stage_index:
+        if road and index == road.stage_index:
             lower = max(lower, 1)  # 协调阶段须有非空绿灯窗口。
         if not lower <= green <= upper:
             raise ValueError("candidate_invalid")
@@ -150,7 +153,7 @@ def _read_candidate(
 
 def _read_timing(
     entry: Mapping[str, Any],
-    road: GreenWaveRoad,
+    road: GreenWaveRoad | None,
     captured_at_ms: int,
     evaluated_at_ms: int,
     max_feedback_age_seconds: int,
