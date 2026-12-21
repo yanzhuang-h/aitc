@@ -28,6 +28,13 @@ def _record(result, previous, turn: QueryTurn):
         elif route.get("pending"):
             record["pending"] = route["pending"]
         return record
+    # 末步可能只查到学习记录缺档。保留前序工具已核实的定位条件，不把它当成末步证据。
+    anchor = result.get("meta", {}).get("round_anchor")
+    if not anchor and name == LEARNING and "batch_id" in turn.route.get("inherited", ()):
+        anchor = previous.get("round_anchor")
+    if (name in (LEARNING, WAVE) and status not in ("ambiguous", "clarify") and isinstance(anchor, dict)
+            and all(args.get(k) and args[k] == anchor.get(k) for k in ("cross_id", "date", "batch_id"))):
+        record["round_anchor"] = anchor
     if name == LEARNING:
         # 只沿用请求的筛选条件，不能把表中首条结果当成该路口或该批的唯一记录。
         record["source"] = "learning"

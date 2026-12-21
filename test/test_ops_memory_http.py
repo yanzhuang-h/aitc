@@ -690,6 +690,53 @@ class OpsMemoryHTTPTests(unittest.TestCase):
         result = self.post("这轮发了什么？", memory=self.resume(reply))
         self.assertEqual(result["data"]["sent"][0]["greens"], [28, 53])
 
+    def investigate_learning(self):
+        from tools.eval_ops_agent import ScriptedProvider, SEND
+        from models import ModelGateway
+
+        agent = self.server.agent_harness.ops_agent
+        agent.gateway = ModelGateway(ScriptedProvider([SEND, "learning"], "stub"))
+        agent.backup = None
+        return self.post(f"{self.road} {self.day} 08:00 先查实际发了什么，再查同批经验是否影响绿时",
+                         memory={"new": True})
+
+    def test_learning_tail_keeps_verified_send_separate_from_missing_or_partial_evidence(self):
+        anchor = dict(cross_id=self.road, date=self.day, time="08:00:14", batch_id="B1")
+        for status in ("partial", "missing"):
+            with self.subTest(status=status):
+                if status == "missing":
+                    self.trace.rename(self.root / "missing")
+                first = self.investigate_learning()
+                self.assertEqual(first["data"]["status"], status)
+                self.assertEqual(first["meta"]["round_anchor"], anchor)
+                with self.store.query("server-assigned-scope-1", **self.resume(first)) as session:
+                    self.assertEqual(session.previous["tool"], "query_learning_evidence")
+                    self.assertEqual(session.previous["status"], status)
+                while self.store.compact_once():
+                    pass
+                digest = self.post(memory=dict(self.resume(first), digest=True))
+                self.assertNotIn("round_anchor", digest["data"]["topics"][0])
+                again = self.post("这批经验是否影响绿时？", memory=self.resume(first))
+                self.assertEqual(again["data"]["status"], status)
+                self.assertEqual(again["data"]["batch_id"], "B1")
+                answer = self.post("这轮发了什么？", memory=self.resume(again))
+                tool, = (s for s in answer["meta"]["trace"]["steps"] if s["name"] == "tool")
+                self.assertEqual(tool["arguments"], anchor)
+                self.assertEqual(answer["data"]["sent"][0]["greens"], [28, 53])
+
+    def test_learning_anchor_never_substitutes_for_fresh_evidence_or_another_scope(self):
+        for prompt in ("1700036 这轮发了什么？", "2026-11-26 这轮发了什么？", "批次 B2 这轮发了什么？",
+                       "这次补训成功了吗？"):
+            with self.subTest(prompt=prompt):
+                answer = self.post(prompt, memory=self.resume(self.investigate_learning()))
+                self.assertEqual(answer["data"]["status"], "clarify")
+                self.assertNotIn("B1", json.dumps(answer))
+        first = self.investigate_learning()
+        self.sendfile.rename(self.root / "removed")
+        follow = self.post("这轮发了什么？", memory=self.resume(first))
+        self.assertNotEqual(follow["data"]["status"], "sent")
+        self.assertFalse(follow["data"].get("sent"))
+
     def test_qwen_http_round_usage_keeps_missing_summary_unknown(self):
         from models.usage_log import ModelUsageLog
         from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer

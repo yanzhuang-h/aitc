@@ -199,7 +199,32 @@ def _fields(body, text, name, route):
     return fields, None
 
 
-ORDERED = re.compile(r"先(?P<first>.+?)(?:然后|接着|再(?=查|看|核|确|追))")
+# 保留分隔词后的动词供意图识别；“最后一次”和“最后一分钟”属于时间条件。
+ORDERED_NEXT = (
+    r"(?:然后|接着|随后|接下来|(?:再|最后|之后)(?=\s*(?:(?:帮我|帮忙|请)\s*)?"
+    r"(?:查|看|核|确|追|问|分析|解释|对比|对照|比较|说|换|排除|给|验证|判断|检查|了解|把|找|调取|获取)))"
+)
+ORDERED = re.compile(r"先(?P<first>.+?)" + ORDERED_NEXT, re.S)
+_SCOPE_SWITCH = re.compile(
+    r"(?:换[到成为]?|另外?|别的|其他|其它|不同|隔壁|相邻|[上下]游|[上下前后]一个)"
+    r"\s*的?[一几]?[个处条]?(?:路口|口|交叉口|批|轮|日期|天|时段|时间|时刻|周期)"
+    r"|排除|除去|除外|以外|之外|除了?.{1,12}外"
+    r"|(?:不(?:用|要)?|别)(?:查|看|用|选|含|包括|算)(?:本|同|该|这|那|当|此)一?个?(?:批|轮|口|路口|时段)"
+)
+
+
+def _ordered_scope(body, text, name, args):
+    """首问锚定整次查询。后问可重述同一条件，不能反过来给首问添加筛选条件。"""
+    ordered = ORDERED.search(text)
+    if not ordered:
+        return None
+    first, prompt = _fields(body, text[:ordered.end("first")], name, {})
+    follow = text[ordered.end():]
+    # “再核对 B2 的依据”一类裸标识可能是另一个批次，不让模型猜，也不默认沿用首批。
+    ids = re.findall(r"(?<![A-Za-z0-9_-])([A-Za-z][A-Za-z0-9_-]*\d[A-Za-z0-9_-]*)(?![A-Za-z0-9_-])", follow)
+    if (prompt or first != args or _SCOPE_SWITCH.search(follow) or _RANK.search(follow)
+            or any(value != first.get("batch_id") for value in ids)):
+        return "连续查证仅支持同一路口、同一批次。请在首问明确查询条件，不同范围请分开查询。"
 
 
 def diagnostic_intent(text):
@@ -367,6 +392,13 @@ def _follow_up(previous, text, args, name, route):
         if same_day and previous.get("date") and previous.get("tool") != LEARNING:
             args.setdefault("date", previous["date"])
         return
+    anchor = previous.get("round_anchor")
+    if (anchor and not choices and (same_batch or name in DataQueryTools.ROUND_TOOLS)
+            and batch in (None, anchor["batch_id"]) and args.get("time", anchor["time"]) == anchor["time"]):
+        args.update(date=anchor["date"], batch_id=anchor["batch_id"])
+        if not same_batch:
+            args["time"] = anchor["time"]
+        return
     if same_batch:
         if choices and not batch:
             route["await_batch"] = LEARNING
@@ -522,6 +554,7 @@ def resolve_query(body, known, previous, model_available, route):
     try:
         text = normalize_time(text)
         args, prompt = _fields(body, text, name, route)
+        prompt = prompt or _ordered_scope(body, text, name, args)
     except ValueError:
         args, prompt = {}, "请核对北京时间的日期和时刻。"
     explicit = args.pop("all_roads", None)

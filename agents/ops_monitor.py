@@ -14,7 +14,7 @@ from models.usage import BEIJING
 STEP_FIELDS = (
     "name", "status", "elapsed_ms", "tool", "mode", "planner", "tool_call_id", "model", "role", "http_status",
     "network_attempted", "breaker_state", "probe", "error", "action_error", "degradation",
-    "result_status", "stop_reason", "completion", "summary_source", "run_status", "table_updated",
+    "result_status", "stop_reason", "completion", "pending_tools", "summary_source", "run_status", "table_updated",
     "requires_chronological_rebuild", "source_count", "lookup_modes", "kind",
 )
 
@@ -68,7 +68,9 @@ class OpsMonitor:
             memory_state=(meta.get("memory") or {}).get("state"),
             tools=[s["tool"] for s in steps if s["name"] == "tool"],
             calls=usage.get("calls"), tokens=usage.get("total_tokens"),
-            degraded=any(s["status"] in ("skipped", "failed", "timeout") or s.get("degradation") for s in steps),
+            degraded=final.get("completion") == "partial" or any(
+                s["status"] in ("skipped", "failed", "timeout") or s.get("degradation") for s in steps
+            ),
             steps=[{k: s[k] for k in STEP_FIELDS if k in s} for s in steps],
         )
         with self._lock:

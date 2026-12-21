@@ -130,6 +130,19 @@ class OpsMonitorTests(unittest.TestCase):
         self.assertEqual(data["stats"]["queries"], 1)
         self.assertEqual(self.server._monitor.snapshot("other")["traces"], [])
 
+    def test_unfinished_check_not_hidden_by_successful_send_lookup(self):
+        monitor = OpsMonitor()
+        trace = dict(query_trace_id="q", elapsed_ms=1, steps=[
+            dict(name="return", status="ok", result_status="sent", completion="partial",
+                 pending_tools=["diagnose_round"], stop_reason="follow_up_incomplete"),
+        ])
+        monitor.record("user", dict(meta=dict(trace=trace)))
+        report = monitor.snapshot("user")
+        self.assertEqual(report["stats"]["degraded"], 1)
+        row = report["traces"][0]
+        self.assertEqual(row["result"], "sent")
+        self.assertEqual(row["steps"][-1]["pending_tools"], ["diagnose_round"])
+
     def test_monitor_window_and_unknown_usage(self):
         monitor = OpsMonitor()
         for i in range(201):

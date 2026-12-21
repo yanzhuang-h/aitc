@@ -75,7 +75,8 @@ function inspect(row){
  }
  for(const s of row.steps){
   const part=el('div',s.name+'　'+s.status+'　'+s.elapsed_ms+' ms');
-  const values=Object.entries(s).filter(([k,v])=>!['name','status','elapsed_ms'].includes(k)&&v!=null);
+  if(s.pending_tools?.length)part.append(el('p','待查工具 · '+s.pending_tools.join('、')));
+  const values=Object.entries(s).filter(([k,v])=>!['name','status','elapsed_ms','pending_tools'].includes(k)&&v!=null);
   if(values.length)part.append(el('p',values.map(([k,v])=>k+' = '+v).join(' · ')));
   panel.append(part);
  }
@@ -95,7 +96,7 @@ function paint({stats={},evaluations={},traces=[]}){
  }
  for(const r of traces){
   const b=el('button','');b.className='item';b.dataset.trace=r.query_trace_id;
-  b.append(el('span',r.at.slice(11,19)),el('span',(r.cross_id||'—')+' · '+(r.tools.join(' → ')||r.steps[0].mode||'—')),el('span',r.result||'—'));
+  b.append(el('span',r.at.slice(11,19)),el('span',(r.cross_id||'—')+' · '+(r.tools.join(' → ')||r.steps[0].mode||'—')),el('span',r.steps.at(-1)?.completion==='partial'?'部分完成 · '+r.result:(r.result||'—')));
   if(r.degraded)b.classList.add('bad');
   b.onclick=()=>inspect(r);$('activity').append(b);
  }

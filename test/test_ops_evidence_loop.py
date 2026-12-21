@@ -228,6 +228,74 @@ class EvidenceLoopTests(unittest.TestCase):
         for name, req in zip(tools[1:], self.requests[1:]):
             self.assertIn(name, req["可续查"])
 
+    def test_partial_evidence_can_lead_to_another_check_without_disclosing_ids(self):
+        reply = self.ask(
+            [{"tool_name": WAVE}, {"next": LEARNING}, {"next": SEND}, {"use_summary": True}],
+            f"{ROAD} {DAY} 08:00 先查这轮绿波建议，再核对经验是否影响绿时，最后看同批实际发送",
+        )
+        self.assertEqual([s["tool"] for s in self.calls], [WAVE, LEARNING, SEND])
+        self.assertEqual([s["result_status"] for s in self.calls], ["missing_evidence", "partial", "sent"])
+        self.assertEqual(self.calls[-1]["arguments"], dict(ROUND, time="08:00:14", batch_id="B1"))
+        self.assertNotIn("pending_tools", reply["meta"])
+        for private in ("B1", "T1", "server.log", OBS):
+            self.assertNotIn(private, str(self.requests))
+
+    def test_concurrent_goals_deduplicate_and_respect_exclusions(self):
+        reply = self.ask(
+            [{"tool_name": SEND}, {"next": WHY}, {"next": LEARNING}],
+            f"{ROAD} {DAY} 08:00 先查发送，再看原因和经验，核对配时依据，不要查绿波建议",
+        )
+        self.assertEqual([s["tool"] for s in self.calls], [SEND, WHY, LEARNING])
+        self.assertEqual([list(r["可续查"]) for r in self.requests[1:]], [[WHY], [LEARNING]])
+        self.assertNotIn("pending_tools", reply["meta"])
+
+    def test_conflicting_evidence_never_enters_answer_or_replaces_anchor(self):
+        registry = self.server.agent_harness.ops_agent.registry
+        invoke = registry.invoke
+        for mismatch in (dict(cross_id="1900002"), dict(date="2026-11-27"), dict(decision_batch_id="B2")):
+            def wrong_scope(name, args):
+                result = invoke(name, args)
+                if name == LEARNING:
+                    result["data"].update(mismatch)
+                    result["summary"] = "UNRELATED_EVIDENCE"
+                return result
+
+            with self.subTest(mismatch=mismatch), patch.object(registry, "invoke", side_effect=wrong_scope):
+                reply = self.ask([{"tool_name": SEND}, {"next": LEARNING}],
+                                 f"{ROAD} {DAY} 08:00 先查实际发了什么，再查经验是否影响绿时，然后查绿波建议")
+                self.assertEqual(self.calls[-1]["error"], "evidence_scope_mismatch")
+                self.assertEqual(self.steps[-1]["batch_id"], "B1")
+                self.assertEqual(reply["meta"]["pending_tools"], [LEARNING, WAVE])
+                self.assertIn("21, 42", reply["summary"])
+                self.assertNotIn("UNRELATED_EVIDENCE", str((reply, self.requests)))
+
+    def test_batch_echo_without_decision_is_not_evidence_for_continuation(self):
+        registry = self.server.agent_harness.ops_agent.registry
+        invoke = registry.invoke
+
+        def echo(name, args):
+            if name == LEARNING:
+                return dict(status="ok", summary="缺档。", data=dict(status="missing", **args))
+            return invoke(name, args)
+
+        with patch.object(registry, "invoke", side_effect=echo):
+            reply = self.ask([{"tool_name": SEND}, {"next": LEARNING}],
+                             f"{ROAD} {DAY} 08:00 先查实际发了什么，再查同批经验是否影响绿时，随后查绿波建议")
+        self.assertEqual([s["tool"] for s in self.calls], [SEND, LEARNING])
+        self.assertEqual(reply["meta"]["pending_tools"], [WAVE])
+        self.assertEqual(reply["meta"]["stop_reason"], "unlinked_evidence")
+        self.assertEqual(reply["meta"]["round_anchor"]["batch_id"], "B1")
+        self.assertIsNone(self.calls[-1]["batch_id"])
+        self.assertEqual(len(self.requests), 2)
+
+    def test_four_call_limit_reports_remaining_checks(self):
+        reply = self.ask([{"tool_name": SEND}, {"next": WHY}, {"next": LEARNING}, {"next": WAVE}],
+                         f"{ROAD} {DAY} 08:00 先查发送，再核对原因和经验，然后查绿波建议，最后查这一分钟过车记录")
+        self.assertEqual(len(self.calls), 4)
+        self.assertEqual(reply["meta"]["stop_reason"], "tool_limit")
+        self.assertEqual(reply["meta"]["pending_tools"], [PASSAGES])
+        self.assertIn("过车记录尚未完成", reply["summary"])
+
     def test_send_summary_and_ordered_query_have_distinct_stopping_instructions(self):
         first = self.ask([{"tool_name": SEND}, {"use_summary": True}], "传出去的方案各段多长？", **ROUND)
         self.assertEqual(first["data"]["status"], "sent")
