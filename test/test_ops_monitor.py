@@ -58,6 +58,10 @@ class OpsMonitorTests(unittest.TestCase):
             ("补训-09", "1700035 2026-11-14 复核任务编号 ../R1 补训情况", "clarify"),
             ("补训-10", "2026-11-14 全部路口 补训 1700035", "clarify"),
             ("补训-11", "1700035 2026-11-14 批次 B2 经验是否改变了绿时", "partial"),
+            ("补训-12", "1700035 2026-11-14 排除复核任务 R2 的补训结果", "clarify"),
+            ("补训-13", "1700035 2026-11-14 复核任务 R2 以外补训", "clarify"),
+            ("补训-14", "1700035 2026-11-14 复核编号 R1 或 R2 补训情况", "clarify"),
+            ("补训-15", "1700035 2026-11-14 为什么 table_updated=True", "partial"),
         ]
         for key, text, status in cases:
             with self.subTest(key):
@@ -79,6 +83,10 @@ class OpsMonitorTests(unittest.TestCase):
                     else:
                         self.assertEqual(data["rebuild_required_roads"], [self.road, "1700036"])
                         self.assertEqual(data["qualified_samples"], 305)
+                if key == "补训-15":
+                    self.assertIn("与提问中的 table_updated 值不同", reply["summary"])
+                    self.assertTrue(data["reported_value_conflict"])
+                    self.assertFalse(data["table_updated"])
                 if key == "补训-11":
                     self.assertIsNone(trace["steps"][-1]["batch_id"])
                     self.assertTrue(data["missing"])

@@ -550,6 +550,8 @@ def learning(date, cross_id=None, batch_id=None, review_id=None, all_roads=False
                      requires_chronological_rebuild=data.get("requires_chronological_rebuild"))
     data.update(cross_id=cross_id, date=date)
     label = cross_id or "全部路口"
+    if batch_id:
+        label += " 按配时日期定位批次，同日学习记录仅供对照，不能据此认定该轮使用了当天的经验。"
     return ToolResponse.ok(summary=f"{label} {data.pop('summary')}", data=data).to_dict()
 
 

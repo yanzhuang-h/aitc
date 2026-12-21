@@ -1,14 +1,12 @@
 """总控只读诊断。目录由宿主指定，查询使用北京时间。"""
 
 from datetime import datetime, timedelta
-from functools import lru_cache
 from hashlib import sha256
 import json
 from pathlib import Path
 import re
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
-from typing import TypedDict
 from zoneinfo import ZoneInfo
 
 from datahub.archive import daily_files as _files, diagnostic_root as _root, filtered_records as _records
@@ -21,19 +19,6 @@ from tools.check_online_learning import _time, matched_experience_seconds
 
 BJ = ZoneInfo("Asia/Shanghai")
 EMPTY_TABLE = sha256(b"{}").hexdigest()
-
-
-class Query(TypedDict, total=False):
-    cross_id: str
-    date: str
-    time: str
-    batch_id: str
-    platform_greens: list[int]
-    question: str
-    audit: dict
-    choices: list[dict]
-    linked_sends: list[dict]
-    result: dict
 
 
 def _stamp(value):
@@ -654,7 +639,7 @@ def _explain(q):
             needed=["请选择具体秒或批次 ID"],
         )
         result["files_checked"] = q["audit"]
-        return {"result": result}
+        return result
 
     row = rows[0] if rows else {}
     batch = row.get("batch_id") or q.get("batch_id")
@@ -677,7 +662,7 @@ def _explain(q):
                 send_records_total=None,
                 needed=["该批次可核实的候选、决策和发送时刻均不在查询范围，请核对批次 ID 和北京时间。"],
             )
-            return {"result": result}
+            return result
     if candidate:
         sources["candidate"] = files["shadow"].name
     else:
@@ -718,7 +703,7 @@ def _explain(q):
             decision={k: decision.get(k) for k in ("trace_id", "request_at", "status", "published")} if decision else None,
             green_wave=detail, sources=sources, needed=needed,
         )
-        return {"result": result}
+        return result
     if not rows:
         result.update(
             status="missing_evidence",
@@ -732,7 +717,7 @@ def _explain(q):
                 f"复算需 {files['flow'].name}、{files['extend'].name}（覆盖决策前观测窗口）、同期配置和经验快照"
             ],
         )
-        return {"result": result}
+        return result
 
     reasons = list(decision.get("fallback") or [])
     for reason in (
@@ -866,7 +851,7 @@ def _explain(q):
         replay=replay,
         needed=needed,
     )
-    return {"result": result}
+    return result
 
 
 def _send_only(q):
@@ -901,7 +886,7 @@ def _send_only(q):
             rounds=[{"at": r["at"], "batch_id": r["batch_id"]} for r in list(rounds.values())[:12]],
             needed=["请选择具体发送秒或批次 ID"],
         )
-    return {"result": result}
+    return result
 
 
 def _send_text(records):
@@ -974,34 +959,6 @@ def operator_summary(result):
     return prefix + detail + (explanation + "。" if explanation else "该轮采用或回退的原因仍待核实。")
 
 
-@lru_cache(maxsize=1)
-def _workflow():
-    from langgraph.graph import END, START, StateGraph
-
-    graph = StateGraph(Query)
-
-    def locate(q):
-        with step("batch_link", cross_id=q["cross_id"]) as event:
-            found = _locate(q)
-            event["candidates"] = len(found["choices"])
-            if len(found["choices"]) == 1:
-                event["batch_id"] = found["choices"][0]["batch_id"]
-            return found
-
-    graph.add_node("locate", locate)
-    graph.add_node("explain", _explain)
-    graph.add_node("send_only", _send_only)
-    graph.add_conditional_edges(
-        START,
-        lambda q: "send_only" if q.get("question") == "send" else "locate",
-        {"send_only": "send_only", "locate": "locate"},
-    )
-    graph.add_edge("send_only", END)
-    graph.add_edge("locate", "explain")
-    graph.add_edge("explain", END)
-    return graph.compile()
-
-
 def diagnose_round(cross_id, date, time, batch_id=None, platform_greens=None, question="why"):
     if question not in ("send", "why", "green_wave"):
         raise ValueError("question 应为 send、why 或 green_wave")
@@ -1022,13 +979,13 @@ def diagnose_round(cross_id, date, time, batch_id=None, platform_greens=None, qu
         or any(type(x) is not int or x < 0 for x in platform_greens)
     ):
         raise ValueError("请按阶段顺序提供平台秒数")
-    return _workflow().invoke(
-        dict(
-            cross_id=cross_id,
-            date=date,
-            time=time,
-            batch_id=batch_id,
-            platform_greens=platform_greens,
-            question=question,
-        )
-    )["result"]
+    query = dict(cross_id=cross_id, date=date, time=time, batch_id=batch_id,
+                 platform_greens=platform_greens, question=question)
+    if question == "send":
+        return _send_only(query)
+    with step("batch_link", cross_id=cross_id) as event:
+        found = _locate(query)
+        event["candidates"] = len(found["choices"])
+        if len(found["choices"]) == 1:
+            event["batch_id"] = found["choices"][0]["batch_id"]
+    return _explain({**query, **found})

@@ -163,6 +163,8 @@ class OpsAgent:
             with step("route") as event:
                 plan = resolve_query(body, known, previous or {}, bool(self.gateway or self.backup), turn.route)
                 event.update(deepcopy(turn.route))
+                if turn.route["mode"] == "agent_loop":
+                    event["planner"] = "langchain.create_agent"
             name, args = plan.tool, plan.args
             if plan.prompt:
                 result = _clarify(plan.prompt)
@@ -171,6 +173,12 @@ class OpsAgent:
             else:
                 result = self._investigate(plan.text, args, turn)
             data = result.get("data") or {}
+            if turn.tool == LEARNING and type(data.get("table_updated")) is bool:
+                stated = re.search(r"(?<![a-z0-9_])table_updated\s*[=:：]\s*(true|false)(?![a-z0-9_])", plan.text, re.I)
+                if stated and (stated[1].lower() == "true") != data["table_updated"]:
+                    data["reported_value_conflict"] = True
+                    result["summary"] += "归档日记录与提问中的 table_updated 值不同，请核对复核任务编号和本次补训输出。"
+                    trace["reported_value_conflict"] = True
             if data.get("status") == "clarify":
                 result.setdefault("meta", {})["summary_source"] = "clarification"
             if data.get("status") == "ambiguous" and data.get("rounds"):
@@ -241,15 +249,19 @@ class OpsAgent:
             # 首次查询必须保留用户给的筛选条件。续查只能用同轮事实，不拼接两个独立的“最新”。
             choices = {}
             for name, spec in specs.items():
-                if name == LEARNING and (history or "time" in args):
-                    continue  # 不能把上一工具定位的配时日期当作经验的学习来源日。
+                if name == LEARNING:
+                    # 续查只沿已定位的配时批次核验采用情况，不由模型猜学习来源日。
+                    if not history and "time" in args:
+                        continue
+                    if history and (not scope.get("batch_id") or not history.keys() & {SEND, SENT, WHY}):
+                        continue
                 if name in history or (history and name in (LATEST, GENERATED, SENT)):
                     continue
                 if not history and "time" in args:
                     # “截至 08:00 最近一次”可在更早的批次，不能替代“08:00 这一轮”。
                     if cutoff != (name in (LATEST, SENT)):
                         continue
-                if SENT in history and name not in (WHY, WAVE):
+                if SENT in history and name not in (WHY, WAVE, LEARNING):
                     continue  # 最近发送只锚定了该批，不能把截止时刻当作过车窗口。
                 params = tool_arguments(name, scope)
                 if not history and args.keys() - params.keys():

@@ -98,7 +98,7 @@ def _archive_scope(text, explicit, road):
     return True, None
 
 
-_REVIEW = re.compile(r"(?:review_id|复核任务(?:编号|号|ID)?)\s*[=:：]?\s*([A-Za-z0-9_.\\/-]+)", re.I)
+_REVIEW = re.compile(r"(?:review_id|复核(?:任务(?:编号|号|ID)?|编号|号|ID))\s*[=:：]?\s*([A-Za-z0-9_.\\/-]+)", re.I)
 _LEARNING = re.compile(r"table_updated|completed_already_applied|补训|顺序重建|经验池|学习证据|日更|入池|经验(?:表)?(?:发布|更新|版本|采用|是否|有无)|在线学习", re.I)
 
 
@@ -120,6 +120,10 @@ def _fields(body, text, name, route):
     locators = {m[1] or m[2] for m in locator.finditer(text)}
     scope = locator.sub(" ", text)
     if name == LEARNING or _REVIEW.search(scope):
+        for match in _REVIEW.finditer(scope):
+            if (re.search(r"(?:不(?:要|用)?|排除|去掉|除去|除了|别)\s*(?:查|看|选)?\s*$", scope[:match.start()])
+                    or re.match(r"\s*(?:以外|除外|之外|[或、和与]\s*[A-Za-z0-9])", scope[match.end():])):
+                return {}, "请直接指定一个要查询的复核任务编号。"
         reviews = set(_REVIEW.findall(scope))
         if len(reviews) > 1 or any(".." in v or not re.fullmatch(FIELDS["review_id"]["pattern"], v) for v in reviews):
             return {}, "请提供一个有效的复核任务编号。"
@@ -348,14 +352,14 @@ def _follow_up(previous, text, args, name, route):
         args.setdefault("date", previous["date"])
     if args.get("time", previous.get("time")) != previous.get("time"):
         return
-    if batch and previous.get("batch_id") and batch != previous["batch_id"] and not choices:
-        return
     if name == LEARNING:
         if previous.get("tool") == LEARNING and not (previous.get("review_id") and args.get("review_id")
                 and previous["review_id"] != args["review_id"]):
             for key in ("batch_id", "review_id"):
                 if previous.get(key):
                     args.setdefault(key, previous[key])
+        return
+    if batch and previous.get("batch_id") and batch != previous["batch_id"] and not choices:
         return
     if name == MEMBER:
         for key in ("observation_id", "batch_id"):
@@ -541,7 +545,8 @@ def resolve_query(body, known, previous, model_available, route):
     elif not prompt and not args.get("cross_id"):
         prompt = "请补充路口编号和想查的内容。"
     elif not prompt and ("date" in args) != ("time" in args) and not (
-        "date" in args and ((args.get("observation_id") and args.get("batch_id")) or args.get("review_id"))
+        "date" in args and ((args.get("observation_id") and args.get("batch_id")) or args.get("review_id")
+                            or re.search("样本|达标|学到|候选池", text))
     ):
         prompt = "请补充完整的北京时间日期和时刻。"
     elif not prompt and (not text or not model_available):
