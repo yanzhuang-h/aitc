@@ -717,7 +717,7 @@ def _test_environment(root: Path) -> dict:
     # urllib 不将 127.* 识别为通配符。本机测试直连，保留其他地址的代理配置。
     bypass = env.get("no_proxy", env.get("NO_PROXY", ""))
     if bypass.strip() != "*":
-        bypass = (bypass + ",localhost,127.0.0.1,[::1]").lstrip(",")
+        bypass = (bypass + ",localhost,127.0.0.1").lstrip(",")
     env["no_proxy"] = env["NO_PROXY"] = bypass
     return env
 

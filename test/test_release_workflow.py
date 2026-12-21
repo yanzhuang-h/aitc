@@ -32,7 +32,8 @@ class ReleaseWorkflowTest(TestCase):
                 self.assertEqual(os.environ[key], value)
                 self.assertEqual(env["http_proxy"], os.environ["http_proxy"])
                 self.assertEqual(env["no_proxy"], env["NO_PROXY"])
-                for host in ("127.0.0.1:18200", "localhost", "[::1]:18200", "internal.test", "external.test"):
+                self.assertEqual(env["no_proxy"], "*" if value == "*" else value + ",localhost,127.0.0.1")
+                for host in ("127.0.0.1:18200", "localhost", "internal.test", "external.test"):
                     bypass = proxy_bypass_environment(host, {"no": env["no_proxy"]})
                     self.assertEqual(bypass, host != "external.test" or value == "*")
 
