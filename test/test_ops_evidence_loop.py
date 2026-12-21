@@ -96,6 +96,49 @@ class EvidenceLoopTests(unittest.TestCase):
         self.assertIn("同日学习记录仅供对照", reply["summary"])
         self.assertEqual(reply["meta"]["stop_reason"], "terminal_tool")
 
+    def test_unfinished_explicit_followup_preserves_first_result(self):
+        query = f"{ROAD} {DAY} 08:00 先查实际发了什么，再查同批经验是否影响绿时"
+        for action in ({"use_summary": True}, {"next": WAVE}, TimeoutError()):
+            with self.subTest(action=action):
+                reply = self.ask([{"tool_name": SEND}, action], query)
+                self.assertEqual(list(self.requests[1]["可续查"]), [LEARNING])
+                self.assertEqual([s["tool"] for s in self.calls], [SEND])
+                self.assertEqual(reply["data"]["status"], "sent")
+                self.assertIn("尚未完成", reply["summary"])
+                self.assertEqual(reply["meta"]["pending_tool"], LEARNING)
+                self.assertEqual(self.steps[-1]["completion"], "partial")
+
+    def test_followup_failure_keeps_batch_and_structured_send(self):
+        registry = self.server.agent_harness.ops_agent.registry
+        invoke = registry.invoke
+
+        def fail_learning(name, args):
+            if name == LEARNING:
+                raise ValueError("PRIVATE_FIXTURE")
+            return invoke(name, args)
+
+        with patch.object(registry, "invoke", side_effect=fail_learning):
+            reply = self.ask([{"tool_name": SEND}, {"next": LEARNING}],
+                             f"{ROAD} {DAY} 08:00 先查实际发了什么，再查同批经验是否影响绿时")
+        self.assertEqual([s["status"] for s in self.calls], ["ok", "failed"])
+        self.assertEqual(reply["data"]["sent"][0]["greens"], [21, 42])
+        self.assertEqual(self.steps[-1]["batch_id"], "B1")
+        self.assertEqual(reply["meta"]["completion"], "partial")
+        self.assertEqual(reply["meta"]["stop_reason"], "tool_failed")
+        self.assertIn("ValueError", reply["meta"]["evidence"][LEARNING]["summary"])
+        self.assertNotIn("PRIVATE_FIXTURE", str((reply, self.requests)))
+
+    def test_separate_time_scope_never_shifts_first_question_or_uses_its_batch(self):
+        for later in ("最近一次经验是否影响绿时", "这次补训是否入池"):
+            with self.subTest(later=later):
+                reply = self.ask([{"tool_name": SEND}], f"{ROAD} {DAY} 08:00 先查实际发了什么，再核实{later}")
+                self.assertNotIn(SENT, self.requests[0]["可用工具"])
+                self.assertEqual([s["tool"] for s in self.calls], [SEND])
+                self.assertEqual(len(self.requests), 1)
+                self.assertEqual(reply["data"]["status"], "sent")
+                self.assertEqual(reply["meta"]["stop_reason"], "separate_scope")
+                self.assertIn("独立时间范围", reply["summary"])
+
     def test_model_can_choose_daily_learning_with_date_only(self):
         self.ask([{"tool_name": LEARNING}], f"{ROAD} {DAY} 这天样本达标了吗")
         self.assertEqual([s["tool"] for s in self.calls], [LEARNING])
@@ -283,9 +326,17 @@ class EvidenceLoopTests(unittest.TestCase):
             [{"tool_name": WHY}, {"next": SEND}, {"use_summary": True}],
             f"{ROAD} {DAY} 08:00:02 先核对依据，再查同批实际发送",
         )
+        self.assertEqual(list(self.requests[0]["可用工具"]), [WHY])
+        self.assertEqual(list(self.requests[1]["可续查"]), [SEND])
         self.assertEqual([row["tool"] for row in self.calls], [WHY, SEND])
         self.assertEqual(self.calls[1]["arguments"], dict(ROUND, time="08:00:14", batch_id="B1"))
         self.assertEqual(reply["data"]["status"], "sent")
+
+    def test_model_cannot_substitute_second_question_for_explicit_first(self):
+        reply = self.ask([{"tool_name": SEND}], f"{ROAD} {DAY} 08:00 先看配时依据，再查同批实际发送")
+        self.assertEqual(reply["data"]["status"], "clarify")
+        self.assertEqual(list(self.requests[0]["可用工具"]), [WHY])
+        self.assertEqual(self.calls, [])
 
     def test_counts_and_cutoff_are_separate_evidence(self):
         decision = self.fixtures["d"]["rows"][0]

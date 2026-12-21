@@ -27,12 +27,12 @@ FIELDS = {
     "cross_id": {"type": "string", "pattern": "^[0-9]{1,16}$"},
     "kind": {"type": "string", "enum": list(KINDS)},
     "date": {"type": "string", "format": "date"},
-    "time": {"type": "string"},
+    "time": {"type": "string", "pattern": r"^(?:[01][0-9]|2[0-3]):[0-5][0-9](?::[0-5][0-9])?$"},
     "archive_end": {"type": "string", "format": "date"},
     "all_roads": {"type": "boolean", "description": "明确查询整个归档时设为 true，不能同时指定 cross_id。"},
     "batch_id": {"type": "string", "pattern": "^[a-zA-Z0-9_-]{1,128}$"},
-    "observation_id": {"type": "string"},
-    "review_id": {"type": "string", "pattern": "^[a-zA-Z0-9_-][a-zA-Z0-9_.-]{0,127}$"},
+    "observation_id": {"type": "string", "pattern": f"^(?:{FLOW_ID.pattern}|{RECORD.pattern})$"},
+    "review_id": {"type": "string", "pattern": r"^(?!.*\.\.)[a-zA-Z0-9_-][a-zA-Z0-9_.-]{0,127}$"},
 }
 TOOLS = {
     LATEST: ("查询最近上报及接收时间", ("cross_id", "date", "time", "kind"), ("cross_id",)),
@@ -544,7 +544,11 @@ def learning(date, cross_id=None, batch_id=None, review_id=None, all_roads=False
     if Date.fromisoformat(date).isoformat() != date:
         raise ValueError("请指定学习来源日 YYYY-MM-DD")
     with step("learning.evidence", cross_id=cross_id, source_date=date) as event:
-        data = learning_evidence(archive_dirs()[0], day=date, road=cross_id, batch_id=batch_id, review_id=review_id)
+        modes = {}
+        data = learning_evidence(archive_dirs()[0], day=date, road=cross_id, batch_id=batch_id,
+                                 review_id=review_id, lookup_modes=modes)
+        if modes:
+            event["lookup_modes"] = ", ".join(f"{kind}={mode}" for kind, mode in modes.items())
         event.update(result_status=data["status"], run_status=data.get("run_status"),
                      table_updated=data.get("table_updated"), source_count=len(data.get("sources", [])),
                      requires_chronological_rebuild=data.get("requires_chronological_rebuild"))
@@ -566,14 +570,20 @@ def register(registry, service=None):
         LEARNING: learning,
     }
     for name, (description, fields, required) in TOOLS.items():
-        registry.register(
-            name,
-            description,
-            {
-                "type": "object",
-                "properties": {k: FIELDS[k] for k in fields},
-                "required": list(required),
-                "additionalProperties": False,
-            },
-            methods[name],
-        )
+        schema = {
+            "type": "object",
+            "properties": {k: FIELDS[k] for k in fields},
+            "required": list(required),
+            "additionalProperties": False,
+        }
+        if name in (LATEST, SENT):
+            schema["dependentRequired"] = {"date": ["time"], "time": ["date"]}
+        if name in (PASSAGES, LEARNING):
+            # 单口可显式传 all_roads=false。两项同时命中时 oneOf 拒绝混用范围。
+            schema["oneOf"] = [
+                {"required": ["cross_id"]},
+                {"required": ["all_roads"], "properties": {"all_roads": {"const": True}}},
+            ]
+        if name == LEARNING:
+            schema["dependentRequired"] = {"batch_id": ["cross_id"]}
+        registry.register(name, description, schema, methods[name])

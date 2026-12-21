@@ -62,6 +62,8 @@ def lookup_positions(source, directory, sql, args, *, kind=None, max_hits=MAX_HI
                     return None
                 if kind and db.execute("SELECT kind FROM archive_kind").fetchone() != (kind,):
                     return None
+                if kind in ("shadow", "trace") and db.execute("PRAGMA user_version").fetchone() != (EVIDENCE_VERSION,):
+                    return None
                 rows = db.execute(sql, (*args, max_hits + 1)).fetchall()
             if len(rows) > max_hits:
                 return None
@@ -82,6 +84,9 @@ def lookup_positions(source, directory, sql, args, *, kind=None, max_hits=MAX_HI
     return None
 
 
+# 旧索引未记录候选批次和 flow_control。旧库不能把新查询误报为零匹配。
+EVIDENCE_VERSION = 2
+CONTROL_MARKER = b"flow_control {"
 EVIDENCE_KINDS = ("send", "shadow", "trace")
 DECISION_MARKER = b'"aitc.decision"'
 
@@ -91,12 +96,15 @@ def _evidence_positions(stream, kind):
     for number, line in enumerate(stream, 1):
         pos = offset
         offset += len(line)
-        if not line.strip() or (kind == "trace" and DECISION_MARKER not in line):
+        control = kind == "trace" and DECISION_MARKER not in line
+        if (control and CONTROL_MARKER not in line) or not line.strip():
             continue
         try:
             # server.log 带日志前缀；发送和候选为逐行 JSON。
             row = json.loads(line[line.find(b"{"):] if kind == "trace" else line)
-            if kind == "trace":
+            if control:
+                road = row["cross_id"]
+            elif kind == "trace":
                 road = row["intersection_id"]
                 if row["event"] != "aitc.decision":
                     raise ValueError()
@@ -111,18 +119,17 @@ def _evidence_positions(stream, kind):
                 raise ValueError()
         except (KeyError, ValueError, TypeError):
             # 现场拷贝可能截断最后一行。无归属行必须让原解析器检查，不能漏报材料缺口。
-            yield number, pos, None, None, None
+            yield number, pos, None, None, None, control
             continue
-        # 决策日志可用批次定位原始输入。其余查询按路口回读，复用原关联及审计。
-        batch = row.get("batch_id") if kind == "trace" else None
+        batch = row.get("batch_id") if kind in ("shadow", "trace") else None
         if batch is not None and (not isinstance(batch, str) or not re.fullmatch(r"[\w-]{1,128}", batch)):
-            yield number, pos, None, None, None
+            yield number, pos, None, None, None, control
             continue
         # 只用可精确判断的 Unix 秒前筛决策。字符串时钟由现有解析器判定。
         at = row.get("input_timestamp") if kind == "trace" else None
         if type(at) not in (int, float) or not 0 < at < 10**11:
             at = None
-        yield number, pos, str(road), batch, at
+        yield number, pos, str(road), batch, at, control
 
 
 def build_evidence_index(source: Path, index_dir: Path, kind: str) -> int:
@@ -132,14 +139,13 @@ def build_evidence_index(source: Path, index_dir: Path, kind: str) -> int:
     def populate(db, stream):
         db.execute(
             "CREATE TABLE evidence(line_no INTEGER PRIMARY KEY, pos INTEGER NOT NULL, "
-            "road TEXT, batch TEXT, decision_time REAL)"
+            "road TEXT, batch TEXT, decision_time REAL, control INTEGER NOT NULL)"
         )
         count = db.executemany(
-            "INSERT INTO evidence VALUES (?,?,?,?,?)", _evidence_positions(stream, kind)
+            "INSERT INTO evidence VALUES (?,?,?,?,?,?)", _evidence_positions(stream, kind)
         ).rowcount
-        db.execute("CREATE INDEX road ON evidence(road)")
-        if kind == "trace":
-            db.execute("CREATE INDEX batch ON evidence(batch) WHERE batch IS NOT NULL")
+        db.execute("CREATE INDEX road ON evidence(road,batch)")
+        db.execute(f"PRAGMA user_version = {EVIDENCE_VERSION}")
         db.execute("CREATE TABLE archive_kind(kind TEXT NOT NULL)")
         db.execute("INSERT INTO archive_kind VALUES (?)", (kind,))
         return count
@@ -147,10 +153,12 @@ def build_evidence_index(source: Path, index_dir: Path, kind: str) -> int:
     return build_positions(source, index_dir, populate)
 
 
-def evidence_lines(source, kind, road, *, batch=None, window=None, linked=()):
+def evidence_lines(source, kind, road, *, batch=None, window=None, linked=(), with_control=False):
     """按原始物理行顺序回读，不合并同批广播、同秒灯态或重复接收。"""
-    if kind not in EVIDENCE_KINDS or (batch is not None and kind != "trace"):
+    if kind not in EVIDENCE_KINDS or (batch is not None and kind == "send"):
         raise ValueError("不支持的取证类型")
+    if with_control and (kind != "trace" or not batch):
+        raise ValueError("阶段调整依据必须与决策按同一批次查询")
     clause, args = "road = ?", (road,)
     if batch is not None:
         clause, args = "road = ? AND batch = ?", (road, batch)
@@ -163,16 +171,19 @@ def evidence_lines(source, kind, road, *, batch=None, window=None, linked=()):
         # SQL 只做预筛，最终区间仍由诊断工具按原有北京时间语义核实。
         window = (window[0] - 1e-6, window[1])
         clock = "(decision_time IS NULL OR (decision_time >= ? AND decision_time < ?))"
-        related = f"SELECT batch FROM evidence WHERE road = ? AND {clock}"
+        related = f"SELECT batch FROM evidence WHERE control = 0 AND road = ? AND {clock}"
         clause = f"road = ? AND ({clock} OR batch IN ({related})"
         args = (road, *window, road, *window)
         if anchors:
             clause += " OR batch IN (" + ",".join("?" for _ in anchors) + ")"
             args += anchors
         clause += ")"
+    clause = f"({clause} OR road IS NULL)"
+    if kind == "trace" and not with_control:
+        clause += " AND control = 0"
     return lookup_positions(
         source, os.getenv("AITC_ARCHIVE_INDEX_DIR"),
-        f"SELECT line_no, pos FROM evidence WHERE {clause} OR road IS NULL ORDER BY line_no LIMIT ?",
+        f"SELECT line_no, pos FROM evidence WHERE {clause} ORDER BY line_no LIMIT ?",
         args, kind=kind,
     )
 
@@ -212,6 +223,8 @@ def index_status(source, kind):
                 return dict(result, state="indexed", positions=count)
             if db.execute("SELECT kind FROM archive_kind").fetchone() != (kind,):
                 return dict(result, state="wrong_kind")
+            if kind in ("shadow", "trace") and db.execute("PRAGMA user_version").fetchone() != (EVIDENCE_VERSION,):
+                return dict(result, state="stale")
             count, gaps = db.execute("SELECT COUNT(*), COUNT(*)-COUNT(road) FROM evidence").fetchone()
             return dict(result, state="indexed", positions=count, unassigned=gaps)
     except (OSError, sqlite3.Error):

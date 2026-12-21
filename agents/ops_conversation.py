@@ -31,6 +31,8 @@ def _record(result, previous, turn: QueryTurn):
     if name == LEARNING:
         # 只沿用请求的筛选条件，不能把表中首条结果当成该路口或该批的唯一记录。
         record["source"] = "learning"
+        if args.get("batch_id") and data.get("decision_batch_id") == args["batch_id"] and status in ("ok", "partial"):
+            record["source"] = "decision"
         record.update({k: args[k] for k in ("cross_id", "date", "batch_id", "review_id") if k in args})
         return record
     record["cross_id"] = data.get("cross_id") or args.get("cross_id")

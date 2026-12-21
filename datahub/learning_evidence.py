@@ -9,8 +9,8 @@ import json
 from pathlib import Path
 import re
 
-from datahub.archive import diagnostic_root, filtered_records
-from datahub.archive_index import DECISION_MARKER, evidence_lines
+from datahub.archive import _full_scan, diagnostic_root, filtered_records
+from datahub.archive_index import CONTROL_MARKER, DECISION_MARKER, evidence_lines
 from lib.data_ANS.experience_release import _canonical_hash
 from lib.data_ANS.phase_definitions import PHASE_DIRECTION_MAP
 from tools.check_online_learning import _daily_roads, _LEARNING_LABELS, _LOCAL_ZONE, _time, matched_experience_seconds
@@ -258,23 +258,23 @@ def _daily(out, report):
     return "，".join(notes)
 
 
-def _trace_scan(path, flow_lines, road, batch):
-    # 未建索引时只扫一遍 server.log。索引只含决策，命中索引后按需另查阶段依据。
-    with path.open("rb") as stream:
-        for n, line in enumerate(stream, 1):
-            if DECISION_MARKER in line:
-                if flow_lines is not None:
-                    yield n, line
-            elif (b"flow_control {" in line and batch in line and road in line
-                  and re.search(rb'"batch_id"\s*:\s*"' + batch + rb'"', line)
-                  and re.search(rb'"cross_id"\s*:\s*"' + road + rb'"', line)):
-                if flow_lines is None:
-                    yield n, line
-                elif len(flow_lines) < 2:
-                    flow_lines.append((n, line))
+def _trace_scan(lines, controls, road, batch):
+    # 只保留足以判定唯一性的两条依据。嵌套字段不能占用名额，同口截断行不能证明属于其他批次。
+    road_field = re.compile(rb'"cross_id"\s*:\s*"' + road.encode() + rb'"')
+    for n, line in lines:
+        if DECISION_MARKER in line:
+            yield n, line
+        elif len(controls) < 2 and CONTROL_MARKER in line and road_field.search(line):
+            try:
+                row = json.loads(line[line.find(b"{"):])
+            except (ValueError, RecursionError):
+                controls.append(None)
+            else:
+                if isinstance(row, dict) and row.get("cross_id") == road and row.get("batch_id") == batch:
+                    controls.append(row)
 
 
-def _one_record(root, out, kind, path, flow=None):
+def _one_record(root, out, kind, path, modes, controls=None):
     name = "候选" if kind == "shadow" else "决策"
     if not path:
         out["missing"].append(name + "日志")
@@ -284,10 +284,10 @@ def _one_record(root, out, kind, path, flow=None):
     trace = kind == "trace"
     field, at = ("intersection_id", "input_timestamp") if trace else ("road_id", "observed_at")
     audit = {}
-    lines = evidence_lines(path, kind, road, batch=batch_id if trace else None)
-    if lines is None and flow is not None:
-        flow["lines"] = []
-        lines = _trace_scan(path, flow["lines"], road.encode(), batch_id.encode())
+    lines = evidence_lines(path, kind, road, batch=batch_id, with_control=trace)
+    modes[kind] = "scan" if lines is None else "index"
+    if trace:
+        lines = _trace_scan(_full_scan(path) if lines is None else lines, controls, road, batch_id)
     records = filtered_records(
         path, field, {road}, marker=DECISION_MARKER if trace else None, audit=audit,
         lines=lines,
@@ -315,25 +315,16 @@ def _one_record(root, out, kind, path, flow=None):
     return found
 
 
-def _adjustments(out, path, flow, candidate, decision, revision, matched, final):
+def _adjustments(out, controls, candidate, decision, revision, matched, final):
     """只报告同批有方向依据、且逐阶段保留到格式化结果的调整。"""
     road = out["road"]
-    lines = flow.get("lines")
-    if lines is None:
-        lines = _trace_scan(path, None, road.encode(), out["batch_id"].encode())
-    audit = {}
-    rows = filtered_records(path, "cross_id", {road}, marker=b"flow_control {", lines=lines, audit=audit)
-    control = None
-    for row in rows:
-        if row.get("cross_id") != road or row.get("batch_id") != out["batch_id"]:
-            continue
-        if control:
-            out["missing"].append("唯一的同批阶段调整依据")
-            return []
-        control = row
-    if audit.get("state") != "read_ok":
+    if None in controls:
         out["missing"].append("完整可读的同批阶段调整依据")
         return []
+    if len(controls) > 1:
+        out["missing"].append("唯一的同批阶段调整依据")
+        return []
+    control = controls[0] if controls else None
     if (not control or control.get("success") is not True
             or control.get("timing_source", "fine_turn") != "fine_turn"):
         return []
@@ -379,20 +370,20 @@ def _adjustments(out, path, flow, candidate, decision, revision, matched, final)
     return changes
 
 
-def _batch(root, out, active, table):
+def _batch(root, out, active, table, modes):
     day, road = out["source_date"], out["road"]
     shadow = f"flow_time_allocator_{day}.jsonl"
     directory = _safe(diagnostic_root(day, archive=root))
     files = [directory]
     if directory == root / "logs_data":
         files.append(root)
-    candidate = _one_record(root, out, "shadow",
-                            _first(*(p / sub / shadow for p in files for sub in ("shadow", ""))))
+    shadow_path = _first(*(p / sub / shadow for p in files for sub in ("shadow", "")))
+    candidate = _one_record(root, out, "shadow", shadow_path, modes)
     if out["status"] == "ambiguous":
         return ""
     trace = _first(*(p / name for name in (f"server.log.{day}", "server.log") for p in files))
-    flow = {}
-    decision = _one_record(root, out, "trace", trace, flow)
+    flow = []
+    decision = _one_record(root, out, "trace", trace, modes, flow)
     if out["status"] == "ambiguous":
         return ""
     if not candidate and not decision:
@@ -428,7 +419,7 @@ def _batch(root, out, active, table):
     changes = []
     if (published and final and mode in ("phase_service", "observed_flow") and selected and quality
             and candidate.get("status") == "ok" and read_nonempty):
-        changes = _adjustments(out, trace, flow, candidate, decision, revision, matched, final)
+        changes = _adjustments(out, flow, candidate, decision, revision, matched, final)
     out["batch"] = dict(
         batch_id=out["batch_id"], row_sha256=revision, row_matches_active=row_match,
         read_nonempty_row=read_nonempty, matched_seconds=matched, selected_new=selected,
@@ -460,7 +451,7 @@ def _batch(root, out, active, table):
 
 
 def learning_evidence(root: Path, *, road: str | None, day: str, batch_id: str | None = None,
-                      review_id: str | None = None) -> dict:
+                      review_id: str | None = None, lookup_modes: dict | None = None) -> dict:
     """day 为学习来源日；可另查同一自然日的批次。二者没有隐含的版本或因果关系。"""
     result = dict(status="missing", summary="缺少对应的学习日记录。", sources=[], missing=[],
                   rebuild_required_roads=[])
@@ -541,7 +532,7 @@ def learning_evidence(root: Path, *, road: str | None, day: str, batch_id: str |
         elif active and result["active_source_date"] and result["active_source_date"] != day:
             notes.append("清单来源日为 " + result["active_source_date"] + "，与所查来源日不同")
         if batch_id:
-            notes.append(_batch(root, result, active, table))
+            notes.append(_batch(root, result, active, table, lookup_modes if lookup_modes is not None else {}))
             if result["status"] == "ambiguous":
                 return result
         elif active or digest or run:

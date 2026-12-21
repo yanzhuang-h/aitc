@@ -49,6 +49,22 @@ printf '%s' "$AITC_OPS_LOCAL_TOKEN" | clip.exe
 - table_updated 是日任务的全池结果。先看 run_status、reason、requires_chronological_rebuild，再区分未产生样本、已入池未重复累积、累计不足、表值相同等情形。全量查询返回 rebuild_required_roads。单口只返回该口和其他需重建口数。该字段不能证明生产加载了新表。
 - batch 分开展示读取、匹配、候选采用和阶段变化。仅在同批候选、Fine_turn 方向与版本、阶段原因、最终发布秒数均能对上时列出 retained_adjustments。final_green_changed 是经验调整相对参考值是否被保留。未知为 null。未做反事实实验，不据此判断现场执行或通行改善。
 
+## 归档与续查
+
+对已停止写入的归档，用查询进程的账户预先建立可丢弃的行位置索引。把下例中的归档根和日期换成实际值。只读查询进程和建索引程序需要使用相同的两个环境变量。
+
+```bash
+export AITC_DIAGNOSTIC_LOG_DIR=/srv/shared/dev/replay
+export AITC_ARCHIVE_INDEX_DIR="$HOME/.cache/aitc/ops-index"
+umask 077
+python -m tools.index_traffic_archive --start 2026-12-15 --kinds send shadow trace
+python -m tools.index_traffic_archive --start 2026-12-15 --kinds send shadow trace --status
+```
+
+- `shadow` 定位算法候选，`trace` 定位原决策和同批 flow_control。按路口、批次回读原行，再验证方案号、经验版本、阶段顺序和发布秒数。索引不存原始报文。旧版 trace、shadow 需重建才能提速。无索引、索引过期或位置过多时回读原文件。
+- 查询 Trace 中 `learning.evidence.lookup_modes` 分别记录两种材料的 index 或 scan。发送记录和调整依据分开查。耗时需分列首次构建、已有索引的查询、模型往返。
+- 先问发送，再问“这批经验是否改变绿时”，可以沿用已定位的批次重新查证。多轮时先选序号或批次。学习来源日、补训任务和另一个“最近一次”需要独立定位。查到首问但明确的续查未执行或工具出错时，`meta.completion=partial`，保留上次成功的结构化结果。每项工具自身的 `data.status` 单独反映证据是否齐备。
+
 ## 验收与分工
 
 【本地实现、生产验收】真实模型目标为 Qwen3-8B，单独在已授权的隔离进程运行 `python -m tools.eval_ops_agent --live`。模型只接触冻结题的脱敏输入。明确的学习查证可在无模型时运行。绿波与区域策略约定见[独立交接单](coordination_handoff.md)。

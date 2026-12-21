@@ -74,8 +74,24 @@ def check_advice(entry, advice, *, captured, expires, max_age_s, decision,
     if latest.get("program") != program:
         return reject("feedback_program_mismatch")
     current = stage_number(latest.get("stage_no"))
-    if current is None or not any(stage_number(stage.get("stage_no")) == current for stage in stages):
+    # 离线或外部快照也可能把冲突误标为 observed。未排序的尾项不能代表最新灯态。
+    for row in history[:-1]:
+        stamp = row.get("observed_at_ms") if isinstance(row, dict) else None
+        if type(stamp) is not int or not 0 <= stamp <= observed:
+            return reject("feedback_unverified")
+        if stamp == observed and (row.get("program") != program or stage_number(row.get("stage_no")) != current):
+            return reject("feedback_conflicting")
+    numbers = [stage_number(stage.get("stage_no")) for stage in stages]
+    if None in numbers or current is None or numbers.count(current) != 1 or not base[numbers.index(current)]:
         return reject("feedback_stage_unverified")
+    # 方向相同也可能对应不同物理阶段。带平台时段的许可必须与完整有序阶段链相符。
+    if isinstance(permission, dict) and "platform_schedule" in permission:
+        slot = permission["platform_schedule"]
+        if (not isinstance(slot, dict) or slot.get("program") != program
+                or not isinstance(slot.get("stage_numbers"), list)
+                or [stage_number(n) for n in slot["stage_numbers"]] != numbers):
+            return reject("publication_unverified")
+        checked.append("published_stage_numbers")
     checked.append("feedback_and_validity")
 
     safety_report = decision.get("safety_report")

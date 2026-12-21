@@ -8,11 +8,12 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Event
 from unittest import TestCase
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from zoneinfo import ZoneInfo
 
 from app import paths
 from app.config import RuntimeSettings
+from control.dispatch.scheduler import RegionScope
 from datahub.classifier import DataKind
 from lib.platform_timetable import compile_timetable
 from test.fixtures.v2_acceptance import acceptance_application
@@ -54,7 +55,7 @@ def setup_programs(directory):
 
 
 class GreenWaveShadowTests(TestCase):
-    def run_batch(self, *, enabled=True, missing=False, failure=False, check_http=False, unsafe=False):
+    def run_batch(self, *, enabled=True, missing=False, failure=False, check_http=False, unsafe=False, region=False):
         with isolated_runtime() as root:
             path = root / "corridor.json"
             path.write_text(json.dumps(corridor()))
@@ -73,6 +74,10 @@ class GreenWaveShadowTests(TestCase):
                         "jtll_ddbh": camera, "ycsb_cdbh": "1", "ts": (FIXED_TIME - 2) * 1000, "ycsb_xsfx": "1B",
                     }, timestamp=FIXED_TIME - 1)
                 if enabled:
+                    if region:
+                        observer = pipeline.green_wave_shadow
+                        observer.region = RegionScope("local", "v1", tuple(MEMBERS), 30, enabled=True)
+                        observer.scheduler.region = Mock(recommend=Mock(side_effect=self.region_advice))
                     controller = pipeline.green_wave_shadow.strategy
                     original = controller.recommend
                     returned, blocked = Event(), Event()
@@ -117,6 +122,16 @@ class GreenWaveShadowTests(TestCase):
                     self.assertFalse(events)
                     return frames, permits, None
                 event, = events
+                if region:
+                    observer.scheduler.region.recommend.assert_called_once()
+                    combined, = [json.loads(c.args[1]) for c in logger.info.call_args_list
+                                 if c.args[0] == "%s" and '"aitc.strategy_shadow"' in c.args[1]]
+                    self.assertNotIn("region", event)
+                    self.assertEqual(event["roads"].keys(), combined["roads"].keys())
+                    for road, row in event["roads"].items():
+                        self.assertNotIn("region_id", row)
+                        self.assertEqual(combined["roads"][road], dict(row, region_id="local"))
+                    event = combined
                 self.assertTrue(event["read_only"])
                 self.assertEqual(event["batch_id"], batch_id)
                 self.assertEqual(event["decision_traces"], {r: decisions[r]["trace_id"] for r in MEMBERS})
@@ -198,6 +213,29 @@ class GreenWaveShadowTests(TestCase):
         self.assertEqual(event["roads"]["1700125"]["original_s"], [42, 35])
         self.assertEqual(event["roads"]["1700125"]["proposed_s"], [42, 34])
         self.assertEqual(event["roads"]["1700125"]["green_start_s"], 20)
+
+    @staticmethod
+    def region_advice(batch, scope, *, evaluated_at_ms):
+        # 只模拟建议契约，验证双策略接入，不用溢出信号推测截流量。
+        roads = {}
+        for road in scope.members:
+            candidate = batch["roads"][road]["candidate"]
+            roads[road] = dict(program=candidate["program"], config_version=candidate["config_version"],
+                               before={"stage_greens_seconds": [42, 35]}, stage_greens_seconds=[43, 34])
+        return dict(batch_id=batch["batch_id"], region_id=scope.region_id, config_version=scope.config_version,
+                    status="recommended", roads=roads, valid_until_ms=evaluated_at_ms + 2000)
+
+    def test_dual_strategy_conflict_or_incomplete_feedback_does_not_change_results_or_permits(self):
+        baseline = self.run_batch(enabled=False)[:2]
+        for missing in (False, True):
+            with self.subTest(missing=missing):
+                frames, permits, event = self.run_batch(region=True, missing=missing)
+                self.assertEqual((frames, permits), baseline)
+                self.assertTrue(all(r["choice"] == "retain_original_path" for r in event["roads"].values()))
+                wave_reasons = {row["reason"] for row in event["corridors"]["fixture"]["issues"]}
+                region_reasons = {row["reason"] for row in event["region"]["issues"]}
+                self.assertEqual(wave_reasons, {"feedback_program_missing" if missing else "strategy_conflict"})
+                self.assertEqual(region_reasons, {"feedback_program_mismatch" if missing else "strategy_conflict"})
 
     def test_missing_feedback_program_blocks_entire_corridor(self):
         _, _, event = self.run_batch(missing=True)
