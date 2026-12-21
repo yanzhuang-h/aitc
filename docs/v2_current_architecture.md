@@ -1,6 +1,43 @@
-# AITC Phase 0–10 架构记录
+# AITC 当前架构
 
-> 旧周期模型编排已退役。当前固定配时、HTTP Agent 和 MCP 启动方式见 [README](../README.md)。
+> **阅读提示**　本文开头说明当前代码。文末折叠保存 Phase 0–10 的历史验收记录，其中的周期 LangGraph、Planner 和 Reviewer 已退役。历史测试数字仅适用于当时版本。
+
+[服务入口](../Server_AITC.py)通过[应用装配](../runtime/application.py)启动周期配时和 HTTP 服务。**周期配时独立运行，总控只读查证。** 模型参与总控选工具与续查，周期任务直接调用固定控制策略。
+
+```mermaid
+flowchart TB
+    subgraph Timing["周期配时"]
+        Data["交通输入与 DataHub"] --> Local["单口候选"] --> Coord["原有全局协调"]
+        Coord --> Guard["安全校验与格式化"] --> Store["结果仓"]
+        Store --> Send["发送前复核与 TCP 发送"]
+    end
+    Store -. "入仓后读取同批快照" .-> Shadow["可选旁路 · 绿波与区域建议复核"]
+    Shadow --> Logs["只读对照记录"]
+
+    subgraph Ops["总控只读查询"]
+        Request["HTTP 查询或 MCP 诊断工具"] --> Route{"核对意图和条件"}
+        Route -->|条件缺失或冲突| Ask["补问"]
+        Route -->|明确查询| Tools["只读工具"]
+        Route -->|需要选工具| Agent["LangChain create_agent"]
+        Agent --> Tools
+        Tools -. "同批证据可续查" .-> Agent
+        Tools --> Answer["查询结果与追踪记录"]
+    end
+    Data -. "运行数据与归档" .-> Tools
+    Logs -. "按批次核对" .-> Tools
+```
+
+- **总控编排**　[HTTP 查询入口](../agents/harness.py)与 [MCP 诊断工具](../agents/mcp_server.py)共用[条件解析](../agents/ops_routing.py)。明确请求直调工具。需要模型选择工具或续查时，[OpsAgent](../agents/ops_agent.py) 使用 LangChain `create_agent`，宿主限定可用工具和参数，每轮调查最多调用 4 次工具。模型在查证后出错时保留已有结果。
+- **查证范围**　[轮次诊断](../agents/round_diagnosis.py)用普通 Python 函数处理。只问发送就查发送记录，查原因时按批次对照候选、入仓和发送。[学习证据](../datahub/learning_evidence.py)分开核对日任务、经验版本和单批使用情况。[会话追问](../agents/ops_conversation.py)可沿用查证条件，每次重新读取证据。
+- **正式配时**　[周期管线](../runtime/decision_pipeline.py)调用[固定策略](../control/policies/baseline.py)生成候选并协调，经[安全门](../safety/service.py)校验、格式化后入仓。[发送器](../datahub/result_sender.py)按发送许可选择报文。入仓、发送端写入和信号机执行需要分别取证。
+- **协调旁路**　[绿波旁路](../runtime/green_wave_shadow.py)在入仓后异步调用[策略调度](../control/dispatch/scheduler.py)。区域建议器需单独注入，默认未注册。[逐口复核](../safety/coordination.py)与[整组仲裁](../control/dispatch/coordination_shadow.py)只产出对照记录，不改写结果仓或发送许可。
+
+LangGraph 仍是 LangChain 的运行依赖。总控已移除轮次诊断中手写的状态图，后续如需持久化暂停与恢复，再评估显式编图。
+
+## Phase 0–10 历史验收记录
+
+<details>
+<summary>展开查看 2026 年 10 月的架构、路径迁移及验收结果</summary>
 
 核对日期：2026-10-14；2026-11-06 补充 2026-10-22 包结构重构后的路径对照。Phase 9 已通过 PR #46 合入 main，
 本轮 Phase 10 的实施基线为 `7612ee9`。本文描述 Phase 0–10 的实际接线；
@@ -197,3 +234,5 @@ TCP 报文和结果对象不增加这些字段，配时算法、试点白名单�
 测试替身验证模型 HTTP 协议与故障行为；这些结果不等同于真实 Qwen 部署或现场交通验收。
 
 Phase 7 的接线、权限、配置与最新验证见 [受约束 Qwen Agent](v2_qwen_agent.md)。
+
+</details>

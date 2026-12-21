@@ -18,6 +18,7 @@ LATEST = "query_latest_report"
 GENERATED = "query_latest_plan"
 SENT = "query_latest_send"
 PASSAGES = "query_flow_passages"
+LEARNING = "query_learning_evidence"
 MEMBER = "query_flow_membership"
 KINDS = tuple(k.value for k in DataKind if k not in (DataKind.UNSUPPORTED, DataKind.HISTORY))
 RAW = ("flow", "extend", "stage", "queue")
@@ -31,6 +32,7 @@ FIELDS = {
     "all_roads": {"type": "boolean", "description": "明确查询整个归档时设为 true，不能同时指定 cross_id。"},
     "batch_id": {"type": "string", "pattern": "^[a-zA-Z0-9_-]{1,128}$"},
     "observation_id": {"type": "string"},
+    "review_id": {"type": "string", "pattern": "^[a-zA-Z0-9_-][a-zA-Z0-9_.-]{0,127}$"},
 }
 TOOLS = {
     LATEST: ("查询最近上报及接收时间", ("cross_id", "date", "time", "kind"), ("cross_id",)),
@@ -40,6 +42,11 @@ TOOLS = {
         "按车辆经过路口的时间查一分钟内的过车明细和车辆数，适用于查车流，不用于统计配时计算批次。",
         ("cross_id", "date", "time", "archive_end", "all_roads"),
         ("date", "time"),
+    ),
+    LEARNING: (
+        "查当天学习样本是否达标、经验池更新、补训和顺序重建。指定批次时核查经验是否影响最终绿时。",
+        ("cross_id", "date", "batch_id", "review_id", "all_roads"),
+        ("date",),
     ),
     MEMBER: (
         "核查 FLOW 是否计入指定批次的交通输入",
@@ -522,6 +529,32 @@ def membership(cross_id, batch_id, observation_id, date=None):
     )
 
 
+def learning(date, cross_id=None, batch_id=None, review_id=None, all_roads=False):
+    """HTTP 与 MCP 共享同一范围约束。目录仅由宿主指定，查询不得写入学习状态。"""
+    from datahub.learning_evidence import learning_evidence
+
+    if type(all_roads) is not bool or (all_roads and (cross_id or batch_id)):
+        return _reply(None, "clarify", "请指定单个路口和批次，或只查询全部路口。")
+    if not cross_id and not all_roads:
+        return _reply(None, "clarify", "请补充路口编号，或明确查询全部路口。")
+    for key, value in (("cross_id", cross_id), ("batch_id", batch_id), ("review_id", review_id)):
+        if value is not None and (not isinstance(value, str) or not re.fullmatch(FIELDS[key]["pattern"], value)
+                                  or ".." in value):
+            raise ValueError("请核对路口、批次或复核任务编号")
+    if Date.fromisoformat(date).isoformat() != date:
+        raise ValueError("请指定学习来源日 YYYY-MM-DD")
+    with step("learning.evidence", cross_id=cross_id, source_date=date) as event:
+        data = learning_evidence(archive_dirs()[0], day=date, road=cross_id, batch_id=batch_id, review_id=review_id)
+        event.update(result_status=data["status"], run_status=data.get("run_status"),
+                     table_updated=data.get("table_updated"), source_count=len(data.get("sources", [])),
+                     requires_chronological_rebuild=data.get("requires_chronological_rebuild"))
+    data.update(cross_id=cross_id, date=date)
+    label = cross_id or "全部路口"
+    if batch_id:
+        label += " 按配时日期定位批次，同日学习记录仅供对照，不能据此认定该轮使用了当天的经验。"
+    return ToolResponse.ok(summary=f"{label} {data.pop('summary')}", data=data).to_dict()
+
+
 def register(registry, service=None):
     api = ObservationQueries(service)
     methods = {
@@ -530,6 +563,7 @@ def register(registry, service=None):
         SENT: api.sent,
         PASSAGES: passages,
         MEMBER: membership,
+        LEARNING: learning,
     }
     for name, (description, fields, required) in TOOLS.items():
         registry.register(

@@ -15,7 +15,7 @@ from agents.mcp_server import build_unified_registry
 
 #: 数据查询工具 + 信号控制工具的全部工具名。
 EXPECTED_TOOLS = [
-    "query_latest_report","query_latest_plan","query_latest_send","query_flow_passages","query_flow_membership",
+    "query_latest_report","query_latest_plan","query_latest_send","query_flow_passages","query_flow_membership", "query_learning_evidence",
     "diagnose_round",
     "query_round_send",
     "query_round_green_wave",

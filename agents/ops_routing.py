@@ -6,7 +6,7 @@ import re
 
 from datahub.flow_index import FLOW_ID
 from .observation_queries import (
-    BJ, FIELDS, GENERATED, KINDS, LATEST, MEMBER, PASSAGES, RECORD, SENT, TOOLS, archive_limit,
+    BJ, FIELDS, GENERATED, KINDS, LATEST, LEARNING, MEMBER, PASSAGES, RECORD, SENT, TOOLS, archive_limit,
 )
 from .ops_memory import pending_fields
 from .ops_time import normalize_time
@@ -98,6 +98,17 @@ def _archive_scope(text, explicit, road):
     return True, None
 
 
+_REVIEW = re.compile(r"(?:review_id|复核(?:任务(?:编号|号|ID)?|编号|号|ID))\s*[=:：]?\s*([A-Za-z0-9_.\\/-]+)", re.I)
+_LEARNING = re.compile(r"table_updated|completed_already_applied|补训|顺序重建|经验池|学习证据|日更|入池|经验(?:表)?(?:发布|更新|版本|采用|是否|有无)|在线学习", re.I)
+
+
+def _learning_scope(text, explicit):
+    # 不把“某区域哪些路口”降为全量。只在请求明确覆盖全部且没有其他范围词时授权全量。
+    text = _REVIEW.sub("", text).replace("哪些路口", "全部路口")
+    text = re.sub(r"需要|是否|按日期|按时间|待|检查|需|结果|情况|报告|失败|为什么|没有|成功|了|[=：:]|true|false", "", text, flags=re.I)
+    return _archive_scope(_LEARNING.sub("", text), explicit, None)
+
+
 def _fields(body, text, name, route):
     """会话与无状态入口共用参数核对。多个路口不能退化成未指定路口的全量查询。"""
     fields = {}
@@ -108,6 +119,17 @@ def _fields(body, text, name, route):
     )
     locators = {m[1] or m[2] for m in locator.finditer(text)}
     scope = locator.sub(" ", text)
+    if name == LEARNING or _REVIEW.search(scope):
+        for match in _REVIEW.finditer(scope):
+            if (re.search(r"(?:不(?:要|用)?|排除|去掉|除去|除了|别)\s*(?:查|看|选)?\s*$", scope[:match.start()])
+                    or re.match(r"\s*(?:以外|除外|之外|[或、和与]\s*[A-Za-z0-9])", scope[match.end():])):
+                return {}, "请直接指定一个要查询的复核任务编号。"
+        reviews = set(_REVIEW.findall(scope))
+        if len(reviews) > 1 or any(".." in v or not re.fullmatch(FIELDS["review_id"]["pattern"], v) for v in reviews):
+            return {}, "请提供一个有效的复核任务编号。"
+        if reviews:
+            fields["review_id"] = reviews.pop()
+            scope = _REVIEW.sub(" ", scope)
     if len(locators) > 1:
         return {}, "请只指定一条 FLOW 接收标识或文件行号。"
     if locators:
@@ -170,7 +192,7 @@ def _fields(body, text, name, route):
     return fields, None
 
 
-ORDERED = re.compile(r"先.+(?:然后|接着|再(?:查|看|核|确|追))")
+ORDERED = re.compile(r"先(?P<first>.+?)(?:然后|接着|再(?=查|看|核|确|追))")
 
 
 def diagnostic_intent(text):
@@ -179,6 +201,11 @@ def diagnostic_intent(text):
     # 连续查证可能包含多个明确动词，不能用首个命中的关键词截断问题。
     if ORDERED.search(text) and "只查发送" not in text:
         return None
+    if _LEARNING.search(text) and "只查发送" not in text:
+        if (re.search(r"\d{1,2}[:：]\d{2}|[点时]整", text)
+                and not re.search("补训|日更|顺序重建|table_updated|入池|学习证据", text)):
+            return WHY
+        return LEARNING
     if re.search("计入|参与|算进|纳入", text) and re.search("flow|过车|报文", text, re.I):
         return MEMBER
     # 查当批输入和查某分钟全部过车需要不同证据。只查发送时不要追加原因调查。
@@ -218,6 +245,7 @@ def requests_change(text):
     """帮助用户识别只读范围。真正的执行边界由只读工具注册表保证。"""
     return bool(re.search(
         r"^(?:请|帮我|麻烦|直接|现在|把|给|\s|[0-9]{7}|路口)*(?:修改|更改|调整|删除|停用|启用|开启|关闭|重启|立即下发|下发方案|设置|改成|改为)"
+        r"|(?:执行|启动|进行|立即|开始|帮我|重新|触发)\s*(?:补训|顺序重建|重建经验池|发布经验|更新经验)"
         r"|(?:把|将).{0,60}(?:改为|改成|调到|调整为|增加到|减少到)",
         text,
     ))
@@ -237,7 +265,7 @@ def _resume(previous, text, args, name, all_roads, body, route):
     """只有在等补充条件时才把单独的路口号当作回答。新问题单独查证。"""
     pending = previous.get("pending")
     if pending and (name in (None, pending["tool"]) or re.fullmatch(r"\d{7}", text)):
-        supplied = args.keys() & {"cross_id", "date", "time", "batch_id", "observation_id", "kind", "archive_end"}
+        supplied = args.keys() & {"cross_id", "date", "time", "batch_id", "observation_id", "kind", "archive_end", "review_id"}
         if (supplied or all_roads) and not any(k in pending and pending[k] != args[k] for k in supplied):
             for key, value in pending.items():
                 if key not in ("tool", "all_roads"):
@@ -318,9 +346,18 @@ def _follow_up(previous, text, args, name, route):
     args.setdefault("cross_id", road)
     if name in (LATEST, GENERATED, SENT) or ("date" in args and args["date"] != previous.get("date")):
         return
+    if (name == LEARNING) != (previous.get("tool") == LEARNING):
+        return  # 学习来源日与配时日不能相互继承。
     if previous.get("date"):
         args.setdefault("date", previous["date"])
     if args.get("time", previous.get("time")) != previous.get("time"):
+        return
+    if name == LEARNING:
+        if previous.get("tool") == LEARNING and not (previous.get("review_id") and args.get("review_id")
+                and previous["review_id"] != args["review_id"]):
+            for key in ("batch_id", "review_id"):
+                if previous.get(key):
+                    args.setdefault(key, previous[key])
         return
     if batch and previous.get("batch_id") and batch != previous["batch_id"] and not choices:
         return
@@ -351,7 +388,9 @@ def missing_fields(name, args):
         if args.get("cross_id") is not None and not re.fullmatch(r"[0-9]{1,16}", str(args["cross_id"])):
             raise ValueError("请提供数字路口编号")
         required = TOOLS[name][2]
-        if name == PASSAGES and not args.get("all_roads"):
+        if name == LEARNING and args.get("all_roads") and args.get("batch_id"):
+            return "查询批次需要明确指定单个路口。"
+        if name in (PASSAGES, LEARNING) and not args.get("all_roads"):
             required = ("cross_id", *required)
         if name in (LATEST, SENT) and (args.get("date") or args.get("time")):
             required = (*required, "date", "time")
@@ -427,6 +466,9 @@ def validate_request(body, known):
     for key in ("cross_id", "batch_id"):
         if body.get(key) is not None and not re.fullmatch(FIELDS[key]["pattern"], body[key]):
             raise ValueError("请核对路口编号或批次 ID。")
+    review = body.get("review_id")
+    if review is not None and (".." in review or not re.fullmatch(FIELDS["review_id"]["pattern"], review)):
+        raise ValueError("请核对复核任务编号。")
     obs = body.get("observation_id")
     if obs is not None and not (FLOW_ID.fullmatch(obs) or RECORD.fullmatch(obs)):
         raise ValueError("请核对 FLOW 标识或文件行号。")
@@ -445,8 +487,17 @@ def resolve_query(body, known, previous, model_available, route):
     except ValueError:
         args, prompt = {}, "请核对北京时间的日期和时刻。"
     explicit = args.pop("all_roads", None)
-    all_roads, scope_prompt = _archive_scope(text, explicit, args.get("cross_id"))
-    if not name and not text and set(args) == {"cross_id"}:
+    if not known and previous.get("tool") == LEARNING and (
+        (name is None and (args.get("review_id") or args.get("batch_id")))
+        or (name == WHY and re.fullmatch(r"(?:为什么|为何|那为什么)[？? ]*", text))
+    ):
+        name = LEARNING
+        text = "这次" + text
+    if (name or (previous.get("pending") or {}).get("tool")) == LEARNING:
+        all_roads, scope_prompt = _learning_scope(text, explicit)
+    else:
+        all_roads, scope_prompt = _archive_scope(text, explicit, args.get("cross_id"))
+    if not name and not text and set(args) == {"cross_id"} and not previous.get("pending"):
         name = LATEST
     target = name or (previous.get("pending") or {}).get("tool")
     if not prompt and _RANK.search(text) and name in (None, SEND, WHY, WAVE) and not previous.get("alternatives"):
@@ -454,7 +505,7 @@ def resolve_query(body, known, previous, model_available, route):
     if not prompt and _unsupported_passage_window(text, target):
         prompt = _MINUTE_PROMPT
     if not prompt:
-        prompt = _unresolved_reference(text, name, args)
+        prompt = _unresolved_reference(_REVIEW.sub("", text), name, args)
     prompt = prompt or scope_prompt
     # 高峰可以是背景。若问题没有明确时刻，只保留本次给出的条件，不套用上轮时间。
     if not prompt and not args.get("time") and re.search("早高峰|晚高峰", text):
@@ -471,8 +522,8 @@ def resolve_query(body, known, previous, model_available, route):
                 prompt = str(error)
                 route["await_batch"] = previous["tool"]
         if not prompt and all_roads:
-            if name != PASSAGES or args.get("cross_id") or explicit is False:
-                prompt = "请确认要查指定路口还是全部路口的过车记录。"
+            if name not in (PASSAGES, LEARNING) or args.get("cross_id") or explicit is False:
+                prompt = "请确认要查指定路口还是全部路口的记录。"
             else:
                 args["all_roads"] = True
         elif not prompt:
@@ -494,7 +545,8 @@ def resolve_query(body, known, previous, model_available, route):
     elif not prompt and not args.get("cross_id"):
         prompt = "请补充路口编号和想查的内容。"
     elif not prompt and ("date" in args) != ("time" in args) and not (
-        args.get("observation_id") and args.get("batch_id") and "date" in args
+        "date" in args and ((args.get("observation_id") and args.get("batch_id")) or args.get("review_id")
+                            or re.search("样本|达标|学到|候选池", text))
     ):
         prompt = "请补充完整的北京时间日期和时刻。"
     elif not prompt and (not text or not model_available):

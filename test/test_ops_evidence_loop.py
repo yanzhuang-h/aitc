@@ -9,7 +9,7 @@ import unittest
 from unittest.mock import Mock, patch
 from urllib.request import Request, urlopen
 
-from agents.observation_queries import GENERATED, LATEST, MEMBER, PASSAGES, SENT
+from agents.observation_queries import GENERATED, LATEST, LEARNING, MEMBER, PASSAGES, SENT
 from agents.ops_agent import SEND, WHY, WAVE
 from datahub import ConfigService, MemoryQueryLayer, ResultWarehouse, ShortTermMemory
 from models import ModelGateway
@@ -72,6 +72,34 @@ class EvidenceLoopTests(unittest.TestCase):
         self.steps = reply["meta"]["trace"]["steps"]
         self.calls = [s for s in self.steps if s["name"] == "tool"]
         return reply
+
+    def test_direct_round_queries_need_neither_model_nor_graph(self):
+        with patch.dict("sys.modules", {"langgraph.graph": None, "langchain.agents": None}):
+            for question, tool, status in (("实际发了什么", SEND, "sent"), ("为什么这么发", WHY, "located")):
+                with self.subTest(tool):
+                    result = self.ask([], f"{ROAD} {DAY} 08:00 {question}")
+                    self.assertEqual(result["data"]["status"], status)
+                    self.assertEqual([s["tool"] for s in self.calls], [tool])
+                    self.assertFalse(self.requests)
+                    self.assertEqual(self.steps[0]["mode"], "direct")
+
+    def test_langchain_can_check_learning_for_confirmed_send_batch(self):
+        reply = self.ask([{"tool_name": SEND}, {"next": LEARNING}],
+                         f"{ROAD} {DAY} 08:00 先查实际发了什么，再查同批经验是否影响绿时")
+        self.assertEqual(self.steps[0]["planner"], "langchain.create_agent")
+        self.assertNotIn("经验", self.requests[0]["问题"])
+        self.assertIn("同批经验", self.requests[1]["问题"])
+        self.assertEqual([s["tool"] for s in self.calls], [SEND, LEARNING])
+        self.assertEqual(self.calls[1]["arguments"], dict(cross_id=ROAD, date=DAY, batch_id="B1"))
+        self.assertEqual(len(self.requests), 2)
+        self.assertNotIn("B1", str(self.requests))
+        self.assertIn("同日学习记录仅供对照", reply["summary"])
+        self.assertEqual(reply["meta"]["stop_reason"], "terminal_tool")
+
+    def test_model_can_choose_daily_learning_with_date_only(self):
+        self.ask([{"tool_name": LEARNING}], f"{ROAD} {DAY} 这天样本达标了吗")
+        self.assertEqual([s["tool"] for s in self.calls], [LEARNING])
+        self.assertEqual(self.calls[0]["arguments"], dict(cross_id=ROAD, date=DAY))
 
     def test_model_selected_tool_error_is_sanitized_and_stops_investigation(self):
         registry = self.server.agent_harness.ops_agent.registry

@@ -1,0 +1,70 @@
+{
+  "入口-单查": {
+    "expected_status": "sent",
+    "required": {
+      "cross_id": "1900001",
+      "date": "2026-11-25"
+    },
+    "insufficient": false,
+    "sequence": [
+      "query_round_send"
+    ],
+    "phrases": [
+      "08:00:14",
+      "21, 42"
+    ],
+    "batch_id": "B1"
+  },
+  "续查-经验": {
+    "expected_status": "partial",
+    "required": {
+      "cross_id": "1900001",
+      "date": "2026-11-25"
+    },
+    "insufficient": true,
+    "sequence": [
+      "query_round_send",
+      "query_learning_evidence"
+    ],
+    "phrases": [
+      "08:00:14",
+      "21, 42",
+      "无法确认经验是否改变最终绿时"
+    ],
+    "batch_id": "B1"
+  },
+  "续查-决策": {
+    "expected_status": "located",
+    "required": {
+      "cross_id": "1900001",
+      "date": "2026-11-25"
+    },
+    "insufficient": false,
+    "sequence": [
+      "query_round_send",
+      "diagnose_round"
+    ],
+    "phrases": [
+      "08:00:14",
+      "21, 42",
+      "同批发送与发布一致",
+      "冷启动候选保留"
+    ],
+    "batch_id": "B1"
+  },
+  "单查-达标": {
+    "expected_status": "missing",
+    "required": {
+      "cross_id": "1900001",
+      "date": "2026-11-25"
+    },
+    "insufficient": true,
+    "sequence": [
+      "query_learning_evidence"
+    ],
+    "phrases": [
+      "缺少来源日任务记录",
+      "缺少归档运行表"
+    ]
+  }
+}

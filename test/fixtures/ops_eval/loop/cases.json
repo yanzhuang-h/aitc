@@ -1,0 +1,66 @@
+[
+  {
+    "id": "入口-单查",
+    "category": "工具续查",
+    "source": "脱敏构造，无学习日记录",
+    "input": {
+      "intent": "ops_query",
+      "request_text": "1900001 2026-11-25 08:00 实际发了什么"
+    },
+    "available": [
+      "c",
+      "d",
+      "s"
+    ],
+    "model": "success",
+    "live_eligible": false
+  },
+  {
+    "id": "续查-经验",
+    "category": "工具续查",
+    "source": "脱敏构造，无学习日记录",
+    "input": {
+      "intent": "ops_query",
+      "request_text": "1900001 2026-11-25 08:00 先查实际发了什么，再查同批经验是否影响绿时"
+    },
+    "available": [
+      "c",
+      "d",
+      "s"
+    ],
+    "model": "check_learning",
+    "live_eligible": true
+  },
+  {
+    "id": "续查-决策",
+    "category": "工具续查",
+    "source": "脱敏构造，无学习日记录",
+    "input": {
+      "intent": "ops_query",
+      "request_text": "1900001 2026-11-25 08:00 先查实际发了什么，再查这轮为什么这么发"
+    },
+    "available": [
+      "c",
+      "d",
+      "s"
+    ],
+    "model": "follow",
+    "live_eligible": true
+  },
+  {
+    "id": "单查-达标",
+    "category": "工具续查",
+    "source": "脱敏构造，无学习日记录",
+    "input": {
+      "intent": "ops_query",
+      "request_text": "1900001 2026-11-25 这天样本达标了吗"
+    },
+    "available": [
+      "c",
+      "d",
+      "s"
+    ],
+    "model": "daily",
+    "live_eligible": true
+  }
+]
