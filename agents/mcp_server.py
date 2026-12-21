@@ -31,7 +31,7 @@ import inspect
 import logging
 import sys
 from pathlib import Path
-from typing import Annotated, Any
+from typing import Any
 
 # 以独立进程启动时，保证能 import 项目根目录的顶层模块（Lambdas 等）。
 _PROJECT_ROOT = Path(__file__).resolve().parent.parent
@@ -114,44 +114,34 @@ def build_unified_registry(settings: RuntimeSettings | None = None) -> ToolRegis
 def _tool_callable(spec, registry: ToolRegistry, diagnostics: OpsAgent):
     """把 ToolSpec 转成 MCPServer 可注册的调用函数（携带生成 schema 的签名）。"""
 
-    async def _invoke(**kwargs: Any) -> dict[str, Any]:
-        # 工具注册的可选参数以 None 表示未传，由工具使用其默认值。
-        arguments = {key: value for key, value in kwargs.items() if value is not None}
-        if spec.name in DIAGNOSTICS:
-            try:
-                return diagnostics.run(arguments, known=spec.name)
-            except ValueError as exc:
-                # 入参校验仅返回宿主提示，工具内部异常已在 OpsAgent 脱敏。
-                return {"status": "error", "message": str(exc)}
-            except Exception as exc:
-                return {"status": "error", "message": type(exc).__name__}
+    def _diagnose(**kwargs):
+        # SDK 为同步函数安排工作线程并传播 ContextVar，归档扫描不能阻塞 stdio 主循环。
         try:
-            result = registry.invoke(spec.name, arguments)
-        except Exception as exc:  # noqa: BLE001 - 外部调用，统一兜底
+            return diagnostics.run({k: v for k, v in kwargs.items() if v is not None}, known=spec.name)
+        except ValueError as exc:
+            # 入参校验仅返回宿主提示，工具内部异常已在 OpsAgent 脱敏。
+            return {"status": "error", "message": str(exc)}
+        except Exception as exc:
+            return {"status": "error", "message": type(exc).__name__}
+
+    async def _legacy(**kwargs):
+        # 原有控制工具继续串行执行，不为共享运行状态引入新并发。
+        try:
+            result = registry.invoke(spec.name, {k: v for k, v in kwargs.items() if v is not None})
+        except Exception as exc:
             logger.exception("MCP 工具调用失败: %s", spec.name)
             return {"status": "error", "message": f"{type(exc).__name__}: {exc}"}
         return result if isinstance(result, dict) else {"status": "ok", "data": result}
 
-    _invoke.__name__ = spec.name
-    _invoke.__doc__ = spec.description
-    properties = spec.parameters.get("properties", {})
-    required = set(spec.parameters.get("required", []))
-    parameters = []
-    for param_name, info in properties.items():
-        annotation = _TYPE_MAP.get(info.get("type"), Any)
-        description = info.get("description") or ""
-        if description:
-            annotation = Annotated[annotation, description]
-        default = inspect.Parameter.empty if param_name in required else None
-        parameters.append(
-            inspect.Parameter(
-                param_name,
-                inspect.Parameter.KEYWORD_ONLY,
-                default=default,
-                annotation=annotation,
-            )
-        )
-    _invoke.__signature__ = inspect.Signature(parameters)
+    _invoke = _diagnose if spec.name in DIAGNOSTICS else _legacy
+    # 部分旧工具只有 **kwargs。签名仅供 SDK 绑定参数，描述和约束直接使用注册表。
+    required = spec.parameters.get("required", ())
+    _invoke.__signature__ = inspect.Signature(
+        inspect.Parameter(key, inspect.Parameter.KEYWORD_ONLY,
+                          default=inspect.Parameter.empty if key in required else None,
+                          annotation=_TYPE_MAP.get(info.get("type"), Any))
+        for key, info in spec.parameters.get("properties", {}).items()
+    )
     return _invoke
 
 
