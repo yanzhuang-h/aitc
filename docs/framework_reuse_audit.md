@@ -51,7 +51,9 @@
 | 测试机 Qwen3-8B / vLLM | 200 符合 | 200 符合 | 400 提示自动工具选择和解析器 | 400 提示工具解析器 |
 | 开发机配置的 deepseek-flash | 200 符合 | 200 符合 | 200 一次匹配 | 200 一次匹配 |
 
-请求成功仅验证该样例。提示本身给了答案，不能据此断言服务端强制执行全部 Schema。未发现需要增测的第三个已配置总控服务。未修改服务启动参数。对照 [vLLM 结构化输出](https://docs.vllm.ai/en/latest/features/structured_outputs/)、[DeepSeek JSON](https://api-docs.deepseek.com/guides/json_mode) 和 [工具调用](https://api-docs.deepseek.com/guides/tool_calls)。
+**冲突复测。** 上表正例的提示本身提供了目标值。追加负对照，提示要求返回 `{"code":42}`，Schema 仅接受 `{"code":7}`，`strict=true`。在普通 json_object 模式两端都回 42。换成 json_schema 后，Qwen 回 7，DeepSeek 仍回 42，四次都是 HTTP 200。实际端点至少有一次未强制遵守枚举。不能仅凭 HTTP 成功或模型名移除宿主校验。复测没有切换线上协议或重试策略，单次结果不代表全部模型版本与约束。
+
+未发现需要增测的第三个已配置总控服务。未修改服务启动参数。对照 [vLLM 结构化输出](https://docs.vllm.ai/en/latest/features/structured_outputs/)、[DeepSeek JSON](https://api-docs.deepseek.com/guides/json_mode) 和 [工具调用](https://api-docs.deepseek.com/guides/tool_calls)。
 
 | 分类 | 位置与问题 | 当前版本与能力差异 | 取舍、收益与限制 |
 |---|---|---|---|
