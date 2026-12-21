@@ -1,19 +1,11 @@
 """只读区域建议。首版处理一个明确登记的上下游瓶颈断面。"""
 
 from collections.abc import Mapping
-from dataclasses import dataclass
 
+from control.dispatch.scheduler import RegionScope
 from control.synergy.green_wave import _nonnegative_integer, _read_timing, stage_number
 from lib.data_ANS.phase_definitions import PHASE_DIRECTION_MAP
-
-
-@dataclass(frozen=True)
-class RegionScope:
-    region_id: str
-    config_version: str
-    road_ids: tuple[str, ...]
-    max_feedback_age_seconds: int
-    enabled: bool = False
+from safety.coordination import check_advice
 
 
 def _stage_index(entry, stage_no):
@@ -31,9 +23,16 @@ def _link_stage(entry, link, side):
     index = _stage_index(entry, link.get(f"{side}_stage_no"))
     movement = link.get(f"{side}_movement")
     stages = entry["candidate"]["stages"]
-    serving = [i for i, stage in enumerate(stages)
-               if stage["green_s"] and isinstance(stage.get("phase"), str)
-               and movement in PHASE_DIRECTION_MAP.get(stage["phase"], ())]
+    serving = []
+    for i, stage in enumerate(stages):
+        if not stage["green_s"]:
+            continue
+        phase = stage.get("phase")
+        # 其他放行段也可能服务同一流向，方向未知时无法证明截流上限。
+        if not isinstance(phase, str) or phase not in PHASE_DIRECTION_MAP:
+            raise ValueError("link_phase_unknown")
+        if movement in PHASE_DIRECTION_MAP[phase]:
+            serving.append(i)
     if serving != [index]:
         raise ValueError("link_movement_mismatch")
     return index
@@ -49,7 +48,8 @@ def _transfer(timing, index, change):
     for other, seconds in enumerate(greens):
         if other == index or not seconds:
             continue
-        transfer = max(timing.minimums[other] - seconds,
+        # 零秒仅留给原方案锁定的占位，不能把正常放行段扣成零秒。
+        transfer = max(max(1, timing.minimums[other]) - seconds,
                        min(timing.maximums[other] - seconds, -change))
         greens[other] += transfer
         change += transfer
@@ -69,24 +69,24 @@ def _metrics(link, upstream_s, downstream_s):
 
 
 class RegionController:
-    def recommend(self, batch, scope, *, evaluated_at_ms):
-        result = {"batch_id": batch.get("batch_id"), "region_id": scope.region_id,
+    def recommend(self, batch, scope: RegionScope, *, evaluated_at_ms):
+        batch_id = batch.get("batch_id") if isinstance(batch, Mapping) else None
+        result = {"batch_id": batch_id, "region_id": scope.region_id,
                   "config_version": scope.config_version, "status": "skipped", "valid_until_ms": None}
         if not scope.enabled:
             return {**result, "reason": "region_disabled"}
+        if not isinstance(batch_id, str) or not batch_id.strip():
+            return {**result, "reason": "batch_invalid"}
         captured = batch.get("captured_at_ms")
         roads = batch.get("roads")
-        if (not isinstance(result["batch_id"], str) or not result["batch_id"]
-                or not _nonnegative_integer(captured) or not _nonnegative_integer(evaluated_at_ms)
+        if (not _nonnegative_integer(captured) or not _nonnegative_integer(evaluated_at_ms)
                 or evaluated_at_ms < captured or not isinstance(roads, Mapping)):
             return {**result, "reason": "batch_invalid"}
-        if (not scope.region_id or not scope.config_version or len(set(scope.road_ids)) != len(scope.road_ids)
-                or len(scope.road_ids) < 2 or not _nonnegative_integer(scope.max_feedback_age_seconds)
-                or not scope.max_feedback_age_seconds):
+        if len(scope.members) < 2:
             return {**result, "reason": "region_invalid"}
 
         timings = {}
-        for road in scope.road_ids:
+        for road in scope.members:
             entry = roads.get(road)
             if not isinstance(entry, Mapping):
                 return {**result, "road_id": road, "reason": "candidate_missing"}
@@ -95,12 +95,6 @@ class RegionController:
                                              evaluated_at_ms, scope.max_feedback_age_seconds)
             except ValueError as error:
                 return {**result, "road_id": road, "reason": str(error)}
-            entry = roads[road]
-            current = entry["feedback"]["history"][-1]["stage_no"]
-            try:
-                _stage_index(entry, current)
-            except ValueError:
-                return {**result, "road_id": road, "reason": "feedback_stage_unusable"}
 
         link = batch.get("region_link")
         if not isinstance(link, Mapping):
@@ -136,19 +130,29 @@ class RegionController:
             return {**result, "road_id": upstream, "reason": "storage_constraint_conflict"}
         discharge_rate = link["downstream_vehicles_per_hour"]
         queue_target = (link["queue_vehicles"] * 3600 + discharge_rate - 1) // discharge_rate
-        slack = sum(value - low for i, (value, low) in enumerate(zip(b.greens, b.minimums))
+        slack = sum(value - max(1, low) for i, (value, low) in enumerate(zip(b.greens, b.minimums))
                     if i != d and value)
         downstream_change = max(0, min(queue_target - b.greens[d], b.maximums[d] - b.greens[d], slack))
         proposed_b = _transfer(b, d, downstream_change)
         if upstream_change == downstream_change == 0:
             return {**result, "reason": "no_adjustment_needed"}
 
-        proposals = {upstream: proposed_a, downstream: proposed_b}
+        expires = min(link["valid_until_ms"], *(x.valid_until_ms for x in timings.values()))
+        changes = {upstream: proposed_a, downstream: proposed_b}
+        proposals = {}
+        for road, timing in timings.items():
+            advice = {
+                "program": timing.program, "config_version": timing.config_version,
+                "before": {"stage_greens_seconds": list(timing.greens)},
+                "stage_greens_seconds": changes.get(road, list(timing.greens)),
+            }
+            # 离线也检查灯态历史、阶段、零秒占位和整轮边界。发布证据由总控另行复核。
+            check = check_advice(roads[road], advice, captured=captured, expires=expires,
+                                 max_age_s=scope.max_feedback_age_seconds, decision={})
+            if check["issues"]:
+                return {**result, "road_id": road, "reason": check["issues"][0]}
+            proposals[road] = advice
         return {**result, "status": "recommended", "reason": "storage_aware_adjustment",
-                "valid_until_ms": min(link["valid_until_ms"], *(x.valid_until_ms for x in timings.values())),
-                "roads": {road: {"program": timing.program, "config_version": timing.config_version,
-                                 "before": {"stage_greens_seconds": list(timing.greens)},
-                                 "stage_greens_seconds": proposals.get(road, list(timing.greens))}
-                          for road, timing in timings.items()},
+                "valid_until_ms": expires, "roads": proposals,
                 "metrics": {"before": _metrics(link, a.greens[u], b.greens[d]),
                             "after": _metrics(link, proposed_a[u], proposed_b[d])}}

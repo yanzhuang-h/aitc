@@ -4,7 +4,8 @@ from copy import deepcopy
 import json
 from pathlib import Path
 
-from control.synergy.region import RegionController, RegionScope
+from control.dispatch.scheduler import RegionScope
+from control.synergy.region import RegionController
 
 
 def synthetic_cases():
