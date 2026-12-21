@@ -1,0 +1,207 @@
+"""只读策略接入。使用同批样例构造不可信建议，正式链路的结果另由集成测试核对。"""
+
+from copy import deepcopy
+from dataclasses import replace
+import json
+from pathlib import Path
+from threading import Event
+from types import SimpleNamespace
+from unittest import TestCase
+from unittest.mock import Mock, patch
+
+from control.dispatch.coordination_shadow import arbitrate_shadow
+from control.dispatch.scheduler import RegionScope, SynergyScheduler
+from control.synergy.green_wave import GreenWaveController, load_corridor
+from runtime.green_wave_shadow import GreenWaveShadow
+from tools.compare_green_wave import load_batches
+
+
+EXAMPLES = Path(__file__).resolve().parents[1] / "examples" / "tongzhou_coordination"
+
+
+class StrategyDispatchTest(TestCase):
+    def setUp(self):
+        self.batch, _ = load_batches([EXAMPLES / "input.json"])
+        self.now = self.batch["captured_at_ms"]
+        self.context = json.loads((EXAMPLES / "arbitration.json").read_text())["normal"]
+        self.route = load_corridor(EXAMPLES / "corridor.json")
+        self.key = self.route.corridor_id
+        self.wave = GreenWaveController()
+        self.proposal = self.wave.recommend(self.batch, self.route)
+        self.region = RegionScope("r", "v1", ("A", "B"), 30, enabled=True)
+        self.args = dict(decisions=self.context["decisions"], finals=self.context["flow_control_final"])
+        self.clock = self.enterContext(patch("control.dispatch.scheduler._now_ms", return_value=self.now))
+
+    def check(self):
+        return arbitrate_shadow(self.batch, {self.key: self.route},
+                                {self.key: self.proposal}, self.context)
+
+    def review(self, scheduler, *, region=None, timeout_ms=1000):
+        return scheduler.review_batch(self.batch, self.route, deadline_ms=self.now + timeout_ms,
+                                      region=region, **self.args)
+
+    def region_provider(self):
+        advice = {
+            "region_id": "r", "config_version": "v1", "batch_id": "normal", "status": "recommended",
+            "valid_until_ms": self.now + 2000, "roads": {},
+        }
+        for road in self.region.members:
+            item = self.proposal["roads"][road]
+            advice["roads"][road] = {k: item[k] for k in ("program", "config_version", "stage_greens_seconds")}
+            advice["roads"][road]["before"] = {"stage_greens_seconds": item["before"]["stage_greens_seconds"]}
+        return Mock(recommend=Mock(return_value=advice))
+
+    def assert_retained(self, result, reason):
+        self.assertIn(reason, [i["reason"] for i in result["corridors"][self.key]["issues"]])
+        self.assertEqual(set(result["roads"]), set("ABC"))
+        for item in result["roads"].values():
+            self.assertEqual(item["choice"], "retain_original_path")
+            self.assertNotIn("proposed_s", item)
+
+    def test_absent_disabled_late_and_no_invocation_after_deadline(self):
+        self.assert_retained(self.review(SynergyScheduler()), "strategy_absent")
+        strategy = Mock()
+        scheduler = SynergyScheduler(strategy)
+        self.route = replace(self.route, enabled=False)
+        self.assert_retained(self.review(scheduler), "corridor_disabled")
+        self.route = replace(self.route, enabled=True)
+        self.clock.return_value = self.now + 1000
+        self.assert_retained(self.review(scheduler), "timeout")
+        strategy.recommend.assert_not_called()
+        self.clock.return_value = self.now
+
+        def late(*args, **kwargs):
+            self.clock.return_value = self.now + 1000
+            return self.proposal
+        strategy.recommend.side_effect = late
+        self.assert_retained(self.review(scheduler), "late_result")
+
+    def test_stuck_provider_is_bounded_and_cannot_feed_a_later_batch(self):
+        entered, release = Event(), Event()
+        self.addCleanup(release.set)
+
+        def stuck(*args, **kwargs):
+            entered.set()
+            release.wait(5)
+            return self.proposal
+
+        strategy = Mock(recommend=Mock(side_effect=stuck))
+        scheduler = SynergyScheduler(strategy)
+        self.assert_retained(self.review(scheduler, timeout_ms=80), "timeout")
+        self.assertTrue(entered.is_set())
+        self.assert_retained(self.review(scheduler), "strategy_busy")
+        strategy.recommend.assert_called_once()
+        release.set()
+
+    def test_no_mutation_and_cross_batch_result_cannot_change_current_choice(self):
+        original = deepcopy(self.batch)
+
+        def corrupt(batch, route, **kwargs):
+            batch["roads"]["B"]["candidate"]["stages"][0]["green_s"] = 1
+            return dict(self.proposal, batch_id="previous")
+
+        bad = Mock(recommend=Mock(side_effect=corrupt))
+        self.assert_retained(self.review(SynergyScheduler(bad)), "proposal_identity_mismatch")
+        self.assertEqual(self.batch, original)
+
+    def test_region_shares_gate_and_overlap_rejects_both_whole_groups(self):
+        provider = self.region_provider()
+        scheduler = SynergyScheduler(self.wave, region_controller=provider)
+        report = self.review(scheduler, region=self.region)
+        self.assert_retained(report, "strategy_conflict")
+        self.assertIn({"road": "A", "reason": "strategy_conflict"}, report["region"]["issues"])
+        provider.recommend.assert_called_once()
+        report = self.review(scheduler, region=replace(self.region, enabled=False))
+        self.assertEqual(report["roads"]["A"]["choice"], "compare_green_wave")
+        provider.recommend.assert_called_once()
+        scheduler.green_wave = None
+        report = self.review(scheduler, region=self.region)
+        self.assertEqual([report["roads"][r]["choice"] for r in "ABC"],
+                         ["compare_region", "compare_region", "retain_original_path"])
+        provider.recommend.return_value["roads"]["B"]["stage_greens_seconds"] = [45, 10]
+        report = self.review(scheduler, region=self.region)
+        self.assertTrue(all(item["choice"] == "retain_original_path" for item in report["roads"].values()))
+        self.assertIn({"road": "B", "reason": "phase_1_out_of_bounds"}, report["region"]["issues"])
+
+    def test_runtime_region_result_is_separate_from_the_legacy_wave_query(self):
+        from safety.coverage import bounds_check
+
+        stream = Mock(read=Mock(return_value=deepcopy(self.batch)))
+        batch = SimpleNamespace(**self.batch, finals=self.args["finals"])
+        logger = Mock()
+        observer = GreenWaveShadow(self.route, stream, 4, region=self.region,
+                                   region_controller=self.region_provider())
+        observer.scheduler.green_wave = None
+        safety = {"safety_status": "partial", "bounds_check": bounds_check([0, 1], [], [0, 1], [])}
+        traces = {
+            d["intersection_id"]: SimpleNamespace(
+                **d, trace_id=d["intersection_id"], input_timestamp=self.now / 1000,
+                safety_report=safety, input_request=None,
+            ) for d in self.args["decisions"]
+        }
+        observer.review(batch, traces, logger)
+        observer.worker.join(timeout=2)
+        self.assertFalse(observer.worker.is_alive())
+        events = [json.loads(call.args[1]) for call in logger.info.call_args_list]
+        combined, wave = events
+        self.assertEqual(combined["event"], "aitc.strategy_shadow")
+        self.assertEqual(combined["roads"]["B"]["choice"], "compare_region")
+        self.assertEqual(wave["event"], "aitc.green_wave_shadow")
+        self.assertEqual(wave["roads"]["B"]["choice"], "retain_original_path")
+        self.assertNotIn("proposed_s", wave["roads"]["B"])
+        self.assertNotIn("region", wave)
+
+    def test_safety_coverage_uses_only_candidate_limits(self):
+        candidate = self.batch["roads"]["B"]["candidate"]
+        check = self.check()["corridors"][self.key]["safety"]["B"]
+        self.assertEqual(check["status"], "partial")
+        self.assertIn("phase_0_bounds", check["checked"])
+        self.assertIn("minimum_total_green", check["checked"])
+        self.assertEqual(set(check["missing_rules"]), {
+            "conflict_matrix", "yellow_all_red", "pedestrian_min_green", "published_bounds", "max_total_green_s",
+        })
+        candidate["max_total_green_s"] = 78
+        check = self.check()["corridors"][self.key]["safety"]["B"]
+        self.assertIn("max_total_green_s", check["checked"])
+        self.assertNotIn("max_total_green_s", check["missing_rules"])
+        candidate["max_total_green_s"] = 77
+        self.assert_retained(self.check(), "exceeds_total_green_limit")
+        del candidate["stages"][0]["min_green_s"]
+        self.assert_retained(self.check(), "phase_0_bounds_missing")
+
+    def test_rejects_malformed_or_unsafe_suggestions_without_repairs(self):
+        roads = self.proposal["roads"]
+        original = deepcopy(roads["B"])
+        for edits, reason in (
+            ({"config_version": "other"}, "candidate_version_mismatch"),
+            ({"program": "3"}, "candidate_program_mismatch"),
+            ({"before": {"stage_greens_seconds": [41, 36]}}, "candidate_greens_mismatch"),
+            ({"stage_greens_seconds": [True, 77]}, "invalid_stage_greens"),
+            ({"stage_greens_seconds": [78]}, "invalid_stage_greens"),
+            ({"stage_greens_seconds": [18, 60]}, "phase_0_out_of_bounds"),
+            ({"stage_greens_seconds": [22, 30]}, "below_minimum_total_green"),
+            ({"stage_greens_seconds": [42, 37]}, "common_cycle_mismatch"),
+            ({"green_start_seconds": 90}, "invalid_green_start"),
+            ({"coordination_stage_index": False}, "coordination_stage_mismatch"),
+        ):
+            with self.subTest(reason=reason):
+                roads["B"] = dict(original, **edits)
+                self.assert_retained(self.check(), reason)
+                self.assertEqual(roads["B"], dict(original, **edits))
+        del roads["B"]
+        self.assert_retained(self.check(), "invalid_proposal")
+
+    def test_business_day_feedback_expiry_and_publication_safety_match(self):
+        self.assertEqual(self.check()["business_date"], "2027-01-15")
+        decision = self.context["decisions"][0]
+        decision["input_timestamp"] = self.now / 1000 - 86400
+        self.assert_retained(self.check(), "decision_day_mismatch")
+        del decision["input_timestamp"]
+        decision["safety_report"] = {"safety_status": "partial"}
+        self.assert_retained(self.check(), "published_bounds_unverified")
+        del decision["safety_report"]
+        self.proposal["valid_until_ms"] += 1
+        self.assert_retained(self.check(), "validity_unverified")
+        self.context.update(as_of_ms=self.now + 86400000, deadline_ms=self.now + 86400100)
+        self.proposal["valid_until_ms"] = self.now + 86400200
+        self.assert_retained(self.check(), "business_day_changed")
