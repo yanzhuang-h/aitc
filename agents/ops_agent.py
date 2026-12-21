@@ -239,11 +239,11 @@ class OpsAgent:
             return result
 
     def _investigate(self, text, args, turn):
+        from .ops_runtime import evidence_agent
+
         run = _Investigation(self, text, args, turn)
         if not run.initial:
             return _clarify("没有符合这些条件的查询，请核对路口、北京时间、批次和 FLOW 接收标识。")
-
-        from .ops_runtime import evidence_agent
 
         evidence_agent(tuple(run.descriptions.items())).invoke(
             {"messages": [{"role": "user", "content": "只读查证"}]},
