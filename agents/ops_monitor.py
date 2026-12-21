@@ -50,6 +50,10 @@ def _identifier(value):
 
 def _step_summary(event):
     row = {k: event[k] for k in STEP_FIELDS if k in event and isinstance(event[k], (str, int, float, type(None)))}
+    if event["name"] == "route" and event.get("mode") == "resume":
+        previous = event.get("resumed_from")
+        if isinstance(previous, str) and re.fullmatch(r"[0-9a-f]{32}", previous):
+            row["resumed_from"] = previous
     tool = event.get("tool")
     if isinstance(tool, str) and tool in DIAGNOSTICS:
         row["tool"] = tool

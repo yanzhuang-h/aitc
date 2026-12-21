@@ -46,6 +46,8 @@ printf '%s' "$AITC_OPS_LOCAL_TOKEN" | clip.exe
 - 用 `meta.evidence` 查看已查各项，用 `data` 取最后成功的结构化结果。查到同批决策但缺少绿波对照时，可继续查同批经验。查完整个问题仍可能缺少证明经验有效或信号机实际执行的记录。
 - 如果模型早停、跳过目标、超时或工具失败，已有成功结果保留。`meta.completion=partial` 表示有后问未完成，`pending_tools` 按用户顺序列出待查项，兼容字段 `pending_tool` 取第一项。观测面板的返回步骤也显示待查工具。短期会话可沿用已核实的路口、日期、时刻和批次，回答须重新查询。该定位不会进入长期摘要。
 
+若回答中有待查项，按[会话续查说明](ops_memory_design.md)操作。只有本轮保存了可核实批次和允许续查的目标，页面才提供补查按钮。观测页的“续查自”对应上一条查询的 Trace ID。
+
 10 道多步题独立保存在 [multi](../test/fixtures/ops_eval/multi)。第一条运行模型桩、故障注入和范围检查，第二条仅用已配置的真实模型执行其中 4 道查证题。报告分别在 `multi/latest.json` 与 `multi/live/latest.json`，不会覆盖原 60 题或 4 道续查题。比较时固定题集、评分程序和模型配置，先看各步工具是否符合问题、实际返回批次是否一致，再看耗时与 Token。
 
     .venv/bin/python -m tools.eval_ops_agent --multi --output "$AITC_OPS_EVAL_DIR"

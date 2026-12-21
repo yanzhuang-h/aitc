@@ -7,7 +7,7 @@ import re
 from .observation_queries import (
     BJ, FIELDS, GENERATED, KINDS, LATEST, LEARNING, MEMBER, PASSAGES, SENT, TOOLS, archive_limit,
 )
-from .ops_memory import pending_fields
+from .ops_memory import pending_fields, resume_fields
 from .ops_time import normalize_time
 from .tools import DataQueryTools
 
@@ -25,6 +25,7 @@ class QueryPlan:
     tool: str | None
     args: dict
     prompt: str | None = None
+    resume_tools: tuple[str, ...] = ()
 
 
 @dataclass(slots=True)
@@ -35,6 +36,7 @@ class QueryTurn:
     route: dict = field(default_factory=dict)
     tool: str | None = None
     arguments: dict = field(default_factory=dict)
+    resume: dict | None = None
 
 
 def linked_send_batch(data):
@@ -583,6 +585,19 @@ def validate_request(body, known):
 def resolve_query(body, known, previous, model_available, route):
     """生成唯一执行计划。route 只记录结构化条件和选择依据。"""
     text = body.get("request_text", "")
+    if not known and re.fullmatch(r"(?:请|帮我)?(?:继续(?:查证|查|补查)?|只?补查(?:剩余项|缺项|未完成项))[。！!？? ]*", text.strip()):
+        route["mode"] = "clarify"
+        if MERGED_FIELDS.intersection(body):
+            return QueryPlan(text, None, {}, "补查不能更换查询条件，请完整说明新问题。")
+        resume = resume_fields(previous.get("resume"))
+        if not resume:
+            if previous.get("alternatives"):
+                route["await_batch"] = previous["tool"]
+                return QueryPlan(text, None, {}, "尚未选定批次，请先选择候选序号或具体时刻。")
+            return QueryPlan(text, None, {}, "当前会话没有可继续的同批待查项，请说明想查的内容。")
+        args = {k: v for k, v in resume.items() if k != "tools"}
+        route.update(mode="resume", cross_id=args["cross_id"], resumed_from=previous.get("query_trace_id"))
+        return QueryPlan(text, None, args, resume_tools=tuple(resume["tools"]))
     name = known or diagnostic_intent(text)
     if requests_change(text):
         route["mode"] = "read_only"
