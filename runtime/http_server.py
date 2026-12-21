@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 from ipaddress import ip_address
 from pathlib import Path
 import re
@@ -15,6 +16,8 @@ from datahub.classifier import DataKind
 from infra.logging import LoggingMixin
 
 _USAGE_PATHS = {"/api/agent/usage": False, "/api/agent/usage/details": True}
+
+_PRIVATE_PATHS = {"/ops", "/api/agent/observability", "/api/agent/query", "/api/agent/calls", *_USAGE_PATHS}
 
 CONFIG_PATH_PREFIXES = (
     "/road_info",
@@ -82,6 +85,8 @@ class HttpRuntimeServer(LoggingMixin):
         self.query_service = query_service
         self._ops_memory = ops_memory if session_scope is not None else None
         self._session_scope = session_scope
+        from agents.ops_monitor import OpsMonitor
+        self._monitor = OpsMonitor(os.getenv("AITC_OPS_EVAL_DIR")) if session_scope else None
         self.green_wave_service = green_wave_service
         self.logger = logger
         if agent_harness is None:
@@ -98,7 +103,6 @@ class HttpRuntimeServer(LoggingMixin):
                 logger=logger,
             )
         self.agent_harness = agent_harness
-        self._stop_event = threading.Event()
         self._server: ThreadingHTTPServer | None = None
         self._thread: threading.Thread | None = None
         self._frontend_dir = Path(__file__).resolve().parent.parent / "web"
@@ -114,11 +118,14 @@ class HttpRuntimeServer(LoggingMixin):
         """在后台线程启动 HTTP 服务。"""
         if self._server is not None:
             return
-        self._stop_event.clear()
-        self._server = ThreadingHTTPServer((self.host, self.port), self._build_handler())
-        self._server.timeout = 1.0
-        self._thread = threading.Thread(target=self._serve, daemon=True)
-        self._thread.start()
+        server = ThreadingHTTPServer((self.host, self.port), self._build_handler())
+        listener = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.1}, daemon=True)
+        try:
+            listener.start()
+        except RuntimeError:
+            server.server_close()
+            raise
+        self._server, self._thread = server, listener
         if self._ops_memory is not None:
             try:
                 self._ops_memory.start()
@@ -128,25 +135,14 @@ class HttpRuntimeServer(LoggingMixin):
         self._info("HTTP server started on %s:%s", *self.address)
 
     def stop(self) -> None:
-        self._stop_event.set()
         if self._server is not None:
+            # shutdown 等待监听循环退出，必须由监听线程之外的调用方发起。
+            self._server.shutdown()
+            self._thread.join()
             self._server.server_close()
-        if self._thread is not None:
-            self._thread.join(timeout=2)
-        self._server = None
-        self._thread = None
+            self._server = self._thread = None
         if self._ops_memory is not None:
             self._ops_memory.close()
-
-    def _serve(self) -> None:
-        assert self._server is not None
-        while not self._stop_event.is_set():
-            try:
-                self._server.handle_request()
-            except OSError:
-                if not self._stop_event.is_set():
-                    self._error("HTTP 服务请求处理失败", exc_info=True)
-                break
 
     def _build_handler(self):
         runtime_server = self
@@ -166,6 +162,8 @@ class HttpRuntimeServer(LoggingMixin):
                 super().send_header(keyword, value)
 
             def end_headers(self):
+                if self._log_path() in _PRIVATE_PATHS:
+                    self.send_header("Cache-Control", "no-store")
                 for header, value in runtime_server._SECURITY_HEADERS.items():
                     self.send_header(header, value)
                 super().end_headers()
@@ -180,6 +178,9 @@ class HttpRuntimeServer(LoggingMixin):
                 if self._reject_cross_origin_request():
                     return
                 path = urlparse(self.path).path
+                if path in ("/ops", "/api/agent/observability"):
+                    self._send_json(405, {"error": "观测仅支持 GET"})
+                    return
                 if path in _USAGE_PATHS:
                     self._send_json(405, {"error": "用量查询只支持 GET"})
                     return
@@ -274,6 +275,18 @@ class HttpRuntimeServer(LoggingMixin):
                 if self._reject_cross_origin_request():
                     return
                 parsed = urlparse(self.path)
+                if parsed.path in ("/ops", "/api/agent/observability"):
+                    if not ip_address(self.client_address[0]).is_loopback or not runtime_server._monitor:
+                        self._send_json(403, {"error": "仅供已启用本机绑定的开发实例使用"})
+                    elif parsed.path == "/ops":
+                        self._send_html(runtime_server._read_frontend_file("ops.html"))
+                    else:
+                        scope = runtime_server._query_scope(self.headers)
+                        if not scope:
+                            self._send_json(401, {"error": "需要有效的本机令牌"})
+                        else:
+                            self._send_json(200, runtime_server._monitor.snapshot(scope))
+                    return
                 if parsed.path in _USAGE_PATHS:
                     self._handle_usage(parsed.query, details=_USAGE_PATHS[parsed.path])
                     return
@@ -482,10 +495,8 @@ class HttpRuntimeServer(LoggingMixin):
             def _send_json(self, status_code: int, payload: dict[str, Any]) -> None:
                 body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
                 self.send_response(status_code)
-                if urlparse(self.path).path in _USAGE_PATHS:
-                    self.send_header("Cache-Control", "no-store")
-                    if status_code == 405:
-                        self.send_header("Allow", "GET")
+                if status_code == 405 and urlparse(self.path).path in _USAGE_PATHS:
+                    self.send_header("Allow", "GET")
                 self.send_header("Content-Type", "application/json")
                 self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
@@ -500,8 +511,9 @@ class HttpRuntimeServer(LoggingMixin):
                 self.wfile.write(body)
 
             def _log_path(self):
-                path = urlparse(self.path).path
-                return path if path in _USAGE_PATHS else self.path
+                target = getattr(self, "path", "")
+                path = urlparse(target).path
+                return path if path in _PRIVATE_PATHS else target
 
             def log_message(self, format, *args):
                 message = format % args
@@ -537,19 +549,26 @@ class HttpRuntimeServer(LoggingMixin):
     def _generate_qwen_tools(self, body: dict[str, Any]) -> dict[str, Any]:
         return self.agent_harness.handle("agent.tools", body)
 
+    def _query_scope(self, headers):
+        if self._session_scope is not None and headers is not None:
+            try:
+                value = self._session_scope(headers)
+                if isinstance(value, str) and value.strip() and len(value) <= 512:
+                    return value
+            except Exception:
+                self._warning("总控会话绑定不可用，本轮按无状态请求处理")
+        return None
+
     def _generate_ops_query(self, body: dict[str, Any], headers=None) -> dict[str, Any]:
+        scope = self._query_scope(headers)
         if "memory" in body:
             from agents.ops_conversation import handle_conversation
-
-            scope = None
-            if self._ops_memory is not None and headers is not None:
-                try:
-                    scope = self._session_scope(headers)
-                except Exception:
-                    # 绑定验证器由宿主提供，异常时不使用历史，也不记录可能含凭据的异常文本。
-                    self._warning("总控会话绑定不可用，本轮按无状态请求处理")
-            return handle_conversation(self.agent_harness, body, self._ops_memory, scope)
-        return self.agent_harness.handle_query(body)
+            reply = handle_conversation(self.agent_harness, body, self._ops_memory, scope)
+        else:
+            reply = self.agent_harness.handle_query(body)
+        if scope and self._monitor:
+            self._monitor.record(scope, reply)
+        return reply
 
     def _agent_call_log(self, query: Mapping[str, Any] | None = None) -> dict[str, Any]:
         """返回 Agent Harness 最近调用记录（可观测性）。"""

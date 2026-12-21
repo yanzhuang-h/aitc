@@ -7,15 +7,20 @@ from pydantic import BaseModel, ConfigDict, Field, StrictInt
 from app.core.models.contract_types import CONTRACT_CONFIG, FiniteNumber, NonEmptyString
 
 
+# 上游响应和请求可能含证据原文，日志仍需保留校验失败字段及类型。
+_MODEL_CONFIG = ConfigDict(**CONTRACT_CONFIG, hide_input_in_errors=True)
+_WIRE_CONFIG = ConfigDict(strict=True, extra="ignore", hide_input_in_errors=True)
+
+
 class ModelMessage(BaseModel):
-    model_config = CONTRACT_CONFIG
+    model_config = _MODEL_CONFIG
 
     role: Literal["system", "user", "assistant", "tool"]
     content: str
 
 
 class ModelRequest(BaseModel):
-    model_config = CONTRACT_CONFIG
+    model_config = _MODEL_CONFIG
 
     messages: list[ModelMessage] = Field(min_length=1)
     temperature: FiniteNumber = Field(default=0.7, ge=0, le=2)
@@ -27,7 +32,7 @@ class ModelRequest(BaseModel):
 
 
 class ModelResponse(BaseModel):
-    model_config = CONTRACT_CONFIG
+    model_config = _MODEL_CONFIG
 
     content: str
     reasoning_content: str | None = None
@@ -35,7 +40,7 @@ class ModelResponse(BaseModel):
 
 
 class _CompletionMessage(BaseModel):
-    model_config = ConfigDict(strict=True, extra="ignore")
+    model_config = _WIRE_CONFIG
 
     # OpenAI 兼容服务在仅返回 tool_calls 时允许 content=null。
     content: str | None = None
@@ -43,24 +48,24 @@ class _CompletionMessage(BaseModel):
 
 
 class _CompletionChoice(BaseModel):
-    model_config = ConfigDict(strict=True, extra="ignore")
+    model_config = _WIRE_CONFIG
 
     message: _CompletionMessage
 
 
 class ChatCompletionEnvelope(BaseModel):
-    model_config = ConfigDict(strict=True, extra="ignore")
+    model_config = _WIRE_CONFIG
 
     choices: list[_CompletionChoice] = Field(min_length=1)
 
 
 class _ModelDescriptor(BaseModel):
-    model_config = ConfigDict(strict=True, extra="ignore")
+    model_config = _WIRE_CONFIG
 
     id: NonEmptyString
 
 
 class ModelListEnvelope(BaseModel):
-    model_config = ConfigDict(strict=True, extra="ignore")
+    model_config = _WIRE_CONFIG
 
     data: list[_ModelDescriptor]

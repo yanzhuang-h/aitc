@@ -4,9 +4,8 @@ from dataclasses import dataclass, field
 from datetime import date, datetime
 import re
 
-from datahub.flow_index import FLOW_ID
 from .observation_queries import (
-    BJ, FIELDS, GENERATED, KINDS, LATEST, MEMBER, PASSAGES, RECORD, SENT, TOOLS, archive_limit,
+    BJ, FIELDS, GENERATED, KINDS, LATEST, LEARNING, MEMBER, PASSAGES, SENT, TOOLS, archive_limit,
 )
 from .ops_memory import pending_fields
 from .ops_time import normalize_time
@@ -40,7 +39,8 @@ class QueryTurn:
 
 def linked_send_batch(data):
     """可展示的发送行未必足以证明唯一批次。同轮和跨轮共用这个判断。"""
-    if data.get("files_checked", {}).get("send", {}).get("state", "matched") != "matched":
+    scan = data.get("files_checked", {}).get("send", {})
+    if data.get("status") != "sent" or scan.get("state") != "matched":
         return None
     ids = {row.get("batch_id") for row in data.get("sent", [])}
     return ids.pop() if len(ids) == 1 else None
@@ -97,6 +97,25 @@ def _archive_scope(text, explicit, road):
     return True, None
 
 
+_REVIEW = re.compile(r"(?:review_id|复核(?:任务(?:编号|号|ID)?|编号|号|ID))\s*[=:：]?\s*([A-Za-z0-9_.\\/-]+)", re.I)
+_LEARNING = re.compile(r"经验池|学习证据|经验(?:表)?(?:版本|采用|是否|有无)|在线学习", re.I)
+_RANK = re.compile(r"第\s*([0-9一二两三四五六七八九十]+)\s*(?:轮|批次?|条)")
+_ROUND_REFERENCE = re.compile(r"(?:同一?|这|该|那|当)(?:批|轮)|这次|那次|刚才")
+_DAY_REFERENCE = re.compile(r"那天|当天|这天|同一天|该日")
+DAILY_LEARNING = re.compile(r"补训|日更|顺序重建|table_updated|completed_already_applied|入池|来源日|经验(?:池|表)?(?:是否|有没有|为什么|为何)?(?:还?[没未])?(?:更新|发布)", re.I)
+
+
+def _batch_learning(text):
+    return "经验" in text and (_ROUND_REFERENCE.search(text) or _RANK.search(text)) and not DAILY_LEARNING.search(text)
+
+
+def _learning_scope(text, explicit):
+    # 不把“某区域哪些路口”降为全量。只在请求明确覆盖全部且没有其他范围词时授权全量。
+    text = _REVIEW.sub("", text).replace("哪些路口", "全部路口")
+    text = re.sub(r"需要|是否|按日期|按时间|待|检查|需|结果|情况|报告|失败|为什么|没有|成功|了|[=：:]|true|false", "", text, flags=re.I)
+    return _archive_scope(_LEARNING.sub("", DAILY_LEARNING.sub("", text)), explicit, None)
+
+
 def _fields(body, text, name, route):
     """会话与无状态入口共用参数核对。多个路口不能退化成未指定路口的全量查询。"""
     fields = {}
@@ -107,6 +126,17 @@ def _fields(body, text, name, route):
     )
     locators = {m[1] or m[2] for m in locator.finditer(text)}
     scope = locator.sub(" ", text)
+    if name == LEARNING or _REVIEW.search(scope):
+        for match in _REVIEW.finditer(scope):
+            if (re.search(r"(?:不(?:要|用)?|排除|去掉|除去|除了|别)\s*(?:查|看|选)?\s*$", scope[:match.start()])
+                    or re.match(r"\s*(?:以外|除外|之外|[或、和与]\s*[A-Za-z0-9])", scope[match.end():])):
+                return {}, "请直接指定一个要查询的复核任务编号。"
+        reviews = set(_REVIEW.findall(scope))
+        if len(reviews) > 1 or any(".." in v or not re.fullmatch(FIELDS["review_id"]["pattern"], v) for v in reviews):
+            return {}, "请提供一个有效的复核任务编号。"
+        if reviews:
+            fields["review_id"] = reviews.pop()
+            scope = _REVIEW.sub(" ", scope)
     if len(locators) > 1:
         return {}, "请只指定一条 FLOW 接收标识或文件行号。"
     if locators:
@@ -169,7 +199,36 @@ def _fields(body, text, name, route):
     return fields, None
 
 
-ORDERED = re.compile(r"先.+(?:然后|接着|再(?:查|看|核|确|追))")
+# 保留分隔词后的动词供意图识别；“最后一次”和“最后一分钟”属于时间条件。
+ORDERED_NEXT = (
+    r"(?:然后|接着|随后|接下来|(?:再|最后|之后)(?=\s*(?:(?:帮我|帮忙|请)\s*)?"
+    r"(?:查|看|核|确|追|问|分析|解释|对比|对照|比较|说|换|排除|给|验证|判断|检查|了解|把|找|调取|获取)))"
+)
+ORDERED = re.compile(r"先(?P<first>.+?)" + ORDERED_NEXT, re.S)
+_SCOPE_SWITCH = re.compile(
+    r"(?:换[到成为]?|另外?|别的|其他|其它|不同|隔壁|相邻|[上下]游|(?<!一)[上下前后])"
+    r"\s*的?[一几]?[个处条]?(?:路口|口|交叉口|批|轮|日期|天|时段|时间|时刻|周期)"
+    r"|(?:[零〇一二两三四五六七八九十半几\d]+)\s*(?:分钟|小时|天|秒|个?周期)(?:以|之)?[前后]"
+    r"|排除|除去|除外|以外|之外|除了?.{1,12}外"
+    r"|(?:不(?:用|要)?|别)(?:查|看|用|选|含|包括|算)(?:本|同|该|这|那|当|此)一?个?(?:批|轮|口|路口|时段)"
+)
+
+
+def _switches_round(text, batch):
+    """同句后问和跨消息追问共用。未明确标成批次的 B2 也不能默认为首问的 B1。"""
+    ids = re.findall(r"(?<![A-Za-z0-9_-])([A-Za-z][A-Za-z0-9_-]*\d[A-Za-z0-9_-]*)(?![A-Za-z0-9_-])", text)
+    return bool(_SCOPE_SWITCH.search(text)) or any(value != batch for value in ids)
+
+
+def _ordered_scope(body, text, name, args):
+    """首问锚定整次查询。后问可重述同一条件，不能反过来给首问添加筛选条件。"""
+    ordered = ORDERED.search(text)
+    if not ordered:
+        return None
+    first, prompt = _fields(body, text[:ordered.end("first")], name, {})
+    follow = text[ordered.end():]
+    if prompt or first != args or _switches_round(follow, first.get("batch_id")) or _RANK.search(follow):
+        return "连续查证仅支持同一路口、同一批次。请在首问明确查询条件，不同范围请分开查询。"
 
 
 def diagnostic_intent(text):
@@ -178,6 +237,11 @@ def diagnostic_intent(text):
     # 连续查证可能包含多个明确动词，不能用首个命中的关键词截断问题。
     if ORDERED.search(text) and "只查发送" not in text:
         return None
+    if (DAILY_LEARNING.search(text) or _LEARNING.search(text) or _batch_learning(text)) and "只查发送" not in text:
+        if (re.search(r"\d{1,2}[:：]\d{2}|[点时]整", text)
+                and not DAILY_LEARNING.search(text) and "学习证据" not in text):
+            return WHY
+        return LEARNING
     if re.search("计入|参与|算进|纳入", text) and re.search("flow|过车|报文", text, re.I):
         return MEMBER
     # 查当批输入和查某分钟全部过车需要不同证据。只查发送时不要追加原因调查。
@@ -217,6 +281,7 @@ def requests_change(text):
     """帮助用户识别只读范围。真正的执行边界由只读工具注册表保证。"""
     return bool(re.search(
         r"^(?:请|帮我|麻烦|直接|现在|把|给|\s|[0-9]{7}|路口)*(?:修改|更改|调整|删除|停用|启用|开启|关闭|重启|立即下发|下发方案|设置|改成|改为)"
+        r"|(?:执行|启动|进行|立即|开始|帮我|重新|触发)\s*(?:补训|顺序重建|重建经验池|发布经验|更新经验)"
         r"|(?:把|将).{0,60}(?:改为|改成|调到|调整为|增加到|减少到)",
         text,
     ))
@@ -228,11 +293,14 @@ _REFERENCE = re.compile(
 )
 
 
-def _resume(previous, text, args, name, all_roads, body):
+_ORDINALS = ("一", "二", "三", "四", "五", "六", "七", "八", "九", "十", "十一", "十二")
+
+
+def _resume(previous, text, args, name, all_roads, body, route):
     """只有在等补充条件时才把单独的路口号当作回答。新问题单独查证。"""
     pending = previous.get("pending")
     if pending and (name in (None, pending["tool"]) or re.fullmatch(r"\d{7}", text)):
-        supplied = args.keys() & {"cross_id", "date", "time", "batch_id", "observation_id", "kind", "archive_end"}
+        supplied = args.keys() & {"cross_id", "date", "time", "batch_id", "observation_id", "kind", "archive_end", "review_id"}
         if (supplied or all_roads) and not any(k in pending and pending[k] != args[k] for k in supplied):
             for key, value in pending.items():
                 if key not in ("tool", "all_roads"):
@@ -240,31 +308,73 @@ def _resume(previous, text, args, name, all_roads, body):
             time_only = re.fullmatch(r"(?:\d{4}-\d\d-\d\d|\d\d:\d\d(?::\d\d)?|[\s，。])+", text)
             return pending["tool"], all_roads or bool(pending.get("all_roads") and time_only
                                                        and "cross_id" not in args)
-    choices = previous.get("alternatives")
-    if not choices:
+    if not previous.get("alternatives"):
         return name, all_roads
-    # 旧库仅记批次号，新记录同时保留时刻。裸编号必须匹配上轮列出的条目。
-    ids = {c.get("batch_id") if isinstance(c, dict) else c for c in choices}
+    return _choose_round(previous, text, args, name, body, route), all_roads
+
+
+def _choose_round(previous, text, args, name, body, route):
+    # 序号按上次展示的顺序解析。先确定原批次，再交给原工具重查，不能按新日志的行序重新编号。
+    listed = [c if isinstance(c, dict) else {"batch_id": c} for c in previous["alternatives"]]
     short = re.fullmatch(r"(?:请|就|查|看|选|第|\s)*([A-Za-z0-9_-]{1,128}?)(?:\s*那轮)?[。？?]?", text)
-    if short and short[1] in ids and (not name or re.fullmatch(r"\d{7}", text)):
-        if (body.get("cross_id") not in (None, previous.get("cross_id"))
-                or args.get("batch_id", short[1]) != short[1]):
-            raise ValueError("所选批次与查询条件冲突，请核对路口和批次。")
+    if short and any(short[1] == c.get("batch_id") for c in listed) and (not name or re.fullmatch(r"\d{7}", text)):
+        if args.get("batch_id", short[1]) != short[1]:
+            raise ValueError("请只选择一个候选批次。")
         if "cross_id" not in body:
             args.pop("cross_id", None)
         args["batch_id"] = short[1]
-        name = previous.get("tool")
-    if len(re.findall(r"\d{1,2}\s*秒", text)) > 1:
-        raise ValueError("请只选择一个候选时刻或批次。")
-    second = re.search(r"(?<!\d)(\d{1,2})\s*秒(?:那轮|这轮|的记录|那批|[。？?]?$)", text)
-    if second and not args and not name:
-        matches = [c["time"] for c in choices if isinstance(c, dict) and len(c.get("time", "")) == 8
-                   and c["time"].endswith(f":{int(second[1]):02d}")]
-        if len(matches) == 1:
-            args["time"] = matches[0]
-    if not name and (args.get("time") or args.get("batch_id")):
-        name = previous.get("tool")
-    return name, all_roads
+        name = previous["tool"]
+    if name and name not in DataQueryTools.ROUND_TOOLS and not (
+        name == LEARNING and not DAILY_LEARNING.search(text) and (previous["tool"] == LEARNING or _batch_learning(text))
+    ):
+        return name
+
+    ranks = _RANK.findall(text)
+    clock, batch = args.get("time"), args.get("batch_id")
+    # “为什么给了 53 秒”说的是绿灯时长，只有明确指代轮次或单独回答时才按秒定位。
+    second = re.search(r"(?<!\d)(\d{1,2})\s*秒\s*(?:那轮|这轮|的记录|那批)", text)
+    if not second:
+        second = re.fullmatch(r"(?:请|就|查|看|选|\s)*(\d{1,2})\s*秒[。？?]?", text)
+    if not ranks and not second and {"cross_id", "date", "time"} <= args.keys():
+        return name  # 条件齐全的新问题不受上轮候选限制。
+    if not (ranks or second or batch or clock):
+        return name
+    if (len(ranks) > 1 or (second and len(re.findall(r"\d\s*秒", text)) > 1)
+            or re.search(r"(?:不|别|排除|去掉)[^，。？,?]{0,8}(?:第|\d+\s*秒)", text)):
+        raise ValueError("请直接选择一个候选序号、时刻或批次。")
+    if any(k in args and args[k] != previous.get(k) for k in ("date", "cross_id")):
+        if ranks or second or batch:
+            raise ValueError("所选轮次与上轮路口或日期不一致，请核对查询条件。")
+        return name
+
+    matches = []
+    for i, item in enumerate(listed, 1):
+        at = item.get("time", "")
+        if ranks and ranks[0] not in (str(i), _ORDINALS[i - 1]):
+            continue
+        if second and (len(at) != 8 or not at.endswith(f":{int(second[1]):02d}")):
+            continue
+        if (clock and not at.startswith(clock)) or (batch and batch != item.get("batch_id")):
+            continue
+        matches.append((i, item))
+    if len(matches) != 1:
+        raise ValueError("请核对候选序号、时刻和批次，选择同一条记录。")
+    index, selected = matches[0]
+    if not selected.get("batch_id") and sum(c.get("time") == selected.get("time") for c in listed) > 1:
+        raise ValueError("该秒有多轮记录且缺批次 ID，请补充批次记录。")
+    if (name or previous["tool"]) == LEARNING:
+        if not selected.get("batch_id"):
+            raise ValueError("该轮没有批次 ID，请补充批次记录再查经验。")
+        args["batch_id"] = selected["batch_id"]
+        args.pop("time", None)  # 时刻只用于选定候选，学习工具按日期和批次查证。
+    else:
+        args.update(selected)
+    # 决策秒和发送秒常有间隔。按决策选批次后切到查发送，复用原分钟的同批关联规则。
+    if (name == SEND and previous["tool"] in (WHY, WAVE) and selected.get("batch_id")
+            and not clock and previous.get("time")):
+        args["time"] = previous["time"]
+    route["choice_index"] = index
+    return name or previous["tool"]
 
 
 def _follow_up(previous, text, args, name, route):
@@ -274,20 +384,57 @@ def _follow_up(previous, text, args, name, route):
         return
     choices = previous.get("alternatives") or []
     batch = args.get("batch_id")
-    if not _REFERENCE.search(text) and not (choices and (batch or args.get("time"))):
+    same_batch = name == LEARNING and _batch_learning(text)
+    same_day = name in (LATEST, GENERATED, SENT) and _DAY_REFERENCE.search(text)
+    if not (_REFERENCE.search(text) or same_batch or same_day or route.get("choice_index")
+            or (choices and (batch or args.get("time") or name in DataQueryTools.ROUND_TOOLS))):
         return
     args.setdefault("cross_id", road)
-    if name in (LATEST, GENERATED, SENT) or ("date" in args and args["date"] != previous.get("date")):
+    if "date" in args and args["date"] != previous.get("date"):
         return
+    if name in (LATEST, GENERATED, SENT):
+        if same_day and previous.get("date") and previous.get("tool") != LEARNING:
+            args.setdefault("date", previous["date"])
+        return
+    anchor = previous.get("round_anchor")
+    if not choices and (same_batch or name in DataQueryTools.ROUND_TOOLS):
+        if _switches_round(text, batch or (anchor or previous).get("batch_id")):
+            return "请明确给出要改查的路口、日期和时刻，或明确指定批次。"
+        if (anchor and batch in (None, anchor["batch_id"])
+                and args.get("time", anchor["time"]) == anchor["time"]):
+            args.update(date=anchor["date"], batch_id=anchor["batch_id"])
+            if not same_batch:
+                args["time"] = anchor["time"]
+            return
+    if same_batch:
+        if choices and not batch:
+            route["await_batch"] = LEARNING
+            return "上一轮有多个候选，请选择一个序号、具体时刻或批次 ID 再查经验。"
+        if route.get("choice_index") and previous.get("date"):
+            args.setdefault("date", previous["date"])
+            return
+        # 会话只记录已定位的发送或决策批次。学习来源日和复核任务不能充当配时批次。
+        if previous.get("tool") != LEARNING:
+            if (previous.get("tool") in (SEND, SENT, WHY, WAVE) and previous.get("batch_id")
+                    and previous.get("date") and batch in (None, previous["batch_id"])):
+                args.update(date=previous["date"], batch_id=previous["batch_id"])
+            return
+        if previous.get("source") != "decision" or batch not in (None, previous.get("batch_id")):
+            return
+    if name == LEARNING and (choices or previous.get("batch_id")) and DAILY_LEARNING.search(text):
+        return
+    if (name == LEARNING) != (previous.get("tool") == LEARNING):
+        return  # 学习来源日与配时日不能相互继承。
     if previous.get("date"):
         args.setdefault("date", previous["date"])
-    if choices and batch:
-        listed = [c if isinstance(c, dict) else {"batch_id": c} for c in choices]
-        times = [c.get("time") for c in listed if c.get("batch_id") == batch]
-        if not times or (args.get("time") and not any(t and t.startswith(args["time"]) for t in times)):
-            route["await_batch"] = name
-            return "请核对候选批次与时刻，选择同一条记录。"
     if args.get("time", previous.get("time")) != previous.get("time"):
+        return
+    if name == LEARNING:
+        if previous.get("tool") == LEARNING and not (previous.get("review_id") and args.get("review_id")
+                and previous["review_id"] != args["review_id"]):
+            for key in ("batch_id", "review_id"):
+                if previous.get(key):
+                    args.setdefault(key, previous[key])
         return
     if batch and previous.get("batch_id") and batch != previous["batch_id"] and not choices:
         return
@@ -301,7 +448,7 @@ def _follow_up(previous, text, args, name, route):
     if choices:
         if not batch:
             route["await_batch"] = name
-            return "上一轮有多个候选，请提供其中一个批次 ID 或具体发送秒。"
+            return "上一轮有多个候选，请选择一个序号、具体时刻或批次 ID。"
     elif not previous.get("batch_id") or previous.get("tool") not in (SEND, SENT, WHY, WAVE):
         if not {"date", "time"}.issubset(args):
             return "上一轮未能唯一关联决策批次，请提供日期和具体时刻，或补充批次记录。"
@@ -315,10 +462,12 @@ def _follow_up(previous, text, args, name, route):
 
 def missing_fields(name, args):
     if name in TOOLS:
-        if args.get("cross_id") is not None and not re.fullmatch(r"[0-9]{1,16}", str(args["cross_id"])):
+        if args.get("cross_id") is not None and not re.fullmatch(FIELDS["cross_id"]["pattern"], str(args["cross_id"])):
             raise ValueError("请提供数字路口编号")
         required = TOOLS[name][2]
-        if name == PASSAGES and not args.get("all_roads"):
+        if name == LEARNING and args.get("all_roads") and args.get("batch_id"):
+            return "查询批次需要明确指定单个路口。"
+        if name in (PASSAGES, LEARNING) and not args.get("all_roads"):
             required = ("cross_id", *required)
         if name in (LATEST, SENT) and (args.get("date") or args.get("time")):
             required = (*required, "date", "time")
@@ -383,7 +532,7 @@ def validate_request(body, known):
                     raise ValueError
             except ValueError:
                 raise ValueError("请提供有效日期 YYYY-MM-DD") from None
-    if body.get("time") is not None and not re.fullmatch(r"(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d)?", body["time"]):
+    if body.get("time") is not None and not re.fullmatch(FIELDS["time"]["pattern"], body["time"]):
         raise ValueError("请提供有效北京时间 HH:MM 或 HH:MM:SS")
     if body.get("kind") is not None and body["kind"] not in KINDS:
         raise ValueError("不支持的报文类型")
@@ -394,8 +543,11 @@ def validate_request(body, known):
     for key in ("cross_id", "batch_id"):
         if body.get(key) is not None and not re.fullmatch(FIELDS[key]["pattern"], body[key]):
             raise ValueError("请核对路口编号或批次 ID。")
+    review = body.get("review_id")
+    if review is not None and not re.fullmatch(FIELDS["review_id"]["pattern"], review):
+        raise ValueError("请核对复核任务编号。")
     obs = body.get("observation_id")
-    if obs is not None and not (FLOW_ID.fullmatch(obs) or RECORD.fullmatch(obs)):
+    if obs is not None and not re.fullmatch(FIELDS["observation_id"]["pattern"], obs):
         raise ValueError("请核对 FLOW 标识或文件行号。")
 
 
@@ -409,17 +561,29 @@ def resolve_query(body, known, previous, model_available, route):
     try:
         text = normalize_time(text)
         args, prompt = _fields(body, text, name, route)
+        prompt = prompt or _ordered_scope(body, text, name, args)
     except ValueError:
         args, prompt = {}, "请核对北京时间的日期和时刻。"
     explicit = args.pop("all_roads", None)
-    all_roads, scope_prompt = _archive_scope(text, explicit, args.get("cross_id"))
-    if not name and not text and set(args) == {"cross_id"}:
+    if not known and previous.get("tool") == LEARNING and (
+        (name is None and (args.get("review_id") or args.get("batch_id")))
+        or (name == WHY and re.fullmatch(r"(?:为什么|为何|那为什么)[？? ]*", text))
+    ):
+        name = LEARNING
+        text = "这次" + text
+    if (name or (previous.get("pending") or {}).get("tool")) == LEARNING:
+        all_roads, scope_prompt = _learning_scope(text, explicit)
+    else:
+        all_roads, scope_prompt = _archive_scope(text, explicit, args.get("cross_id"))
+    if not name and not text and set(args) == {"cross_id"} and not previous.get("pending"):
         name = LATEST
     target = name or (previous.get("pending") or {}).get("tool")
+    if not prompt and _RANK.search(text) and name in (None, SEND, WHY, WAVE, LEARNING) and not previous.get("alternatives"):
+        prompt = "当前没有可按序号选择的候选，请提供具体时刻或先查询该分钟的记录。"
     if not prompt and _unsupported_passage_window(text, target):
         prompt = _MINUTE_PROMPT
     if not prompt:
-        prompt = _unresolved_reference(text, name, args)
+        prompt = _unresolved_reference(_REVIEW.sub("", text), name, args)
     prompt = prompt or scope_prompt
     # 高峰可以是背景。若问题没有明确时刻，只保留本次给出的条件，不套用上轮时间。
     if not prompt and not args.get("time") and re.search("早高峰|晚高峰", text):
@@ -431,18 +595,26 @@ def resolve_query(body, known, previous, model_available, route):
         supplied = set(args)
         if not known:
             try:
-                name, all_roads = _resume(previous, text, args, name, all_roads, body)
+                name, all_roads = _resume(previous, text, args, name, all_roads, body, route)
             except ValueError as error:
                 prompt = str(error)
                 route["await_batch"] = previous["tool"]
         if not prompt and all_roads:
-            if name != PASSAGES or args.get("cross_id") or explicit is False:
-                prompt = "请确认要查指定路口还是全部路口的过车记录。"
+            if name not in (PASSAGES, LEARNING) or args.get("cross_id") or explicit is False:
+                prompt = "请确认要查指定路口还是全部路口的记录。"
             else:
                 args["all_roads"] = True
         elif not prompt:
             prompt = _follow_up(previous, text, args, name, route)
         route["inherited"] = sorted(set(args) - supplied - {"all_roads"})
+    if not prompt and name == LEARNING and _batch_learning(text) and not args.get("batch_id"):
+        prompt = "未能唯一关联配时批次，请提供路口编号、配时日期和批次 ID。"
+    if not prompt and _DAY_REFERENCE.search(text) and (
+        name in (LATEST, SENT, GENERATED) or (name is None and re.search("最近|最新|最后一次", text))
+    ):
+        # 最近查询仅支持上界。无截止条件时不能放宽成全档，也不能把昨天的结果当成当天。
+        if name not in (LATEST, SENT) or not args.get("date") or not args.get("time") or "截至" not in text:
+            prompt = "最近记录仅支持按截止时间查询，不能限定单日。请明确截至哪一天、几点，或指定某轮时刻。"
     if args.get("cross_id"):
         route["cross_id"] = args["cross_id"]
     if not prompt and name == PASSAGES and args.get("date") and args.get("archive_end"):
@@ -459,7 +631,8 @@ def resolve_query(body, known, previous, model_available, route):
     elif not prompt and not args.get("cross_id"):
         prompt = "请补充路口编号和想查的内容。"
     elif not prompt and ("date" in args) != ("time" in args) and not (
-        args.get("observation_id") and args.get("batch_id") and "date" in args
+        "date" in args and ((args.get("observation_id") and args.get("batch_id")) or args.get("review_id")
+                            or re.search("样本|达标|学到|候选池", text))
     ):
         prompt = "请补充完整的北京时间日期和时刻。"
     elif not prompt and (not text or not model_available):

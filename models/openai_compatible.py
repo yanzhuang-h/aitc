@@ -35,8 +35,8 @@ class LLMServiceError(RuntimeError):
         self.status_code = status_code
 
 
-# 可重试的 HTTP 状态码：限流与服务端临时错误
-_RETRYABLE_HTTP_CODES = {429, 500, 502, 503, 504}
+# None 对应 URLError，无 HTTP 状态码。只重试原有网络错误、限流和临时服务故障。
+_RETRYABLE_CODES = {None, 429, 500, 502, 503, 504}
 
 
 class OpenAICompatibleLLMClient:
@@ -120,7 +120,7 @@ class OpenAICompatibleLLMClient:
                     message = ChatCompletionEnvelope.model_validate(response).choices[0].message
                 break
             except LLMServiceError as exc:
-                if attempt >= retries or not self._is_retryable(exc.status_code):
+                if attempt >= retries or exc.status_code not in _RETRYABLE_CODES:
                     raise
                 attempt += 1
                 time.sleep(0.5 * (2 ** (attempt - 1)))
@@ -132,15 +132,7 @@ class OpenAICompatibleLLMClient:
         )
 
     def list_models(self) -> Mapping[str, Any]:
-        return self._get_json("/models")
-
-    def _get_json(self, path: str) -> Mapping[str, Any]:
-        req = request.Request(
-            self.base_url + path,
-            headers=self._headers(),
-            method="GET",
-        )
-        return self._open_json(req)
+        return self._open_json(request.Request(self.base_url + "/models", headers=self._headers(), method="GET"))
 
     def _open_json(
         self, req: request.Request, *, timeout_seconds: float | None = None, observation: dict | None = None,
@@ -151,20 +143,11 @@ class OpenAICompatibleLLMClient:
                     observation["http_status"] = int(status)
                 return json.loads(response.read().decode("utf-8"))
         except error.HTTPError as exc:
-            detail = exc.read().decode("utf-8", errors="replace")
-            raise LLMServiceError(
-                f"LLM service returned HTTP {exc.code}: {detail}",
-                status_code=exc.code,
-            ) from exc
+            # 错误正文可能回显请求内容。直接释放连接，仅向上层传递状态和异常链。
+            exc.close()
+            raise LLMServiceError(f"LLM service returned HTTP {exc.code}", status_code=exc.code) from exc
         except error.URLError as exc:
-            raise LLMServiceError(f"LLM service is unavailable: {exc.reason}") from exc
-
-    @staticmethod
-    def _is_retryable(status_code: int | None) -> bool:
-        """网络错误（无状态码）与限流/服务端临时错误可重试，其余不重试。"""
-        if status_code is None:
-            return True
-        return status_code in _RETRYABLE_HTTP_CODES
+            raise LLMServiceError("LLM service is unavailable") from exc
 
     def _headers(self) -> dict[str, str]:
         return {

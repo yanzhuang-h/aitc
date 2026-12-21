@@ -1,10 +1,10 @@
-"""只读总控的同会话追问。只继承查证条件，每轮由原工具重新读取证据。"""
+"""只读总控的会话追问。只继承查证条件，每轮由原工具重新读取证据。"""
 
 import re
 
 from app.core.models import ToolResponse
 from .ops_routing import SEND, WHY, WAVE, QueryTurn, linked_send_batch
-from .observation_queries import GENERATED, LATEST, MEMBER, PASSAGES, SENT
+from .observation_queries import GENERATED, LATEST, LEARNING, MEMBER, PASSAGES, SENT
 from .ops_memory import MemoryConflict, MemoryNotFound, MemoryUnavailable
 from .ops_trace import query_trace, step
 
@@ -27,6 +27,20 @@ def _record(result, previous, turn: QueryTurn):
                           alternatives=[{"time": t} for t in route["time_choices"]])
         elif route.get("pending"):
             record["pending"] = route["pending"]
+        return record
+    # 末步可能只查到学习记录缺档。保留前序工具已核实的定位条件，不把它当成末步证据。
+    anchor = result.get("meta", {}).get("round_anchor")
+    if not anchor and name == LEARNING and "batch_id" in turn.route.get("inherited", ()):
+        anchor = previous.get("round_anchor")
+    if (name in (LEARNING, WAVE) and status not in ("ambiguous", "clarify") and isinstance(anchor, dict)
+            and all(args.get(k) and args[k] == anchor.get(k) for k in ("cross_id", "date", "batch_id"))):
+        record["round_anchor"] = anchor
+    if name == LEARNING:
+        # 只沿用请求的筛选条件，不能把表中首条结果当成该路口或该批的唯一记录。
+        record["source"] = "learning"
+        if args.get("batch_id") and data.get("decision_batch_id") == args["batch_id"] and status in ("ok", "partial"):
+            record["source"] = "decision"
+        record.update({k: args[k] for k in ("cross_id", "date", "batch_id", "review_id") if k in args})
         return record
     record["cross_id"] = data.get("cross_id") or args.get("cross_id")
     if name in (SEND, WHY, WAVE, MEMBER, PASSAGES):
@@ -87,6 +101,35 @@ def _notice(state, summary, *, digest=None, **metadata):
     return result
 
 
+def _valid_reference(ref, fields):
+    return (
+        isinstance(ref, dict) and set(ref) == fields
+        and isinstance(ref["conversation_id"], str) and re.fullmatch(r"[a-f0-9]{32}", ref["conversation_id"])
+        and type(ref["after_turn"]) is int and ref["after_turn"] > 0
+    )
+
+
+def _command(command):
+    reference = {"conversation_id", "after_turn"}
+    if command.get("new") is True and command.keys() <= {"new", "remember", "from"}:
+        if type(command.get("remember", False)) is not bool:
+            raise ValueError("remember 应为布尔值")
+        if "from" in command:
+            ref = command["from"]
+            if not (_valid_reference(ref, reference | {"turn"}) and type(ref["turn"]) is int
+                    and 0 < ref["turn"] <= ref["after_turn"]):
+                raise ValueError("请指定召回主题的会话编号、最新轮次和来源轮次")
+        return None
+    if set(command) == {"recall"} and command["recall"] is True:
+        return "recall"
+    action = next((key for key in ("delete", "digest") if command.get(key) is True), None)
+    if action:
+        reference.add(action)
+    if not _valid_reference(command, reference):
+        raise ValueError("请指定记忆操作，或提供会话编号与上次返回的轮次")
+    return action
+
+
 def handle_conversation(harness, body, store, scope):
     """作用域只由宿主传入。无绑定或存储故障时仍可独立完成参数齐全的查询。"""
     params = dict(body)
@@ -94,24 +137,22 @@ def handle_conversation(harness, body, store, scope):
     if params.get("intent") != "ops_query" or not isinstance(command, dict):
         raise ValueError("仅 ops_query 支持会话参数")
     cid, turn = command.get("conversation_id"), command.get("after_turn")
-    action = next((key for key in ("delete", "digest") if command.get(key) is True), None)
-    expected = {"conversation_id", "after_turn"}
-    if action:
-        expected.add(action)
-        if set(params) != {"intent"}:
-            raise ValueError("清除会话或查看摘要时不能同时发起查询")
-    new = set(command) == {"new"} and command["new"] is True
-    if not new and not (
-        set(command) == expected
-        and isinstance(cid, str)
-        and re.fullmatch(r"[a-f0-9]{32}", cid)
-        and type(turn) is int
-        and turn > 0
-    ):
-        raise ValueError("请仅指定新会话，或提供会话编号与上次返回的轮次")
+    action = _command(command)
+    source, remember = command.get("from"), command.get("remember", False)
+    if action and set(params) != {"intent"}:
+        raise ValueError("查看记忆或清除会话时不能同时发起查询")
+    if source and not params.get("request_text"):
+        raise ValueError("请选择主题并明确提出要重新查证的问题")
     result = None
     if store is not None and isinstance(scope, str) and scope.strip():
         try:
+            if action == "recall":
+                recall = store.recall(scope)
+                summary = (f"找到 {len(recall['topics'])} 个可续查主题。请选择主题重新查证。"
+                           if recall["topics"] else "暂无可续查的主题。")
+                if recall["pending"]:
+                    summary += "部分会话尚未整理。"
+                return _notice("pending" if recall["pending"] else "ready", summary, digest=recall)
             if action == "digest":
                 digest = store.digest(scope, cid, turn)
                 through = digest["through_turn"]
@@ -130,10 +171,15 @@ def handle_conversation(harness, body, store, scope):
             if action == "delete":
                 store.delete(scope, cid, turn)
                 return _notice("deleted", "已清除本次会话，交通记录不受影响。")
-            with store.query(scope, cid, turn) as session:
+            with store.query(scope, cid, turn, remember=remember, source=source) as session:
                 turn = QueryTurn()
                 result = harness.handle_query(params, previous=session.previous, turn=turn)
-                result["meta"]["memory"] = session.append(_record(result, session.previous, turn))
+                meta = session.append(_record(result, session.previous, turn))
+                if remember:
+                    meta["remember"] = True
+                if source:
+                    meta["from"] = source
+                result["meta"]["memory"] = meta
             return result
         except MemoryConflict:
             return _notice("conflict", "会话已更新，请刷新后再试。")
@@ -141,7 +187,7 @@ def handle_conversation(harness, body, store, scope):
             return _notice("not_found", "本次会话不可续接，请新建会话并补充查询条件。")
         except MemoryUnavailable:
             pass
-    if action:
+    if action or (source and result is None):
         return _notice("unavailable", "会话服务不可用，未执行操作。")
     if result is None:
         result = harness.handle_query(params, previous={})

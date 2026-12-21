@@ -36,7 +36,7 @@ class ToolRegistry:
         self._tools[name] = ToolSpec(
             name=name,
             description=description,
-            parameters=dict(parameters),
+            parameters=copy.deepcopy(dict(parameters)),  # 各工具独享嵌套约束，避免共用字段定义被改写。
             handler=handler,
             action=action,
         )

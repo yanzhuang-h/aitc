@@ -11,6 +11,7 @@ import re
 from typing import Any, Mapping
 
 from app.core.models import ToolResponse
+from lib._local_json_store import unique_keys
 from models import ModelRequest, as_model_gateway
 from models.usage import model_stage
 
@@ -31,16 +32,16 @@ def _parse_json_response(content: str) -> Any:
     if text.startswith("```"):
         lines = [line for line in text.splitlines() if not line.startswith("```")]
         text = "\n".join(lines).strip()
+    # 不允许同一个动作字段出现多次。先转成普通 dict 会静默保留最后一次选择。
     try:
-        return json.loads(text)
-    except Exception:
-        pass
-    start, end = text.find("{"), text.rfind("}")
-    if start != -1 and end > start:
         try:
-            return json.loads(text[start:end + 1])
-        except Exception:
-            return None
+            return json.loads(text, object_pairs_hook=unique_keys)
+        except json.JSONDecodeError:
+            start, end = text.find("{"), text.rfind("}")
+            if 0 <= start < end and (start or end < len(text) - 1):
+                return json.loads(text[start:end + 1], object_pairs_hook=unique_keys)
+    except (ValueError, RecursionError):
+        return None
     return None
 
 
@@ -170,7 +171,7 @@ class QwenSignalTimingAgent:
             result = self.model_gateway.invoke_sync(ModelRequest(
                 messages=messages, temperature=0.2, top_p=0.9, max_tokens=512,
             ))
-            parsed = self._parse_json(result.content)
+            parsed = _parse_json_response(result.content)
             if isinstance(parsed, dict):
                 parsed.setdefault("action", "signal.timing.single")
                 parsed.setdefault("arguments", {})
@@ -206,10 +207,6 @@ class QwenSignalTimingAgent:
             pass
         return tool_result.get("summary", "已生成放行方案。")
 
-    @staticmethod
-    def _parse_json(content: str) -> Any:
-        return _parse_json_response(content)
-
 
 class QwenToolRouterAgent:
     """多工具路由：Qwen 从全部注册工具中按自然语言选工具并调用。
@@ -224,10 +221,6 @@ class QwenToolRouterAgent:
         self.llm_client = llm_client
         self.model_gateway = as_model_gateway(llm_client)
         self.tools = tools
-
-    @staticmethod
-    def _parse_json(content: str) -> Any:
-        return _parse_json_response(content)
 
     def run(self, request: Mapping[str, Any]) -> dict[str, Any]:
         request_text = request.get("request_text")
@@ -313,7 +306,7 @@ class QwenToolRouterAgent:
             result = self.model_gateway.invoke_sync(ModelRequest(
                 messages=messages, temperature=0.2, top_p=0.9, max_tokens=1024,
             ))
-            parsed = self._parse_json(result.content)
+            parsed = _parse_json_response(result.content)
             if isinstance(parsed, dict) and isinstance(parsed.get("tool_name"), str):
                 stage.update(status="ok",model=result.raw.get("model") or self.model_gateway.model)
                 parsed.setdefault("arguments", {})

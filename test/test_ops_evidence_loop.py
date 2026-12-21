@@ -9,7 +9,7 @@ import unittest
 from unittest.mock import Mock, patch
 from urllib.request import Request, urlopen
 
-from agents.observation_queries import GENERATED, LATEST, MEMBER, PASSAGES, SENT
+from agents.observation_queries import GENERATED, LATEST, LEARNING, MEMBER, PASSAGES, SENT
 from agents.ops_agent import SEND, WHY, WAVE
 from datahub import ConfigService, MemoryQueryLayer, ResultWarehouse, ShortTermMemory
 from models import ModelGateway
@@ -72,6 +72,77 @@ class EvidenceLoopTests(unittest.TestCase):
         self.steps = reply["meta"]["trace"]["steps"]
         self.calls = [s for s in self.steps if s["name"] == "tool"]
         return reply
+
+    def test_direct_round_queries_need_neither_model_nor_graph(self):
+        with patch.dict("sys.modules", {"langgraph.graph": None, "langchain.agents": None}):
+            for question, tool, status in (("实际发了什么", SEND, "sent"), ("为什么这么发", WHY, "located")):
+                with self.subTest(tool):
+                    result = self.ask([], f"{ROAD} {DAY} 08:00 {question}")
+                    self.assertEqual(result["data"]["status"], status)
+                    self.assertEqual([s["tool"] for s in self.calls], [tool])
+                    self.assertFalse(self.requests)
+                    self.assertEqual(self.steps[0]["mode"], "direct")
+
+    def test_langchain_can_check_learning_for_confirmed_send_batch(self):
+        reply = self.ask([{"tool_name": SEND}, {"next": LEARNING}],
+                         f"{ROAD} {DAY} 08:00 先查实际发了什么，再查同批经验是否影响绿时")
+        self.assertEqual(self.steps[0]["planner"], "langchain.create_agent")
+        self.assertNotIn("经验", self.requests[0]["问题"])
+        self.assertIn("同批经验", self.requests[1]["问题"])
+        self.assertEqual([s["tool"] for s in self.calls], [SEND, LEARNING])
+        self.assertEqual(self.calls[1]["arguments"], dict(cross_id=ROAD, date=DAY, batch_id="B1"))
+        self.assertEqual(len(self.requests), 2)
+        self.assertNotIn("B1", str(self.requests))
+        self.assertIn("同日学习记录仅供对照", reply["summary"])
+        self.assertEqual(reply["meta"]["stop_reason"], "terminal_tool")
+
+    def test_unfinished_explicit_followup_preserves_first_result(self):
+        query = f"{ROAD} {DAY} 08:00 先查实际发了什么，再查同批经验是否影响绿时"
+        for action in ({"use_summary": True}, {"next": WAVE}, TimeoutError()):
+            with self.subTest(action=action):
+                reply = self.ask([{"tool_name": SEND}, action], query)
+                self.assertEqual(list(self.requests[1]["可续查"]), [LEARNING])
+                self.assertEqual([s["tool"] for s in self.calls], [SEND])
+                self.assertEqual(reply["data"]["status"], "sent")
+                self.assertIn("尚未完成", reply["summary"])
+                self.assertEqual(reply["meta"]["pending_tool"], LEARNING)
+                self.assertEqual(self.steps[-1]["completion"], "partial")
+
+    def test_followup_failure_keeps_batch_and_structured_send(self):
+        registry = self.server.agent_harness.ops_agent.registry
+        invoke = registry.invoke
+
+        def fail_learning(name, args):
+            if name == LEARNING:
+                raise ValueError("PRIVATE_FIXTURE")
+            return invoke(name, args)
+
+        with patch.object(registry, "invoke", side_effect=fail_learning):
+            reply = self.ask([{"tool_name": SEND}, {"next": LEARNING}],
+                             f"{ROAD} {DAY} 08:00 先查实际发了什么，再查同批经验是否影响绿时")
+        self.assertEqual([s["status"] for s in self.calls], ["ok", "failed"])
+        self.assertEqual(reply["data"]["sent"][0]["greens"], [21, 42])
+        self.assertEqual(self.steps[-1]["batch_id"], "B1")
+        self.assertEqual(reply["meta"]["completion"], "partial")
+        self.assertEqual(reply["meta"]["stop_reason"], "tool_failed")
+        self.assertIn("ValueError", reply["meta"]["evidence"][LEARNING]["summary"])
+        self.assertNotIn("PRIVATE_FIXTURE", str((reply, self.requests)))
+
+    def test_separate_time_scope_never_shifts_first_question_or_uses_its_batch(self):
+        for later in ("最近一次经验是否影响绿时", "这次补训是否入池"):
+            with self.subTest(later=later):
+                reply = self.ask([{"tool_name": SEND}], f"{ROAD} {DAY} 08:00 先查实际发了什么，再核实{later}")
+                self.assertNotIn(SENT, self.requests[0]["可用工具"])
+                self.assertEqual([s["tool"] for s in self.calls], [SEND])
+                self.assertEqual(len(self.requests), 1)
+                self.assertEqual(reply["data"]["status"], "sent")
+                self.assertEqual(reply["meta"]["stop_reason"], "separate_scope")
+                self.assertIn("独立时间范围", reply["summary"])
+
+    def test_model_can_choose_daily_learning_with_date_only(self):
+        self.ask([{"tool_name": LEARNING}], f"{ROAD} {DAY} 这天样本达标了吗")
+        self.assertEqual([s["tool"] for s in self.calls], [LEARNING])
+        self.assertEqual(self.calls[0]["arguments"], dict(cross_id=ROAD, date=DAY))
 
     def test_model_selected_tool_error_is_sanitized_and_stops_investigation(self):
         registry = self.server.agent_harness.ops_agent.registry
@@ -156,6 +227,74 @@ class EvidenceLoopTests(unittest.TestCase):
         self.assertNotIn(OBS, json.dumps(self.requests))
         for name, req in zip(tools[1:], self.requests[1:]):
             self.assertIn(name, req["可续查"])
+
+    def test_partial_evidence_can_lead_to_another_check_without_disclosing_ids(self):
+        reply = self.ask(
+            [{"tool_name": WAVE}, {"next": LEARNING}, {"next": SEND}, {"use_summary": True}],
+            f"{ROAD} {DAY} 08:00 先查这轮绿波建议，再核对经验是否影响绿时，最后看同批实际发送",
+        )
+        self.assertEqual([s["tool"] for s in self.calls], [WAVE, LEARNING, SEND])
+        self.assertEqual([s["result_status"] for s in self.calls], ["missing_evidence", "partial", "sent"])
+        self.assertEqual(self.calls[-1]["arguments"], dict(ROUND, time="08:00:14", batch_id="B1"))
+        self.assertNotIn("pending_tools", reply["meta"])
+        for private in ("B1", "T1", "server.log", OBS):
+            self.assertNotIn(private, str(self.requests))
+
+    def test_concurrent_goals_deduplicate_and_respect_exclusions(self):
+        reply = self.ask(
+            [{"tool_name": SEND}, {"next": WHY}, {"next": LEARNING}],
+            f"{ROAD} {DAY} 08:00 先查发送，再看原因和经验，核对配时依据，不要查绿波建议",
+        )
+        self.assertEqual([s["tool"] for s in self.calls], [SEND, WHY, LEARNING])
+        self.assertEqual([list(r["可续查"]) for r in self.requests[1:]], [[WHY], [LEARNING]])
+        self.assertNotIn("pending_tools", reply["meta"])
+
+    def test_conflicting_evidence_never_enters_answer_or_replaces_anchor(self):
+        registry = self.server.agent_harness.ops_agent.registry
+        invoke = registry.invoke
+        for mismatch in (dict(cross_id="1900002"), dict(date="2026-11-27"), dict(decision_batch_id="B2")):
+            def wrong_scope(name, args):
+                result = invoke(name, args)
+                if name == LEARNING:
+                    result["data"].update(mismatch)
+                    result["summary"] = "UNRELATED_EVIDENCE"
+                return result
+
+            with self.subTest(mismatch=mismatch), patch.object(registry, "invoke", side_effect=wrong_scope):
+                reply = self.ask([{"tool_name": SEND}, {"next": LEARNING}],
+                                 f"{ROAD} {DAY} 08:00 先查实际发了什么，再查经验是否影响绿时，然后查绿波建议")
+                self.assertEqual(self.calls[-1]["error"], "evidence_scope_mismatch")
+                self.assertEqual(self.steps[-1]["batch_id"], "B1")
+                self.assertEqual(reply["meta"]["pending_tools"], [LEARNING, WAVE])
+                self.assertIn("21, 42", reply["summary"])
+                self.assertNotIn("UNRELATED_EVIDENCE", str((reply, self.requests)))
+
+    def test_batch_echo_without_decision_is_not_evidence_for_continuation(self):
+        registry = self.server.agent_harness.ops_agent.registry
+        invoke = registry.invoke
+
+        def echo(name, args):
+            if name == LEARNING:
+                return dict(status="ok", summary="缺档。", data=dict(status="missing", **args))
+            return invoke(name, args)
+
+        with patch.object(registry, "invoke", side_effect=echo):
+            reply = self.ask([{"tool_name": SEND}, {"next": LEARNING}],
+                             f"{ROAD} {DAY} 08:00 先查实际发了什么，再查同批经验是否影响绿时，随后查绿波建议")
+        self.assertEqual([s["tool"] for s in self.calls], [SEND, LEARNING])
+        self.assertEqual(reply["meta"]["pending_tools"], [WAVE])
+        self.assertEqual(reply["meta"]["stop_reason"], "unlinked_evidence")
+        self.assertEqual(reply["meta"]["round_anchor"]["batch_id"], "B1")
+        self.assertIsNone(self.calls[-1]["batch_id"])
+        self.assertEqual(len(self.requests), 2)
+
+    def test_four_call_limit_reports_remaining_checks(self):
+        reply = self.ask([{"tool_name": SEND}, {"next": WHY}, {"next": LEARNING}, {"next": WAVE}],
+                         f"{ROAD} {DAY} 08:00 先查发送，再核对原因和经验，然后查绿波建议，最后查这一分钟过车记录")
+        self.assertEqual(len(self.calls), 4)
+        self.assertEqual(reply["meta"]["stop_reason"], "tool_limit")
+        self.assertEqual(reply["meta"]["pending_tools"], [PASSAGES])
+        self.assertIn("过车记录尚未完成", reply["summary"])
 
     def test_send_summary_and_ordered_query_have_distinct_stopping_instructions(self):
         first = self.ask([{"tool_name": SEND}, {"use_summary": True}], "传出去的方案各段多长？", **ROUND)
@@ -255,9 +394,17 @@ class EvidenceLoopTests(unittest.TestCase):
             [{"tool_name": WHY}, {"next": SEND}, {"use_summary": True}],
             f"{ROAD} {DAY} 08:00:02 先核对依据，再查同批实际发送",
         )
+        self.assertEqual(list(self.requests[0]["可用工具"]), [WHY])
+        self.assertEqual(list(self.requests[1]["可续查"]), [SEND])
         self.assertEqual([row["tool"] for row in self.calls], [WHY, SEND])
         self.assertEqual(self.calls[1]["arguments"], dict(ROUND, time="08:00:14", batch_id="B1"))
         self.assertEqual(reply["data"]["status"], "sent")
+
+    def test_model_cannot_substitute_second_question_for_explicit_first(self):
+        reply = self.ask([{"tool_name": SEND}], f"{ROAD} {DAY} 08:00 先看配时依据，再查同批实际发送")
+        self.assertEqual(reply["data"]["status"], "clarify")
+        self.assertEqual(list(self.requests[0]["可用工具"]), [WHY])
+        self.assertEqual(self.calls, [])
 
     def test_counts_and_cutoff_are_separate_evidence(self):
         decision = self.fixtures["d"]["rows"][0]

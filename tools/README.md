@@ -14,7 +14,27 @@
 | `gen_online_config.py` | 由 `lib/Global_intersection_coordinate` 的 `road_map`/`online_map_info` 计算互联网数据映射 | 当前目录下 `intersection_to_rid_lambda.py`、`new_online_data_map_lambda.py`；核对后手工合并进 `Lambdas.py`，不要提交（已在 `.gitignore` 中） |
 | `gen_api_docs.py` | 生成《AITC 对外 HTTP 接口说明》Word 文档，依赖 `python-docx` | 仓库 `docs/对外HTTP接口说明.docx`，路径按脚本位置定位，与当前目录无关 |
 
-## 生产环境经验补训与只读诊断
+## 单个 ZIP 上线
+
+开发机在主分支运行 `.venv/bin/python tools/release.py`，只交付这次生成的 ZIP。由原服务账户在 shared 同级目录解压、进入版本目录。需 Linux、Python 3.11 及 venv、flock、nice，依赖已随包提供。
+
+```bash
+unzip -q AITC-V3.0.1221.0.zip
+cd AITC-V3.0.1221.0
+bash tools/backfill.sh    # 可选，普通更新跳过。旧服务保持运行，等它完成
+bash tools/deploy.sh      # 部署本版环境并预检，成功后按原流程停旧服务
+bash tools/start.sh       # 确认旧服务已停后执行，新服务在后台运行
+```
+
+文件名按实际版本替换。启动脚本会检查端口，不会替运维停止任何旧服务。查看 server.log 核实收数和下发。运行中需要回传经验时，另执行一次 `bash tools/export_experience.sh`，只交回输出的 .tar.gz，无需停服。
+
+- 补训使用新版本独立环境，缺依赖时自动离线准备，部署时复用。需要长时间离开终端时可用 `nohup bash tools/backfill.sh >backfill.log 2>&1 &`，通过 `tail -f backfill.log` 查看进度。等待“补训完成”再部署。补训失败不会选用失败的结果，普通更新可继续沿用原池。
+- 从 shared/logs_data 自动查找到昨天的历史 FLOW 和 EXTEND，按日期顺序调用通州日更，复用原有去重、质量及发布门槛。缺档、未收齐、待重建均明确报告。工作目录在 shared/experience_reviews 下，旧服务继续使用在用池。排队数据如有则按日更规则读取。
+- 部署和启动会自动复核本版待用结果。原池、历史输入或配置变化时保留旧服务，重新执行补训。跨零点时只复核本次处理的历史，后续日期由日更接续。无需填写任务编号或等待回传审批。
+- 启动脚本确认子进程监听 HTTP 和 TCP 后才记录在用池。后续升级、重启和导出均使用这个记录。请始终使用 start.sh 启动，直接执行 Server_AITC.py 会绕过池选择。保留 shared/experience_reviews/current 及其指向的目录。若旧服务正在日更，请等日更结束再取快照。
+- 导出只读取在用池，包含运行表、样本池、可用滚动表、日记录、活动与可用回滚快照、时段表和校验清单，不包含原始报文、.env 或密钥。
+
+## 手动日期和只读诊断
 
 服务自动补跑缺失日期。手动补训通过同一在线经验池处理生产保存的同日 FLOW 和 EXTEND。独立离线制表见 [offline_tools](../offline_tools/README.md)。
 
@@ -22,8 +42,8 @@
 # 预览过去7个完整日，不含当天；默认19组＋已登记的平台路口
 .venv/bin/python tools/backfill_experience.py
 
-# 在生产版本目录执行，积累经验并按原质量门槛发布
-.venv/bin/python tools/backfill_experience.py --apply
+# 只预览通州所有留存日，直接加 --apply 会改当前池，提前补训用 backfill.sh
+.venv/bin/python tools/backfill_experience.py --auto --roads tongzhou
 
 # 只读核查任务记录、发布文件、当前配置的读取表和最近候选日志
 .venv/bin/python tools/check_online_learning.py --cross 1700125 --cross 1700240
@@ -33,13 +53,13 @@
 - 手动日期默认昨天结束，向前七天，也可用 `--days` 或 `--start/--end`。生产默认在启动 5 分钟后及每天中午 12:00 按日期从旧到新重查截至昨天的最近 10 天。11 月 19 日启动时覆盖 11 月 9–18 日。显式设置 `AITC_EXPERIENCE_POOL_INITIAL_DELAY_SECONDS=0` 时仅运行中午任务。
 - 补训启动后，终端按已检查的来源日显示进度条。`[###-------] 已检查 3/10` 表示已检查三天，各行同时显示发布、复用或待收齐状态。后台可在 `server.log` 查看。
 - 自动处理要求同日 `FLOW` 和 `EXTEND` 都存在，其尾部落盘记录在日末最后一个学习窗口内。待收齐的日期记录在 `experience_pool_catchup` 日志中。复用历史报告时，日更及补跑日志标为 `reused_existing_report`，`table_updated` 表示本次执行是否发布。
-- `--roads online` 覆盖【19组】和本地已登记的平台路口。也可指定 `19`、`49` 或路口编号列表。旧 `all` 按 `plan_id_overrides.json` 的全部路口键处理。
+- `--roads online` 使用已登记的平台路口。通州使用 `--roads tongzhou`，个别路口可用逗号分隔的编号列表。旧 `all` 按 `plan_id_overrides.json` 的全部路口键处理。
 - 预览显示所选路口总数和各范围计数，并按自动补跑的日末检查逐日提示缺文件、未收齐或无法读取。
 - 正式门槛默认30样本。缺文件、缺配置等跳过会在报告说明，执行结束返回非零；零候选及未达到发布门槛不伪装为已发布。
 - `--force` 在锁内复查日记录，已入池样本继续去重。若某路口已有更晚入池记录，该路口在对应旧日进入 `rebuild_required_roads`，其余路口继续。待重建路口用保留基表按日期重建。
-- `run_experience_pool_now.py` 复用同一实现并立即执行，默认 T-1、30 样本和 19 组＋平台路口。正式周补训使用上述入口。
+- `run_experience_pool_now.py` 复用同一实现并立即执行，默认 T-1、30 样本和 19 组＋平台路口。独立提前补训使用 backfill.sh。
 - 诊断逐行扫描日志，分别显示阶段反馈达标情况与窗口内 FLOW 时间点数，并核对最近七个完整日的运行记录与范围、发布表与清单指纹、分配器配置读取路径和最新日志经验指纹。路径不同可能是有意对照，指纹不同也可能是日志早于文件更新；需结合时段判断，不能单凭诊断证明另一进程已加载或信号机已执行。
-- 生产补训完成后回传终端输出及输出中列出的逐日报告；正常部署排查仍沿用[运维与问题](https://dkrg-heu.feishu.cn/wiki/MYYgwcG52iK4rjk0gTkcTaddnCc)的回传流程。
+- 导出经验只回传 export_experience.sh 生成的一个压缩包，正常部署排查仍沿用[运维与问题](https://dkrg-heu.feishu.cn/wiki/MYYgwcG52iK4rjk0gTkcTaddnCc)的回传流程。
 
 ## 20—30分钟短时试运行
 

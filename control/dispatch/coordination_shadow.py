@@ -1,10 +1,13 @@
-"""总控离线核对。只比较同批证据，不修改单口候选或产生执行许可。"""
+"""总控在入仓后与离线回放共用的核对。只比较同批证据，不修改单口候选或产生执行许可。"""
 
 from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 
-from control.synergy.green_wave import stage_number
 from lib.data_ANS.phase_service import _recent_overflow
+from safety.coordination import check_advice
+
+
+_SHANGHAI = timezone(timedelta(hours=8))
 
 
 def _index(records, batch_id, key):
@@ -47,7 +50,7 @@ def _overflow_reason(events, road, captured):
             # 回放地点的时区不能改变历史事件年龄。TCP 预警在 DataHub 已规整为秒。
             reported = int(raw) if raw.isdecimal() else int(datetime.strptime(
                 raw, "%Y-%m-%d %H:%M:%S"
-            ).replace(tzinfo=timezone(timedelta(hours=8))).timestamp())
+            ).replace(tzinfo=_SHANGHAI).timestamp())
         except (ValueError, OverflowError, OSError):
             return "overflow_unverified"
         if reported > now:
@@ -76,10 +79,11 @@ def _published_matches(road, plan, candidate, permission):
 def _road_issues(road, entry, decision, final, captured):
     candidate = entry["candidate"]
     stages = candidate["stages"]
-    latest = stage_number(entry["feedback"]["history"][-1].get("stage_no"))
-    # 推荐是原策略的输出。影子核对还须证明反馈阶段属于本路口本批的阶段链。
-    if latest is None or not any(stage_number(stage.get("stage_no")) == latest for stage in stages):
-        yield "feedback_stage_unverified"
+    if "input_timestamp" in decision:
+        stamp = decision["input_timestamp"]
+        if (type(stamp) not in (int, float) or not 0 <= stamp < (captured + 1) / 1000
+                or _day(stamp * 1000) != _day(captured)):
+            yield "decision_day_mismatch"
     permission = decision.get("flow_dispatch")
     if not isinstance(permission, dict):
         permission = {}
@@ -88,9 +92,6 @@ def _road_issues(road, entry, decision, final, captured):
     if (decision.get("status") != "published" or permission.get("program") != candidate["program"]
             or not _published_matches(road, decision.get("formatted_plan"), candidate, permission)):
         yield "publication_unverified"
-    safety = decision.get("safety_report")
-    if isinstance(safety, dict) and safety.get("fallback_source") is not None:
-        yield "safety_fallback"
     snapshot = decision.get("traffic_snapshot") or decision.get("input_request")
     events = snapshot.get("overflow_map") if isinstance(snapshot, dict) else None
     reason = _overflow_reason(events, road, captured)
@@ -127,7 +128,12 @@ def _timing_reason(received, captured, now, deadline, expires):
     return None
 
 
-def arbitrate_shadow(batch, corridors, recommendations, context):
+def _day(timestamp_ms):
+    # 北京时间的自然日。不要按宿主时区或日志落盘日期关联批次。
+    return datetime.fromtimestamp(timestamp_ms / 1000, _SHANGHAI).date()
+
+
+def arbitrate_shadow(batch, corridors, recommendations, context, *, region=None):
     """按走廊整体核对。核对材料 context 结构或时钟无效抛 ValueError，缺单口证据则保留原链。"""
     batch_id, captured = batch["batch_id"], batch["captured_at_ms"]
     if not isinstance(context, dict):
@@ -136,10 +142,15 @@ def arbitrate_shadow(batch, corridors, recommendations, context):
     if (not all(type(t) is int and t >= 0 for t in (captured, now, deadline))
             or now < captured or deadline <= captured):
         raise ValueError("影子核对时间或截止时间无效")
-    if recommendations.keys() != corridors.keys():
+    groups = dict(corridors)
+    if region is not None:
+        if region.region_id in groups:
+            raise ValueError("区域和走廊编号重复")
+        groups[region.region_id] = region
+    if recommendations.keys() != groups.keys():
         raise ValueError("建议与走廊清单不一致")
     arrivals = context.get("received_at_ms")
-    if not isinstance(arrivals, dict) or arrivals.keys() - corridors.keys():
+    if not isinstance(arrivals, dict) or arrivals.keys() - groups.keys():
         raise ValueError("接收时间须按本次走廊编号提供")
     if any(type(t) is not int or t < captured for t in arrivals.values()):
         raise ValueError("建议接收时间必须是采集之后的毫秒时间戳")
@@ -148,53 +159,110 @@ def arbitrate_shadow(batch, corridors, recommendations, context):
     reviews = {}
     eligible = defaultdict(list)
     roads = {}
-    for route_id, corridor in corridors.items():
-        result = recommendations[route_id]
-        if (result["batch_id"], result["corridor_id"], result["config_version"]) != (
-            batch_id, route_id, corridor.config_version
-        ):
-            raise ValueError("绿波建议与批次或走廊版本不符")
-        members = [r.road_id for r in corridor.roads]
+    for route_id, scope in groups.items():
+        regional = scope is region
+        wave_roads = {} if regional else {r.road_id: r for r in scope.roads}
+        members = list(scope.members) if regional else list(wave_roads)
         issues = []
-        reviews[route_id] = {"members": members, "issues": issues, "received_at_ms": arrivals.get(route_id),
-                             "valid_until_ms": result["valid_until_ms"], "config_version": corridor.config_version}
+        review = reviews[route_id] = {
+            "members": members, "issues": issues, "received_at_ms": arrivals.get(route_id),
+            "valid_until_ms": None, "config_version": scope.config_version,
+        }
         for road in members:
-            roads.setdefault(road, {"choice": "retain_original_path", "corridors": []})["corridors"].append(route_id)
-        if result["status"] != "recommended":
-            issues.append({"reason": result["reason"], "road": result.get("road_id")})
+            item = roads.setdefault(road, {"choice": "retain_original_path", "corridors": []})
+            if regional:
+                item["region_id"] = route_id
+            else:
+                item["corridors"].append(route_id)
+        result = recommendations[route_id]
+        if not scope.enabled:
+            issues.append({"reason": "region_disabled" if regional else "corridor_disabled"})
             continue
-        # 建议仅供复核，采纳与否由下方的逐口 choice 表达。
-        reviews[route_id]["recommendation"] = result
-        reason = _timing_reason(arrivals.get(route_id), captured, now, deadline, result["valid_until_ms"])
-        if reason:
-            issues.append({"reason": reason})
+        if not isinstance(result, dict):
+            issues.append({"reason": "strategy_absent" if result is None else "invalid_proposal"})
             continue
-        for road in members:
-            entry = batch["roads"][road]
-            if result["roads"][road]["config_version"] != entry["candidate"]["config_version"]:
-                issues.append({"road": road, "reason": "candidate_version_mismatch"})
+        identity = "region_id" if regional else "corridor_id"
+        if (result.get("batch_id"), result.get(identity), result.get("config_version")) != (
+                batch_id, route_id, scope.config_version):
+            issues.append({"reason": "proposal_identity_mismatch"})
+            continue
+        if result.get("status") == "skipped":
+            reason = result.get("reason")
+            road = result.get("road_id")
+            if not isinstance(reason, str) or not reason or (road is not None and road not in members):
+                issues.append({"reason": "invalid_proposal"})
+            else:
+                issues.append({"reason": reason, "road": road})
+            continue
+        expires = result.get("valid_until_ms")
+        proposals = result.get("roads")
+        if (result.get("status") != "recommended" or type(expires) is not int
+                or not isinstance(proposals, dict) or set(proposals) != set(members)):
+            issues.append({"reason": "invalid_proposal"})
+            continue
+        review["valid_until_ms"] = expires
+        # 被拒绝的建议也可复核。只有 roads 的逐口 choice 表示对照选择。
+        review["recommendation"] = result
+        reason = _timing_reason(arrivals.get(route_id), captured, now, deadline, expires)
+        if reason or _day(now) != _day(captured):
+            issues.append({"reason": reason or "business_day_changed"})
+            continue
+        if not regional:
+            current = datetime.fromtimestamp(now / 1000, _SHANGHAI)
+            ends = [end for start, end in scope.enabled_periods if start <= current.time() < end]
+            if not ends:
+                issues.append({"reason": "outside_enabled_period"})
                 continue
-            for issue in _road_issues(road, entry, decisions.get(road, {}), finals.get(road, {}), captured):
+            if expires > int(datetime.combine(current.date(), max(ends), _SHANGHAI).timestamp() * 1000):
+                issues.append({"reason": "validity_exceeds_enabled_period"})
+                continue
+            if result.get("reference_road_id") != members[0]:
+                issues.append({"reason": "reference_road_mismatch"})
+                continue
+        review["safety"] = {}
+        for road in members:
+            entry = batch["roads"].get(road)
+            decision = decisions.get(road, {})
+            check = check_advice(
+                entry, proposals[road], captured=captured, expires=expires,
+                max_age_s=scope.max_feedback_age_seconds, decision=decision,
+                wave_road=wave_roads.get(road), cycle=result.get("common_cycle_seconds"),
+                arrival_lead_s=None if regional else scope.arrival_lead_seconds,
+            )
+            review["safety"][road] = check
+            if check["issues"]:
+                issues.extend({"road": road, "reason": issue} for issue in check["issues"])
+                continue
+            for issue in _road_issues(road, entry, decision, finals.get(road, {}), captured):
                 issues.append({"road": road, "reason": issue})
         if not issues:
             for road in members:
                 eligible[road].append(route_id)
 
-    # 共享路口没有已确认的取舍规则。整条走廊同时退出，避免保留失去共同周期的局部结果。
+    # 没有经核准的跨策略优先级。共享路口触发整组退出，不能保留零散的局部建议。
     for road, route_ids in eligible.items():
         if len(route_ids) > 1:
+            reason = "strategy_conflict" if region and region.region_id in route_ids else "corridor_conflict"
             for route_id in route_ids:
-                reviews[route_id]["issues"].append({"road": road, "reason": "corridor_conflict"})
+                reviews[route_id]["issues"].append({"road": road, "reason": reason})
     for route_id, review in reviews.items():
         if review["issues"]:
             continue
         result = recommendations[route_id]
-        review["common_cycle_seconds"] = result["common_cycle_seconds"]
+        regional = groups[route_id] is region
+        if not regional:
+            review["common_cycle_seconds"] = result["common_cycle_seconds"]
         for road in review["members"]:
             proposal = result["roads"][road]
-            roads[road].update(choice="compare_green_wave", corridor_id=route_id,
-                               original_s=proposal["before"]["stage_greens_seconds"],
-                               proposed_s=proposal["stage_greens_seconds"],
-                               green_start_s=proposal["green_start_seconds"])
-    return {"batch_id": batch_id, "captured_at_ms": captured, "as_of_ms": now,
-            "deadline_ms": deadline, "corridors": reviews, "roads": roads}
+            roads[road].update(original_s=proposal["before"]["stage_greens_seconds"],
+                               proposed_s=proposal["stage_greens_seconds"])
+            if regional:
+                roads[road].update(choice="compare_region")
+            else:
+                roads[road].update(choice="compare_green_wave", corridor_id=route_id,
+                                   green_start_s=proposal["green_start_seconds"])
+    report = {"batch_id": batch_id, "business_date": _day(captured).isoformat(), "captured_at_ms": captured, "as_of_ms": now,
+              "deadline_ms": deadline, "corridors": reviews, "roads": roads}
+    if region:
+        report["region"] = {"region_id": region.region_id, **reviews.pop(region.region_id)}
+    return report

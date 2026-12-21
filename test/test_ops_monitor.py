@@ -1,0 +1,157 @@
+"""总控新增回归。首组按 12 月 21 日终端照片重建字段子集，其他均为隔离样例。"""
+
+from http.client import HTTPConnection
+import json
+import os
+from pathlib import Path
+from secrets import token_hex
+from tempfile import TemporaryDirectory
+import unittest
+from unittest.mock import patch
+
+from agents.ops_monitor import OpsMonitor
+from tools.ops_memory_local import local_server
+
+
+class OpsMonitorTests(unittest.TestCase):
+    def setUp(self):
+        root = Path(self.enterContext(TemporaryDirectory()))
+        self.archive = root / "archive"
+        runs = self.archive / "experience_pool/runs"
+        runs.mkdir(parents=True)
+        self.day = "2026-11-14"
+        self.road = "1700035"
+        self.row = dict(status="completed_already_applied", source_date=self.day, candidate_count=305,
+                        table_updated=False, rebuild_required_roads=[self.road, "1700036"])
+        (runs / f"{self.day}.json").write_text(json.dumps(self.row))
+        (runs / "2026-11-13.json").write_text("{")
+        self.token = token_hex(32)
+        self.reports = root / "reports"
+        self.reports.mkdir()
+        self.enterContext(patch.dict(os.environ, AITC_OPS_LOCAL_TOKEN=self.token, AITC_OPS_EVAL_DIR=str(self.reports)))
+        self.server = self.enterContext(local_server(archive=self.archive, db=root / "db/ops.db", ttl_seconds=600, port=0))
+
+    def send(self, body=None, *, path="/api/agent/observability", expected=200, auth=True):
+        client = HTTPConnection(*self.server.address, timeout=10)
+        try:
+            headers = {"Authorization": "Bearer " + self.token} if auth else {}
+            client.request("POST" if body else "GET", path, json.dumps(body) if body else None, headers)
+            response = client.getresponse()
+            raw = response.read().decode()
+            self.assertEqual(response.status, expected, raw)
+            self.assertNotIn(self.token, raw)
+            self.assertIn("no-store", response.headers["Cache-Control"])
+            return raw if path == "/ops" else json.loads(raw)
+        finally:
+            client.close()
+
+    def test_learning_questions_only_access_the_requested_scope(self):
+        cases = [
+            ("补训-01", "1700035 2026-11-14 为什么 table_updated=False", "partial"),
+            ("补训-02", "2026-11-14 哪些路口需要顺序重建？", "partial"),
+            ("补训-03", "1700035 2026-11-13 补训结果", "error"),
+            ("补训-04", "1700035 2026-11-12 入池了吗", "missing"),
+            ("补训-05", "2026-11-14 补训结果", "clarify"),
+            ("补训-06", "1700035 和 1700036 2026-11-14 补训情况", "clarify"),
+            ("补训-07", "帮我执行补训 1700035 2026-11-14", "clarify"),
+            ("补训-08", "通州区 2026-11-14 哪些路口需要顺序重建", "clarify"),
+            ("补训-09", "1700035 2026-11-14 复核任务编号 ../R1 补训情况", "clarify"),
+            ("补训-10", "2026-11-14 全部路口 补训 1700035", "clarify"),
+            ("补训-11", "1700035 2026-11-14 批次 B2 经验是否改变了绿时", "partial"),
+            ("补训-12", "1700035 2026-11-14 排除复核任务 R2 的补训结果", "clarify"),
+            ("补训-13", "1700035 2026-11-14 复核任务 R2 以外补训", "clarify"),
+            ("补训-14", "1700035 2026-11-14 复核编号 R1 或 R2 补训情况", "clarify"),
+            ("补训-15", "1700035 2026-11-14 为什么 table_updated=True", "partial"),
+        ]
+        for key, text, status in cases:
+            with self.subTest(key):
+                reply = self.send(dict(intent="ops_query", case_id=key, request_text=text), path="/api/agent/query")
+                data, trace = reply["data"], reply["meta"]["trace"]
+                self.assertEqual(data["status"], status)
+                self.assertEqual(trace["model_usage"]["calls"], 0)
+                self.assertEqual([s["name"] for s in trace["steps"]], ["route", "return"] if status == "clarify"
+                                 else ["route", "tool", "learning.evidence", "return"])
+                if status != "clarify":
+                    self.assertEqual(trace["steps"][1]["tool"], "query_learning_evidence")
+                if key in ("补训-01", "补训-02"):
+                    self.assertFalse(data["table_updated"])
+                    self.assertIn("顺序重建", reply["summary"])
+                    self.assertEqual(data["sources"], ["experience_pool/runs/2026-11-14.json"])
+                    if key == "补训-01":
+                        self.assertTrue(data["requires_chronological_rebuild"])
+                        self.assertNotIn("1700036", str(reply))
+                    else:
+                        self.assertEqual(data["rebuild_required_roads"], [self.road, "1700036"])
+                        self.assertEqual(data["qualified_samples"], 305)
+                if key == "补训-15":
+                    self.assertIn("与提问中的 table_updated 值不同", reply["summary"])
+                    self.assertTrue(data["reported_value_conflict"])
+                    self.assertFalse(data["table_updated"])
+                if key == "补训-11":
+                    self.assertIsNone(trace["steps"][-1]["batch_id"])
+                    self.assertTrue(data["missing"])
+        self.assertEqual(len(self.send()["traces"]), len(cases))
+
+    def test_explicit_intent_uses_same_read_only_tool(self):
+        from runtime.http_server import HttpRuntimeServer
+
+        server = HttpRuntimeServer(host="127.0.0.1", port=0, ingestor=None, config_service=None, query_service=None)
+        server.start()
+        self.addCleanup(server.stop)
+        self.server = server
+        self.send(expected=403)
+        a = self.send(dict(intent="query_learning_evidence", cross_id=self.road, date=self.day), path="/api/agent/query")
+        b = self.send(dict(request_text="1700035 2026-11-14 补训结果"), path="/api/agent/query")
+        self.assertEqual(a["data"], b["data"])
+        self.assertEqual(a["summary"], b["summary"])
+        self.assertIn("顺序重建", a["summary"])
+        self.assertEqual(a["meta"]["trace"]["steps"][1]["tool"], "query_learning_evidence")
+        self.assertNotEqual(a["meta"]["trace"]["query_trace_id"], b["meta"]["trace"]["query_trace_id"])
+
+    def test_dashboard_report_and_scoped_trace(self):
+        self.assertIn("总控运行观测", self.send(path="/ops", auth=False))
+        self.send(auth=False, expected=401)
+        self.assertEqual(self.send()["evaluations"]["offline"]["status"], "missing")
+        f = self.reports / "latest.json"
+        f.write_text("bad")
+        self.assertEqual(self.send()["evaluations"]["offline"]["status"], "invalid")
+        stats = dict(correct=[2, 3], unsupported_cause=[0, 1], tool_choice=[1, 2], grounded_summary=[1, 2])
+        f.write_text(json.dumps(dict(code="ab" * 20, dataset_sha256="cd" * 32, stats=stats,
+                                     cases={"private": "do-not-copy"}, regressions=[], real_model_evaluated=False)))
+        self.send({"intent": "ops_query", "request_text": "1700035 未授权原文 2026-11-14 补训情况"},
+                  path="/api/agent/query")
+        data = self.send()
+        self.assertNotIn("未授权原文", str(data))
+        self.assertNotIn("do-not-copy", str(data))
+        self.assertNotIn("experience_pool/", str(data))
+        self.assertEqual(data["evaluations"]["offline"]["correct"], [2, 3])
+        self.assertEqual(data["traces"][0]["tools"], ["query_learning_evidence"])
+        self.assertFalse(data["traces"][0]["degraded"])
+        self.assertEqual(data["stats"]["queries"], 1)
+        self.assertEqual(self.server._monitor.snapshot("other")["traces"], [])
+
+    def test_unfinished_check_not_hidden_by_successful_send_lookup(self):
+        monitor = OpsMonitor()
+        trace = dict(query_trace_id="q", elapsed_ms=1, steps=[
+            dict(name="return", status="ok", result_status="sent", completion="partial",
+                 pending_tools=["diagnose_round"], stop_reason="follow_up_incomplete"),
+        ])
+        monitor.record("user", dict(meta=dict(trace=trace)))
+        report = monitor.snapshot("user")
+        self.assertEqual(report["stats"]["degraded"], 1)
+        row = report["traces"][0]
+        self.assertEqual(row["result"], "sent")
+        self.assertEqual(row["steps"][-1]["pending_tools"], ["diagnose_round"])
+
+    def test_monitor_window_and_unknown_usage(self):
+        monitor = OpsMonitor()
+        for i in range(201):
+            trace = dict(query_trace_id=str(i), steps=[
+                dict(name="model.summary", status="timeout", degradation="use_tool_result"),
+                dict(name="return", status="ok", result_status="sent", batch_id="b"),
+            ], model_usage=dict(calls=1, total_tokens=None), elapsed_ms=i)
+            monitor.record("user", dict(meta=dict(trace=trace, summary_source="tool")))
+        report = monitor.snapshot("user")
+        self.assertEqual(report["stats"], dict(queries=200, degraded=200, p95_ms=190, known_tokens=0, missing_tokens=200))
+        self.assertEqual(report["traces"][0]["summary_source"], "tool")
+        self.assertEqual(report["traces"][-1]["query_trace_id"], "1")

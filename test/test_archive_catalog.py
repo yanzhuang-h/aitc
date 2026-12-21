@@ -71,3 +71,39 @@ class TrafficArchiveTests(unittest.TestCase):
             f.write(b"\n")
         self.assertEqual(catalog()["trace"]["state"], "stale")
         self.assertIsNone(evidence_lines(self.source, "trace", "11"))
+
+    def test_control_lines_are_only_read_with_exact_batch_and_road(self):
+        with self.source.open("a") as stream:
+            stream.write('\n')
+            for road, batch in (("11", "first"), ("11", "other"), ("22", "first"), ("11", "first")):
+                print("INFO flow_control", json.dumps(dict(cross_id=road, batch_id=batch, note="PRIVATE")), file=stream)
+        build_evidence_index(self.source, self.index, "trace")
+        for control, expected in ((False, [2, 4, 9]), (True, [2, 4, 9, 10, 13])):
+            rows = evidence_lines(self.source, "trace", "11", batch="first", with_control=control)
+            self.assertEqual([n for n, _ in rows], expected)
+        db, = self.index.iterdir()
+        self.assertNotIn(b"PRIVATE", db.read_bytes())
+        with self.assertRaises(ValueError):
+            evidence_lines(self.source, "trace", "11", with_control=True)
+
+    def test_batch_index_does_not_drop_invalid_rows_or_trust_old_shadow_schema(self):
+        from contextlib import closing
+        import sqlite3
+        file = self.root / "shadow.jsonl"
+        with file.open("w") as f:
+            for batch in ("target", "earlier", "target"):
+                print(json.dumps(dict(road_id="11", batch_id=batch, note="PRIVATE")), file=f)
+            f.write('{"road_id":')
+        build_evidence_index(file, self.index, "shadow")
+        def query():
+            return evidence_lines(file, "shadow", "11", batch="target")
+        self.assertEqual([n for n, _ in query()], [1, 3, 4])
+        target, = self.index.iterdir()
+        with closing(sqlite3.connect(target)) as db:
+            db.execute("PRAGMA user_version=0")
+        self.assertIsNone(query())
+        self.assertEqual(index_status(file, "shadow")["state"], "stale")
+        build_evidence_index(file, self.index, "shadow")
+        with file.open("a") as f:
+            f.write("changed")
+        self.assertIsNone(query())

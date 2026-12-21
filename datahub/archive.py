@@ -106,9 +106,9 @@ def filtered_records(path, id_field, roads, *, marker=None, audit=None, lines=No
         audit["state"] = "parse_failed" if audit["invalid_lines"] else "read_ok"
 
 
-def diagnostic_root(day):
+def diagnostic_root(day, *, archive=None):
     # 整个归档根及单日取证目录均可用；显式指定目录后绝不跨目录补证。
-    root = Path(os.environ.get("AITC_DIAGNOSTIC_LOG_DIR", paths.DATA_ROOT))
+    root = archive if archive is not None else Path(os.environ.get("AITC_DIAGNOSTIC_LOG_DIR", paths.DATA_ROOT))
     for name in (f"{int(day[5:7])}.{int(day[8:])}", day[5:7] + "." + day[8:]):
         dated = root / name
         if dated.is_dir() and any(dated.glob(f"*{day}*")):
@@ -119,7 +119,7 @@ def diagnostic_root(day):
             return dated
     if (root / "logs_data").is_dir():
         return root / "logs_data"
-    return root if "AITC_DIAGNOSTIC_LOG_DIR" in os.environ else paths.LOGS_DIR
+    return root if archive is not None or "AITC_DIAGNOSTIC_LOG_DIR" in os.environ else paths.LOGS_DIR
 
 
 def daily_files(day):

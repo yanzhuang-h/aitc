@@ -2,6 +2,7 @@
 
 from contextlib import closing, contextmanager
 from hashlib import sha256
+from importlib import import_module
 import json
 import logging
 import math
@@ -34,6 +35,10 @@ CREATE TABLE IF NOT EXISTS conversations (
     last_active REAL NOT NULL, expires_at REAL NOT NULL, PRIMARY KEY(scope, id)
 );
 CREATE INDEX IF NOT EXISTS expires ON conversations(expires_at);
+CREATE TABLE IF NOT EXISTS remembered (
+    scope BLOB NOT NULL, id TEXT NOT NULL, PRIMARY KEY(scope, id),
+    FOREIGN KEY(scope,id) REFERENCES conversations(scope,id) ON DELETE CASCADE
+);
 CREATE TABLE IF NOT EXISTS turns (
     scope BLOB NOT NULL, id TEXT NOT NULL, turn INTEGER NOT NULL,
     record TEXT NOT NULL CHECK(length(record)<=4096),
@@ -51,6 +56,8 @@ _DIGEST_JOIN = (
     " FROM conversations c LEFT JOIN digests d "
     "ON c.scope=d.scope AND c.id=d.id AND d.version=? "
 )
+_RECALL_JOIN = _DIGEST_JOIN + "JOIN remembered r ON c.scope=r.scope AND c.id=r.id "
+_LEARNING = "query_learning_evidence"
 _ID = r"[a-zA-Z0-9_-]{1,128}"
 _TIME = r"(?:[01][0-9]|2[0-3]):[0-5][0-9](?::[0-5][0-9])?"
 _FIELDS = {
@@ -60,16 +67,21 @@ _FIELDS = {
     "time": _TIME,
     "send_time": _TIME,
     "batch_id": _ID,
+    "review_id": r"(?!.*\.\.)[A-Za-z0-9_-][A-Za-z0-9_.-]{0,127}",
     "observation_id": r"[a-f0-9]{32}|[0-9]{4}-[0-9]{2}-[0-9]{2}_flow\.txt#L[1-9][0-9]{0,11}",
     "query_trace_id": r"[a-f0-9]{32}",
     "decision_trace_id": _ID,
     "time_field": r"AITC_SYS_TS|AITC_SOCKET_SENT_AT_MS|received_at|ts",
     "kind": r"flow|queue|stage|heartbeat|online|latest|extend|overflow_warning|radar|radar_event|boyan",
-    "tool": r"query_(?:round_send|round_green_wave|latest_report|latest_plan|latest_send|flow_passages|flow_membership)|diagnose_round",
-    "source": r"send|decision|candidate|warehouse|flow|extend|queue|replay|datahub|runtime_history|archive|platform",
+    "tool": (
+        r"query_(?:round_send|round_green_wave|latest_report|latest_plan|latest_send|flow_passages|"
+        r"flow_membership|learning_evidence)|diagnose_round"
+    ),
+    "source": (r"send|decision|candidate|warehouse|flow|extend|queue|replay|datahub|"
+               r"runtime_history|archive|platform|learning"),
     "status": (
         r"sent|located|published|latest|ambiguous|matched|partial|no_match|missing_evidence|"
-        r"file_missing|parse_failed|read_failed|included|excluded|unknown|unavailable|clarify|failed"
+        r"file_missing|parse_failed|read_failed|included|excluded|unknown|unavailable|clarify|failed|ok|missing|error"
     ),
 }
 # 仅保存 ASCII 结构字段，每轮上限 4096 字节，每次最多 128 KiB。
@@ -83,11 +95,14 @@ def pending_fields(pending):
     allowed = {"tool", "cross_id", "date", "time", "batch_id", "observation_id", "kind"}
     if not isinstance(pending, dict) or "tool" not in pending:
         return {}
-    if pending.get("tool") == "query_flow_passages":
+    if pending["tool"] == _LEARNING:
+        allowed = {"tool", "cross_id", "date", "batch_id", "review_id"}
+    if pending["tool"] == "query_flow_passages":
         allowed.add("archive_end")
     fields = {k: v for k, v in pending.items() if k in allowed and isinstance(v, str)
               and re.fullmatch(_FIELDS[k], v)}
-    if pending.get("all_roads") is True and fields.get("tool") == "query_flow_passages" and "cross_id" not in pending:
+    if (pending.get("all_roads") is True and fields.get("tool") in ("query_flow_passages", _LEARNING)
+            and "cross_id" not in pending):
         fields["all_roads"] = True
     return fields if fields == pending else {}
 
@@ -98,11 +113,20 @@ def _record(raw, head):
         key: raw[key] for key, pattern in _FIELDS.items()
         if isinstance(raw.get(key), str) and re.fullmatch(pattern, raw[key])
     }
-    # 缺绿波记录时仍可有唯一的已核验决策，追问可沿用其批次。不能仅凭用户提供的 ID 续查。
-    linked_wave = (clean.get("tool") == "query_round_green_wave" and clean.get("status") == "missing_evidence"
-                   and clean.get("decision_trace_id"))
-    if not linked_wave and clean.get("status") not in {"sent", "located", "published", "included", "excluded"}:
-        clean.pop("batch_id", None)
+    # 学习查询中的批次及复核任务是筛选条件，只能在同用途下沿用。
+    if clean.get("tool") != _LEARNING:
+        clean.pop("review_id", None)
+        # 缺绿波记录时仍可有唯一的已核验决策，追问可沿用其批次。
+        linked_wave = (clean.get("tool") == "query_round_green_wave" and clean.get("status") == "missing_evidence"
+                       and clean.get("decision_trace_id"))
+        if not linked_wave and clean.get("status") not in {"sent", "located", "published", "included", "excluded"}:
+            clean.pop("batch_id", None)
+    anchor = raw.get("round_anchor")
+    if (isinstance(anchor, dict) and anchor.keys() == {"cross_id", "date", "time", "batch_id"}
+            and all(isinstance(v, str) and re.fullmatch(_FIELDS[k], v) for k, v in anchor.items())
+            and all(clean.get(k) == anchor[k] for k in ("cross_id", "date"))
+            and clean.get("batch_id", anchor["batch_id"]) == anchor["batch_id"]):
+        clean["round_anchor"] = anchor
     if clean.get("status") == "clarify" and (pending := pending_fields(raw.get("pending"))):
         clean["pending"] = pending
     if type(raw.get("supersedes")) is int and 0 < raw["supersedes"] <= head:
@@ -128,16 +152,17 @@ def _summarize(topics, rows):
     """同一主题保留最新证据引用。状态冲突并列，明确更正才撤换旧轮次。"""
     def key(item):
         return tuple(item.get(k) for k in (
-            "cross_id", "date", "time", "tool", "batch_id", "kind", "observation_id", "status"
+            "cross_id", "date", "time", "tool", "batch_id", "review_id", "kind", "observation_id", "status"
         ))
 
     for number, encoded in rows:
         item = json.loads(encoded)
         item.pop("alternatives", None)
+        item.pop("round_anchor", None)  # 仅供当前会话续查，不随主题跨会话召回。
         item.pop("pending", None)  # 待补条件只供紧接着的一轮使用，不作为已核实的事实。
         item["turn"] = number
         item["unresolved"] = item.get("status") not in {
-            "sent", "located", "published", "latest", "matched", "included", "excluded", "no_match"
+            "sent", "located", "published", "latest", "matched", "included", "excluded", "no_match", "ok"
         }
         topics = [
             old for old in topics
@@ -153,8 +178,20 @@ def _scope(value):
     return sha256(value.encode()).digest()
 
 
+def _recall_topics(encoded):
+    """跨会话仅传递已整理的单口定位条件，排除补问、歧义、原始行号和历史结论。"""
+    keys = ("tool", "cross_id", "date", "time", "send_time", "batch_id", "review_id", "kind",
+            "query_trace_id", "source")
+    for item in reversed(json.loads(encoded)):
+        if item["unresolved"] or item.get("status") == "no_match" or not item.get("cross_id"):
+            continue
+        yield item["turn"], {k: item[k] for k in keys if k in item}
+
+
 class _Session:
-    def __init__(self, store, key, head, previous):
+    def __init__(self, store, key, head, previous, *, remember=False, source=None):
+        self._remember = remember
+        self._source = source
         self._store = store
         self._key = key
         self._head = head
@@ -163,7 +200,7 @@ class _Session:
     def append(self, record):
         if self._store is None:
             raise MemoryConflict()
-        self._store._append(self._key, self._head, record)
+        self._store._append(self._key, self._head, record, self._remember, self._source)
         self._store = None
         return {"conversation_id": self._key[1], "turn": self._head + 1, "state": "saved"}
 
@@ -189,7 +226,8 @@ class OpsMemory:
     @contextmanager
     def _db(self, *, write=False):
         try:
-            import sqlite3
+            # 显式走 Python 导入语义，模块不可用时编译版也抛出 ImportError。
+            sqlite3 = import_module("sqlite3")
         except ImportError:
             raise MemoryUnavailable() from None
         # 回滚日志模式下提交也可能阻塞读。只串行化短事务，工具查询和整理计算均在锁外。
@@ -223,7 +261,7 @@ class OpsMemory:
             raise MemoryConflict()
 
     @contextmanager
-    def query(self, scope, conversation_id=None, after_turn=None):
+    def query(self, scope, conversation_id=None, after_turn=None, *, remember=False, source=None):
         """整个工具调用期间释放 SQLite 连接，提交时重新核对 TTL 和轮次。"""
         owner = _scope(scope)
         with self._condition:
@@ -231,7 +269,11 @@ class OpsMemory:
             self._epoch += 1
         try:
             if conversation_id is None and after_turn is None:
-                session = _Session(self, (owner, uuid4().hex), 0, {})
+                previous = {}
+                if source:
+                    with self._db() as db:
+                        previous = self._source_topic(db, owner, source)
+                session = _Session(self, (owner, uuid4().hex), 0, previous, remember=remember, source=source)
             else:
                 key = (owner, conversation_id)
                 with self._db() as db:
@@ -253,7 +295,7 @@ class OpsMemory:
                 self._last = monotonic()
                 self._condition.notify_all()
 
-    def _append(self, key, head, raw):
+    def _append(self, key, head, raw, remember, source):
         encoded = json.dumps(_record(raw, head))
         with self._db(write=True) as db:
             now = self._clock()
@@ -264,8 +306,54 @@ class OpsMemory:
                     (head + 1, now, now + self._ttl, *key),
                 )
             else:
+                if source:
+                    # 查证期间来源可能被删除、续写或过期，不能据此创建新会话。
+                    self._source_topic(db, key[0], source)
                 db.execute("INSERT INTO conversations VALUES(?,?,?,?,?)", (*key, 1, now, now + self._ttl))
+                if remember:
+                    db.execute("INSERT INTO remembered VALUES(?,?)", key)
             db.execute("INSERT INTO turns VALUES(?,?,?,?)", (*key, head + 1, encoded))
+
+    def recall(self, scope):
+        """只读近期显式授权的会话，不刷新来源的保留期。整理未完成时不返回旧快照。"""
+        owner = _scope(scope)
+        with self._db() as db:
+            rows = db.execute(
+                "SELECT c.id,head,expires_at,through_turn,topics" + _RECALL_JOIN
+                + "WHERE c.scope=? AND expires_at>? ORDER BY last_active DESC,c.rowid DESC LIMIT ?",
+                (_VERSION, owner, self._clock(), _TOPICS),
+            ).fetchall()
+            topics = []
+            pending = False
+            for cid, head, expires, through, encoded in rows:
+                if through != head:
+                    pending = True
+                    continue
+                if len(topics) == _TOPICS:
+                    continue
+                for turn, item in _recall_topics(encoded):
+                    ref = dict(conversation_id=cid, after_turn=head, turn=turn)
+                    topics.append({**item, "from": ref, "expires_at": expires})
+                    if len(topics) == _TOPICS:
+                        break
+            return {"topics": topics, "pending": pending}
+
+    def _source_topic(self, db, owner, source):
+        row = db.execute(
+            "SELECT head,through_turn,topics" + _RECALL_JOIN
+            + "WHERE c.scope=? AND c.id=? AND expires_at>?",
+            (_VERSION, owner, source["conversation_id"], self._clock()),
+        ).fetchone()
+        if not row:
+            raise MemoryNotFound()
+        head, through, encoded = row
+        if head != source["after_turn"]:
+            raise MemoryConflict()
+        if head == through:
+            for turn, item in _recall_topics(encoded):
+                if turn == source["turn"]:
+                    return item
+        raise MemoryNotFound()
 
     def delete(self, scope, conversation_id, after_turn):
         key = (_scope(scope), conversation_id)

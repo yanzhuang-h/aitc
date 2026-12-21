@@ -76,7 +76,11 @@ WRAPPER_TEMPLATE = '''"""入口包装：实现已编译为 {impl}。
 import sys
 from pathlib import Path
 
-_ROOT = Path(__file__).resolve().parents[{depth}]
+_ENTRY = Path(__file__).resolve()
+_ROOT = _ENTRY.parents[{depth}]
+# 直接执行脚本时去掉入口子目录，避免 agents/tools.so 遮蔽项目的 tools 包。
+if __name__ == "__main__" and sys.path and sys.path[0] == str(_ENTRY.parent):
+    sys.path.pop(0)
 if str(_ROOT) not in sys.path:
     sys.path.insert(0, str(_ROOT))
 
@@ -216,6 +220,8 @@ def preflight(allow_dirty: bool) -> dict:
         raise ReleaseError("未安装 Cython：.venv/bin/python -m pip install 'cython>=3,<4'")
     if not shutil.which("git"):
         raise ReleaseError("找不到 git")
+    if not shutil.which("bash"):
+        raise ReleaseError("找不到 bash，无法校验部署脚本")
     if not shutil.which("cc") and not shutil.which("gcc"):
         raise ReleaseError("找不到 C 编译器（gcc/cc）")
 
@@ -306,11 +312,11 @@ def resolve_version(explicit: str | None, seq_override: int | None) -> str:
 # --------------------------------------------------------------------------
 # 3. 归档
 # --------------------------------------------------------------------------
-def stage(version: str, workdir: Path) -> Path:
+def stage(version: str, workdir: Path, commit: str) -> Path:
     step("3/8 从 git 导出 %s" % version)
     workdir.mkdir(parents=True, exist_ok=True)
     tar_path = workdir / "src.tar"
-    run(["git", "archive", "--format=tar", "-o", str(tar_path), "HEAD"], cwd=REPO)
+    run(["git", "archive", "--format=tar", "-o", str(tar_path), commit], cwd=REPO)
 
     pkg = "AITC-V%s" % version
     dest = workdir / pkg
@@ -360,6 +366,23 @@ def prune(root: Path) -> list[str]:
     log("  删除 %d 项：%s%s" % (
         len(removed), ", ".join(removed[:10]), " ..." if len(removed) > 10 else ""))
     return removed
+
+
+def prepare_delivery(root: Path, version: str, commit: str) -> None:
+    """仅检查归档中实际交付的脚本，避免工作区未提交文件掩盖缺件。"""
+    scripts = (
+        "deploy.sh", "backfill.sh", "export_experience.sh", "start.sh",
+        "update_env.sh", "backfill_experience.py", "experience_review.py",
+    )
+    for name in scripts:
+        path = root / "tools" / name
+        if not path.is_file():
+            raise ReleaseError(f"发布包缺少 tools/{name}，请检查是否已提交并纳入归档")
+        if path.suffix == ".sh":
+            run(["bash", "-n", f"tools/{name}"], cwd=root)
+    (root / "release-info.json").write_text(
+        json.dumps({"version": version, "commit": commit}, indent=2) + "\n", encoding="utf-8"
+    )
 
 
 # --------------------------------------------------------------------------
@@ -688,6 +711,17 @@ def cleanup_test_leftovers(root: Path) -> None:
         shutil.rmtree(cache, ignore_errors=True)
 
 
+def _test_environment(root: Path) -> dict:
+    env = dict(os.environ, PYTHONPATH=str(root))
+    env.pop("PYTHONHOME", None)
+    # urllib 不将 127.* 识别为通配符。本机测试直连，保留其他地址的代理配置。
+    bypass = env.get("no_proxy", env.get("NO_PROXY", ""))
+    if bypass.strip() != "*":
+        bypass = (bypass + ",localhost,127.0.0.1").lstrip(",")
+    env["no_proxy"] = env["NO_PROXY"] = bypass
+    return env
+
+
 def run_test_gate(root: Path) -> dict:
     """把仓库测试套件跑在编译产物上：只靠 import 冒烟发现不了语义差异。"""
     step("7/8 回归测试（编译产物）")
@@ -706,8 +740,7 @@ def run_test_gate(root: Path) -> dict:
     target = root / "test"
     shutil.rmtree(target, ignore_errors=True)
     shutil.copytree(tests_src, target)
-    env = dict(os.environ, PYTHONPATH=str(root))
-    env.pop("PYTHONHOME", None)
+    env = _test_environment(root)
     started = time.time()
     try:
         proc = subprocess.run(
@@ -820,8 +853,9 @@ def main() -> int:
 
         workdir = Path(tempfile.mkdtemp(prefix="aitc-release-", dir=str(RELEASES.parent)))
         try:
-            root = stage(version, workdir)
+            root = stage(version, workdir, info["commit"])
             prune(root)
+            prepare_delivery(root, version, info["commit"])
             env = None if args.no_env else write_env_file(
                 root, args.run_mode, args.bind_host,
                 None if args.no_nacos else args.nacos_url,
@@ -840,10 +874,6 @@ def main() -> int:
             stamp = time.localtime(info["committed_at"])[:6]
             out_zip = RELEASES / (pkg + ".zip")
             zip_sha, zip_size = make_zip(root, out_zip, stamp)
-            env_src = REPO / "tools" / "update_env.sh"
-            if env_src.is_file():
-                shutil.copy2(env_src, RELEASES / "update_env.sh")
-                log("  环境脚本: %s" % (RELEASES / "update_env.sh"))
         finally:
             if not args.keep_staging:
                 shutil.rmtree(workdir, ignore_errors=True)
@@ -894,6 +924,11 @@ def main() -> int:
         log("  校验 : %s" % (RELEASES / (pkg + ".zip.sha256")))
         log("  报告 : %s" % report_path)
         log("  耗时 : %.0fs" % (time.time() - started))
+        log("  仅转交 ZIP 文件，校验文件和报告留在本地。")
+        log("  解压后进入 %s 目录，旧服务继续运行。" % pkg)
+        log("  如需提前补训，执行 bash tools/backfill.sh 并等待完成。")
+        log("  执行 bash tools/deploy.sh 部署环境。成功后停旧服务，再执行 bash tools/start.sh。")
+        log("  如需导出当前经验池，执行 bash tools/export_experience.sh。")
         return 0
     except ReleaseError as exc:
         log("\n[失败] " + str(exc))

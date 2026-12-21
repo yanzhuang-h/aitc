@@ -101,6 +101,8 @@ def step(name, **fields):
                 k in ("cross_id", "date", "time", "batch_id", "kind", "archive_end")
                 and isinstance(v, str)
                 and re.fullmatch(r"[a-zA-Z0-9:-]{1,128}", v)
+                or k == "review_id" and isinstance(v, str)
+                and re.fullmatch(r"[A-Za-z0-9_-][A-Za-z0-9_.-]{0,127}", v) and ".." not in v
                 or k == "all_roads" and type(v) is bool
                 or k == "observation_id"
                 and isinstance(v, str)

@@ -1,0 +1,141 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AITC · 总控观测</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f3f6f8;color:#192f41;font:14px/1.6 system-ui,"Microsoft YaHei",sans-serif}
+main,header>div{width:min(1200px,94%);margin:auto}header{background:#102d40;color:white}
+header>div,.row{display:flex;align-items:center;gap:12px;flex-wrap:wrap}header>div{min-height:72px;padding:12px 0}
+.brand{font-size:20px;letter-spacing:.04em;font-weight:700}header small{color:#99edcb;margin-right:auto}
+main{padding:24px 0}h1,h2,p{margin:0}h1{font-size:23px}h2{font-size:16px;margin-right:auto}
+p,small,label{color:#526b7b}h1+p{margin:4px 0 16px}.grid{display:grid;grid-template-columns:1.1fr 1fr;gap:16px}
+section{background:#fff;border:1px solid #dce4e9;border-radius:12px;padding:20px;min-width:0}
+#counts{display:grid;grid-template-columns:repeat(4,1fr);margin:16px 0;padding:16px 0}
+#counts div{padding:0 24px;border-right:1px solid #e3e9ed}#counts div:last-child{border:0}
+strong{font-size:24px;display:block;font-variant-numeric:tabular-nums}
+input,button,textarea{border-radius:7px;padding:9px 12px;font:inherit;border:1px solid #cddbe2;color:inherit;background:white}
+input{color:#192f41;width:198px}input[type=checkbox]{width:auto}textarea{resize:vertical;width:100%;margin:16px 0 6px;display:block}
+button{cursor:pointer}button:hover{border-color:#077966;background:#effaf6}button.primary{background:#087563;color:white;border-color:transparent}
+button:disabled{opacity:.5;cursor:wait}.sub{font-size:13px;border:none;background:#eff4f7;padding:5px 9px}
+#sample{margin:10px 0 18px}#result{white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.8;border-left:3px solid #12a689;padding:10px 14px;background:#f2faf7}
+#extra,pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:13px}summary{cursor:pointer;color:#076a61;margin-top:12px}
+#activity{max-height:340px;overflow:auto;margin-top:12px}.item{display:grid;grid-template-columns:74px 1fr auto;width:100%;border:0;border-top:1px solid #e2e9eb;border-radius:0;text-align:left;font-size:13px;padding:11px 6px;gap:8px}
+.item[aria-current=true]{background:#e4f4f0}.bad{color:#a04b0a}#timeline{border-top:1px solid #dce4e9;margin-top:12px;padding-top:12px;overflow-wrap:anywhere}
+#timeline div{border-left:2px solid #42ad9c;margin:8px 0;padding-left:12px}
+#reports{display:flex;gap:18px;flex-wrap:wrap}#reports div{flex:auto}#reports b{display:block}#topics{margin-top:10px}
+#status{font-size:13px;color:#bde6e2}#auth{margin-left:auto;display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+@media(max-width:780px){.grid,#counts{grid-template-columns:1fr}#counts{grid-template-columns:1fr 1fr;gap:10px}#counts div{padding:0 12px}#auth{margin-left:0}section{padding:14px}}
+</style>
+<header><div><span class="brand">AITC</span><small>●　只读观测</small><form id="auth"><span id="status" role="status">未连接</span>
+<input id="token" type="password" autocomplete="off" placeholder="本机访问令牌" aria-label="本机访问令牌" required>
+<button class="primary">连接 / 刷新</button></form></div></header>
+<main>
+<h1>总控运行观测</h1><p>北京时间 · 当前实例最近 200 条绑定查询，仅显示本机授权范围。进程重启后清空。</p>
+<section id="reports">连接后可查看已配置的离线回归与模型实测。</section>
+<section id="counts"></section>
+<div class="grid">
+<section><div class="row"><h2>归档查证</h2><button class="sub" id="reset">新会话</button><button class="sub" id="recall">召回主题</button></div>
+<div id="topics"></div>
+<form id="ask"><textarea rows="3" id="question" aria-label="查证问题" required placeholder="输入路口、日期和想核实的问题"></textarea>
+<div class="row"><button class="primary">查询证据</button><label><input type="checkbox" id="remember">允许日后召回本会话</label><button type="button" class="sub" id="forget" disabled>遗忘会话</button></div></form>
+<div class="row" id="sample"></div>
+<div id="result" role="status">选择示例或输入问题。模型未接入时，明确查询仍可运行。</div>
+<details><summary>查看依据及待补材料</summary><pre id="extra">尚无记录</pre></details>
+</section>
+<section><div class="row"><h2>查询记录</h2><small>选择记录查看步骤</small></div>
+<div id="activity"></div><div id="timeline">尚无查询</div></section></div></main>
+<script>
+const $=id=>document.getElementById(id);
+const el=(tag,text)=>{const node=document.createElement(tag);node.textContent=text;return node};
+const show=(id,text)=>$(id).textContent=text;
+let session=null,source=null,current=null,loading=false;
+const samples={'补训原因':'1700035 2026-11-14 补训为什么 table_updated=False？','重建范围':'2026-11-14 哪些路口需要顺序重建？','最近发送':'1700035 最近一次实际发了什么？'};
+for(const [name,text] of Object.entries(samples)){
+ const button=el('button',name);button.className='sub';button.onclick=()=>{$('question').value=text};$('sample').append(button);
+}
+function reset(){
+ session=source=null;$('remember').disabled=false;$('remember').checked=false;$('forget').disabled=true;
+ $('topics').replaceChildren();$('question').value='';show('result','请给出新的查询条件。');show('extra','尚无记录');
+}
+$('reset').onclick=reset;
+$('token').oninput=()=>{reset();current=null;paint({});show('status','未连接')};
+async function api(path,body){
+ const res=await fetch('/api/agent/'+path,{method:body?'POST':'GET',headers:{Authorization:'Bearer '+$('token').value,'Content-Type':'application/json'},body:JSON.stringify(body),cache:'no-store'});
+ const reply=await res.json();
+ if(!res.ok)throw Error(reply.error || '访问失败');
+ return reply;
+}
+function inspect(row){
+ current=row.query_trace_id;
+ for(const b of $('activity').children)b.setAttribute('aria-current',String(b.dataset.trace===current));
+ const panel=$('timeline');panel.replaceChildren(el('b','查询 '+current));
+ for(const [title,value] of [['配时批次',row.batch_id],['决策 Trace',row.decision_trace_id],['文字来源',row.summary_source],['会话状态',row.memory_state]]){
+  if(value)panel.append(el('p',title+' · '+value));
+ }
+ for(const s of row.steps){
+  const part=el('div',s.name+'　'+s.status+'　'+s.elapsed_ms+' ms');
+  if(s.pending_tools?.length)part.append(el('p','待查工具 · '+s.pending_tools.join('、')));
+  const values=Object.entries(s).filter(([k,v])=>!['name','status','elapsed_ms','pending_tools'].includes(k)&&v!=null);
+  if(values.length)part.append(el('p',values.map(([k,v])=>k+' = '+v).join(' · ')));
+  panel.append(part);
+ }
+}
+function paint({stats={},evaluations={},traces=[]}){
+ $('counts').replaceChildren();$('activity').replaceChildren();$('reports').replaceChildren();
+ for(const [title,v] of [['查询次数',stats.queries],['降级或异常',stats.degraded],['P95 延迟 / ms',stats.p95_ms],['已知 Token · 缺用量 '+(stats.missing_tokens??'–')+' 轮',stats.known_tokens]]){
+  const block=el('div','');block.append(el('p',title),el('strong',v??'–'));$('counts').append(block);
+ }
+ for(const [key,name] of [['offline','离线回归'],['live','模型实测']]){
+  const r=evaluations[key],block=el('div','');block.append(el('b',name));
+  if(r?.status==='ok'&&r.live===(key==='live')){
+   block.append(el('p','通过 '+r.correct.join('/')+'　无依据归因 '+r.unsupported_cause.join('/')+'　选工具 '+r.tool_choice.join('/')));
+   block.append(el('small',r.code+(r.modified?' + 本地改动':'')+' · 题集 '+r.dataset+(r.comparable?' · 退步 '+r.regressions+' 题':'')));
+  }else block.append(el('p',!r?'未指定报告目录':r.status==='missing'?'暂无报告':'报告异常'));
+  $('reports').append(block);
+ }
+ for(const r of traces){
+  const b=el('button','');b.className='item';b.dataset.trace=r.query_trace_id;
+  b.append(el('span',r.at.slice(11,19)),el('span',(r.cross_id||'—')+' · '+(r.tools.join(' → ')||r.steps[0].mode||'—')),el('span',r.steps.at(-1)?.completion==='partial'?'部分完成 · '+r.result:(r.result||'—')));
+  if(r.degraded)b.classList.add('bad');
+  b.onclick=()=>inspect(r);$('activity').append(b);
+ }
+ if(traces.length)inspect(traces.find(r=>r.query_trace_id===current)||traces[0]);else show('timeline','尚无查询');
+}
+paint({});
+async function run(body){
+ if(loading)return;
+ if(!$('token').value){$('token').focus();show('status','请填写本机令牌');return}
+ loading=true;show('status','正在查询…');
+ document.querySelectorAll('button,input').forEach(b=>b.disabled=true);
+ try{
+  if(body){
+   const reply=await api('query',{intent:'ops_query',...body});
+   const data=reply.data||{},m=reply.meta?.memory||{};
+   current=reply.meta?.trace?.query_trace_id;
+   if(['deleted','conflict','unavailable','not_found'].includes(m.state))reset();
+   if(m.conversation_id&&m.turn){session={conversation_id:m.conversation_id,after_turn:m.turn};source=null}
+   show('result',reply.summary||reply.message||'无结果');
+   show('extra',JSON.stringify(data,null,2));$('topics').replaceChildren();
+   for(const t of data.topics||[]){
+    const b=el('button',[t.cross_id,t.date,t.time,t.batch_id,t.review_id,t.tool,'第'+t.from.turn+'轮'].filter(Boolean).join(' · '));
+    const del=el('button','遗忘来源会话');
+    del.onclick=()=>{if(confirm('将删除该主题的整个来源会话和摘要，继续吗？'))run({memory:{delete:true,conversation_id:t.from.conversation_id,after_turn:t.from.after_turn}})};
+    b.onclick=()=>{reset();source=t.from;show('result','已选择该主题，请输入追问。系统会重新查证。')};
+    $('topics').append(b,del);
+   }
+  }
+  try{paint(await api('observability'));show('status','已连接')}
+  catch(err){show('status','观测刷新失败 · '+err.message)}
+ }catch(err){show('status','查询失败');show('result',err.message);show('extra','本次没有可展示的证据')}
+ finally{
+  loading=false;document.querySelectorAll('button,input').forEach(b=>b.disabled=false);
+  $('remember').disabled=!!session;$('forget').disabled=!session;
+ }
+}
+$('ask').onsubmit=e=>{e.preventDefault();run({request_text:$('question').value,memory:session||{new:true,remember:$('remember').checked,...(source?{from:source}:{})}})};
+$('auth').onsubmit=e=>{e.preventDefault();run()};
+$('recall').onclick=()=>run({memory:{recall:true}});
+$('forget').onclick=()=>{if(session&&confirm('将删除当前会话和摘要，继续吗？'))run({memory:{...session,delete:true}})};
+</script>
+</html>

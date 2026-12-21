@@ -68,6 +68,17 @@ class TcpRuntimeServerTest(unittest.TestCase):
         self.assertEqual(ingestor.payloads, [{"id": 1}])
         self.assertTrue(client_socket.closed)
 
+    def test_malformed_frame_reports_position_without_recording_payload(self):
+        server = self._build_server()
+        server.logger = Mock()
+        server.handle_client(_Socket([b'{"plate":"fixture-private",}\n{"id":1}\n', b""]), ("127.0.0.1", 1))
+        self.assertEqual(server.ingestor.payloads, [{"id": 1}])
+        server.logger.error.assert_called_once()
+        fmt, *args = server.logger.error.call_args.args
+        message = fmt % tuple(args)
+        self.assertNotIn("fixture-private", message)
+        self.assertIn("column 28", message)
+
     def test_handle_client_tolerates_split_multibyte_char(self):
         """多字节字符被 TCP 切分到两段数据时，不应断连且解析结果正确。"""
         ingestor = _Ingestor()
