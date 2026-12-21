@@ -34,6 +34,18 @@ class OpsMemoryStoreTests(unittest.TestCase):
         with self.store.query(SCOPE, cid, head) as session:
             return session.append(TURN | fields)["conversation_id"]
 
+    def test_resume_rejects_untrusted_tools_and_extra_filters(self):
+        scope = dict(cross_id="1700035", date="2026-11-25", time="08:00:14", batch_id="B1")
+        for invalid in ({"tools": ["diagnose_round", "change_config"]},
+                        {"tools": ["query_latest_report"]},
+                        {"tools": ["diagnose_round", "diagnose_round"]},
+                        {"tools": ["diagnose_round"], "payload": "raw"},
+                        {"tools": ["diagnose_round"], "date": "today"},
+                        {"tools": [{}]}):
+            cid = self.append(resume={**scope, **invalid})
+            with self.store.query(SCOPE, cid, 1) as session:
+                self.assertNotIn("resume", session.previous)
+
     def test_config_and_unused_store_are_inert(self):
         for ttl in (None, 0, -1, True, float("inf"), float("nan")):
             with self.assertRaises(ValueError):

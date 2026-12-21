@@ -15,6 +15,8 @@ def _record(result, previous, turn: QueryTurn):
     data = result.get("data") or {}
     status = data.get("status", "failed")
     record = dict(tool=name, status=status, query_trace_id=turn.trace_id)
+    if turn.resume:
+        record["resume"] = turn.resume
     if not name:
         route = turn.route
         if route.get("await_batch"):
@@ -176,6 +178,9 @@ def handle_conversation(harness, body, store, scope):
                 turn = QueryTurn()
                 result = harness.handle_query(params, previous=session.previous, turn=turn)
                 meta = session.append(_record(result, session.previous, turn))
+                if turn.resume:
+                    meta["can_resume"] = True
+                    result["summary"] += "回复“继续”可只补查同批未完成项。"
                 if remember:
                     meta["remember"] = True
                 if source:

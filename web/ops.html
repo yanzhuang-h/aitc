@@ -41,6 +41,7 @@ button:disabled{opacity:.5;cursor:wait}.sub{font-size:13px;border:none;backgroun
 <form id="ask"><textarea rows="3" id="question" aria-label="查证问题" required placeholder="输入路口、日期和想核实的问题"></textarea>
 <div class="row"><button class="primary">查询证据</button><label><input type="checkbox" id="remember">允许日后召回本会话</label><button type="button" class="sub" id="forget" disabled>遗忘会话</button></div></form>
 <div class="row" id="sample"></div>
+<button type="button" id="resume" class="sub" hidden>继续补查</button>
 <div id="result" role="status">选择示例或输入问题。模型未接入时，明确查询仍可运行。</div>
 <details><summary>查看依据及待补材料</summary><pre id="extra">尚无记录</pre></details>
 </section>
@@ -56,7 +57,7 @@ for(const [name,text] of Object.entries(samples)){
  const button=el('button',name);button.className='sub';button.onclick=()=>{$('question').value=text};$('sample').append(button);
 }
 function reset(){
- session=source=null;$('remember').disabled=false;$('remember').checked=false;$('forget').disabled=true;
+ session=source=null;$('resume').hidden=true;$('remember').disabled=false;$('remember').checked=false;$('forget').disabled=true;
  $('topics').replaceChildren();$('question').value='';show('result','请给出新的查询条件。');show('extra','尚无记录');
 }
 $('reset').onclick=reset;
@@ -82,6 +83,8 @@ function inspect(row){
  for(const [title,value] of [['配时批次',row.batch_id],['决策 Trace',row.decision_trace_id],['文字来源',row.summary_source],['会话状态',row.memory_state]]){
   if(value)panel.append(el('p',title+' · '+value));
  }
+ const origin=row.steps[0]?.resumed_from;
+ if(origin)panel.append(el('p','续查自 · '+origin));
  const last=row.steps.at(-1);
  if(last?.completion==='partial'){
   const pending=last.pending_tools?.map(toolName).join('、');
@@ -153,6 +156,8 @@ async function run(body){
    current=reply.meta?.trace?.query_trace_id;
    if(['deleted','conflict','unavailable','not_found'].includes(m.state))reset();
    if(m.conversation_id&&m.turn){session={conversation_id:m.conversation_id,after_turn:m.turn};source=null}
+   $('resume').hidden=!(m.can_resume&&session);
+   if(!$('resume').hidden)$('resume').textContent='继续补查 · '+reply.meta.pending_tools.map(toolName).join('、');
    show('result',reply.summary||reply.message||'无结果');
    show('extra',JSON.stringify(data,null,2));$('topics').replaceChildren();
    for(const t of data.topics||[]){
@@ -172,6 +177,7 @@ async function run(body){
  }
 }
 $('ask').onsubmit=e=>{e.preventDefault();run({request_text:$('question').value,memory:session||{new:true,remember:$('remember').checked,...(source?{from:source}:{})}})};
+$('resume').onclick=()=>{if(session)run({request_text:'继续',memory:session})};
 $('auth').onsubmit=e=>{e.preventDefault();run()};
 $('recall').onclick=()=>run({memory:{recall:true}});
 $('forget').onclick=()=>{if(session&&confirm('将删除当前会话和摘要，继续吗？'))run({memory:{...session,delete:true}})};

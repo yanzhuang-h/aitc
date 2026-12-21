@@ -753,6 +753,145 @@ class OpsMemoryHTTPTests(unittest.TestCase):
             self.assertFalse(any(s["name"] == "tool" or s["name"].startswith("model.")
                                  for s in reply["meta"]["trace"]["steps"]))
 
+    def interrupt_checks(self, follow="同批经验是否影响绿时，然后查绿波建议", outcome="timeout", **kwargs):
+        from tools.eval_ops_agent import ScriptedProvider, SEND
+        from models import ModelGateway
+
+        agent = self.server.agent_harness.ops_agent
+        agent.gateway = ModelGateway(ScriptedProvider([SEND, outcome], "stub"))
+        agent.backup = None
+        return self.post(f"{self.road} {self.day} 08:00 先查实际发了什么，再查{follow}",
+                         memory={"new": True, "remember": True}, **kwargs)
+
+    def test_resume_after_model_timeout_runs_only_explicit_missing_checks(self):
+        first = self.interrupt_checks()
+        tasks = ["query_learning_evidence", "query_round_green_wave"]
+        self.assertTrue(first["meta"]["memory"]["can_resume"])
+        self.assertEqual(first["meta"]["pending_tools"], tasks)
+        self.assertIn("28, 53", first["summary"])
+        self.send(43, "B2")
+        self.server.agent_harness.ops_agent.gateway = None
+        # 归档在两次查询之间补齐。补查应读取新证据，同时保持原批次。
+        with self.trace.open("a") as out:
+            print(json.dumps(self.wave_record()), file=out)
+        again = self.post("继续", memory=self.resume(first))
+        trace = again["meta"]["trace"]
+        self.assertEqual(trace["model_usage"]["calls"], 0)
+        self.assertEqual(trace["steps"][0]["mode"], "resume")
+        self.assertEqual(trace["steps"][0]["resumed_from"], first["meta"]["trace"]["query_trace_id"])
+        calls = [s for s in trace["steps"] if s["name"] == "tool"]
+        self.assertEqual([s["tool"] for s in calls], tasks)
+        for step in calls:
+            args = step["arguments"]
+            self.assertEqual((args["cross_id"], args["date"], args["batch_id"]), (self.road, self.day, "B1"))
+        self.assertNotIn("time", calls[0]["arguments"])
+        self.assertEqual(calls[1]["arguments"]["time"], "08:00:14")
+        self.assertEqual(again["data"]["status"], "located", again["summary"])
+        self.assertNotIn("pending_tools", again["meta"])
+        done = self.post("继续", memory=self.resume(again))
+        self.assertEqual(done["data"]["status"], "clarify")
+        self.assertNotIn("tool", [s["name"] for s in done["meta"]["trace"]["steps"]])
+        self.assertEqual(self.post("继续", memory=self.resume(first))["meta"]["memory"]["state"], "conflict")
+
+    def test_read_failure_stays_pending_but_missing_material_is_a_result(self):
+        registry = self.server.agent_harness.ops_agent.registry
+        invoke = registry.invoke
+
+        def unreadable(name, args):
+            if name == "query_learning_evidence":
+                return dict(status="ok", data={"status": "error"}, summary="无法读归档。")
+            return invoke(name, args)
+
+        with patch.object(registry, "invoke", side_effect=unreadable):
+            r = self.interrupt_checks("同批经验是否影响绿时", "learning")
+            self.assertIn("28, 53", r["summary"])
+            self.assertEqual(r["meta"]["stop_reason"], "tool_failed")
+            self.assertEqual(r["meta"]["pending_tools"], ["query_learning_evidence"])
+            retry = self.post("只补查缺项", memory=self.resume(r))
+            self.assertTrue(retry["meta"]["memory"]["can_resume"])
+            self.assertEqual(retry["meta"]["trace"]["steps"][1]["status"], "failed")
+        self.trace.unlink()
+        result = self.post("继续", memory=self.resume(retry))
+        self.assertEqual(result["data"]["status"], "missing")
+        self.assertNotIn("can_resume", result["meta"]["memory"])
+        self.assertNotIn("pending_tools", result["meta"])
+
+    def test_resume_never_replays_successful_checks_or_exposes_conflicting_results(self):
+        first = self.interrupt_checks()
+        registry = self.server.agent_harness.ops_agent.registry
+        invoke = registry.invoke
+
+        def bad_wave(name, args):
+            if name == "query_round_green_wave":
+                return dict(status="ok", data={"status": "located", "batch_id": "B2"}, summary="UNRELATED")
+            return invoke(name, args)
+
+        with patch.object(registry, "invoke", side_effect=bad_wave):
+            halfway = self.post("继续补查", memory=self.resume(first))
+        self.assertNotIn("UNRELATED", str(halfway))
+        self.assertEqual(halfway["meta"]["pending_tools"], ["query_round_green_wave"])
+        last = self.post("继续", memory=self.resume(halfway))
+        self.assertEqual([s["tool"] for s in last["meta"]["trace"]["steps"] if s["name"] == "tool"],
+                         ["query_round_green_wave"])
+        self.assertEqual(last["meta"]["trace"]["steps"][1]["arguments"]["batch_id"], "B1")
+
+    def test_resume_does_not_include_excluded_or_cancelled_checks(self):
+        for text, expected in (("原因，别查经验和绿波", "diagnose_round"),
+                               ("同批经验和绿波建议，算了不要查绿波", "query_learning_evidence")):
+            with self.subTest(text):
+                reply = self.interrupt_checks(text)
+                self.assertEqual(reply["meta"]["pending_tools"], [expected])
+                again = self.post("继续", memory=self.resume(reply))
+                self.assertEqual([s["tool"] for s in again["meta"]["trace"]["steps"] if s["name"] == "tool"],
+                                 [expected])
+
+    def test_resume_rejects_mixed_send_rows_even_without_top_level_batch(self):
+        from tools.eval_ops_agent import ScriptedProvider, WHY
+        from models import ModelGateway
+
+        agent = self.server.agent_harness.ops_agent
+        agent.gateway = ModelGateway(ScriptedProvider([WHY, "timeout"], "stub"))
+        agent.backup = None
+        first = self.post(f"{self.road} {self.day} 08:00 先查为什么这么发，再查实际发了什么",
+                          memory={"new": True})
+        self.assertTrue(first["meta"]["memory"]["can_resume"])
+        mixed = dict(status="ok", summary="UNRELATED", data=dict(
+            status="sent", sent=[{"batch_id": "B2"}, {"batch_id": "B1"}]))
+        with patch.object(agent.registry, "invoke", return_value=mixed):
+            result = self.post("继续", memory=self.resume(first))
+        self.assertNotIn("UNRELATED", str(result))
+        self.assertEqual(result["meta"]["trace"]["steps"][1]["error"], "evidence_scope_mismatch")
+        self.assertTrue(result["meta"]["memory"]["can_resume"])
+        fixed = self.post("继续", memory=self.resume(result))
+        self.assertEqual(fixed["data"]["sent"][0]["batch_id"], "B1")
+
+    def test_resume_is_short_lived_and_never_widens_scope(self):
+        first = self.interrupt_checks()
+        with self.store.query("server-assigned-scope-1", **self.resume(first)) as session:
+            self.assertNotIn("28, 53", str(session.previous))
+        while self.store.compact_once():
+            pass
+        digest = self.post(memory=dict(self.resume(first), digest=True))
+        self.assertNotIn("resume", str(digest["data"]))
+        other = self.post("继续", memory=self.resume(first), token="fixture2")
+        self.assertEqual(other["meta"]["memory"]["state"], "not_found")
+        for body in (dict(memory={"new": True}), dict(memory=self.resume(first), batch_id="B2")):
+            r = self.post("继续", **body)
+            self.assertEqual(r["data"]["status"], "clarify")
+            self.assertEqual([s["name"] for s in r["meta"]["trace"]["steps"]], ["route", "return"])
+        for r in (self.interrupt_checks("最近一次实际发送"), self.interrupt_checks("这一分钟过车记录"),
+                  self.post("这轮实际发了什么", memory=self.resume(self.first()))):
+            self.assertNotIn("can_resume", r["meta"]["memory"])
+            reply = self.post("继续", memory=self.resume(r))
+            self.assertEqual(reply["data"]["status"], "clarify")
+        self.send(48, "B2")
+        ambiguous = self.interrupt_checks()
+        self.assertNotIn("can_resume", ambiguous["meta"]["memory"])
+        pick = self.post("继续", memory=self.resume(ambiguous))
+        self.assertEqual(pick["data"]["status"], "clarify")
+        chosen = self.post("第一轮", memory=self.resume(pick))
+        self.assertEqual(chosen["data"]["sent"][0]["batch_id"], "B1")
+
     def test_stage_duration_is_not_a_round_selector(self):
         result = self.post("这轮为什么给了43秒", memory=self.resume(self.first()))
         self.assertEqual(result["data"]["batch_id"], "B1")

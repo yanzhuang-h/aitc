@@ -107,6 +107,19 @@ def pending_fields(pending):
     return fields if fields == pending else {}
 
 
+def resume_fields(raw):
+    """整组验证短期待查项。只允许能按同一配时批次重新取证的工具。"""
+    if not isinstance(raw, dict) or raw.keys() != {"cross_id", "date", "time", "batch_id", "tools"}:
+        return None
+    tools = raw["tools"]
+    allowed = {_LEARNING, "query_round_send", "query_round_green_wave", "diagnose_round"}
+    if (not isinstance(tools, list) or not 1 <= len(tools) <= len(allowed)
+            or not all(isinstance(t, str) and t in allowed for t in tools) or len(set(tools)) != len(tools)):
+        return None
+    if all(isinstance(raw[k], str) and re.fullmatch(_FIELDS[k], raw[k]) for k in raw.keys() - {"tools"}):
+        return raw
+
+
 def _record(raw, head):
     """仅接受工具的结构化摘要。拒绝自由文本、嵌套报文、推理和调用参数。"""
     clean = {
@@ -127,6 +140,8 @@ def _record(raw, head):
             and all(clean.get(k) == anchor[k] for k in ("cross_id", "date"))
             and clean.get("batch_id", anchor["batch_id"]) == anchor["batch_id"]):
         clean["round_anchor"] = anchor
+    if resume := resume_fields(raw.get("resume")):
+        clean["resume"] = resume
     if clean.get("status") == "clarify" and (pending := pending_fields(raw.get("pending"))):
         clean["pending"] = pending
     if type(raw.get("supersedes")) is int and 0 < raw["supersedes"] <= head:
@@ -158,6 +173,7 @@ def _summarize(topics, rows):
     for number, encoded in rows:
         item = json.loads(encoded)
         item.pop("alternatives", None)
+        item.pop("resume", None)
         item.pop("round_anchor", None)  # 仅供当前会话续查，不随主题跨会话召回。
         item.pop("pending", None)  # 待补条件只供紧接着的一轮使用，不作为已核实的事实。
         item["turn"] = number

@@ -19,6 +19,7 @@ from .ops_routing import (
 )
 from models.usage import model_label, reported_usage
 from .ops_prompts import TIMING_SKILL, PromptUnavailable, prompt, selection
+from .ops_memory import resume_fields
 from .ops_trace import query_trace, step
 from .endpoint_breaker import endpoint_id, shared_breakers
 from .qwen_agent import _parse_json_response
@@ -155,7 +156,15 @@ def _scope_conflict(args, data):
     if not batch:
         return False
     return (data.get("date", args.get("date")) != args.get("date")
+            or any(row.get("batch_id") and row["batch_id"] != batch for row in data.get("sent", []))
             or any(value and value != batch for value in (data.get("batch_id"), _trace_batch(data))))
+
+
+def _tool_failed(result):
+    # 查询协议成功不代表归档读取成功。缺档、零匹配和证据不足仍是有效查询结论。
+    return result["status"] != "ok" or (result.get("data") or {}).get("status") in {
+        "error", "read_failed", "parse_failed",
+    }
 
 
 def _clarify(message):
@@ -187,6 +196,8 @@ class OpsAgent:
             name, args = plan.tool, plan.args
             if plan.prompt:
                 result = _clarify(plan.prompt)
+            elif plan.resume_tools:
+                result = _Investigation(self, text=plan.text, args=args, turn=turn).resume(plan.resume_tools)
             elif name:
                 result = self._execute(name, args, turn)
             else:
@@ -239,20 +250,21 @@ class OpsAgent:
                 result = ToolResponse.error("工具执行失败：" + type(error).__name__).to_dict()
                 event["error"] = type(error).__name__
             data = result.get("data") or {}
-            if call_id and result["status"] == "ok" and _scope_conflict(args, data):
+            if ((call_id or turn.route.get("mode") == "resume")
+                    and result["status"] == "ok" and _scope_conflict(args, data)):
                 # 工具异常返回了其他批次时，不把错配摘要或定位信息带进本轮及会话。
                 event["error"] = "evidence_scope_mismatch"
                 result = ToolResponse.error("返回的证据与本轮查询范围不一致，请核对归档。").to_dict()
                 data = {}
             event.update(
-                status="ok" if result["status"] == "ok" else "failed",
+                status="failed" if _tool_failed(result) else "ok",
                 result_status=data.get("status"),
                 sources=data.get("sources", {}),
                 batch_id=_trace_batch(data),
                 decision_trace_id=data.get("decision_trace_id") or (data.get("decision") or {}).get("trace_id"),
             )
             result.setdefault("meta", {})["summary_source"] = "tool"
-            if result["status"] != "ok":
+            if _tool_failed(result):
                 result["meta"]["stop_reason"] = "tool_failed"
             return result
 
@@ -282,20 +294,29 @@ _GOAL_LABELS = {
 }
 
 
+_NEGATED = re.compile(r"不问|不用|无需|不要|不必|别查|不查")
+
+
 def _follow_targets(text):
-    """仅提取明确要求的证据项。保留用户顺序，同一工具查一次，工具参数始终由宿主绑定。"""
+    """先判断分句的否定范围，再拆并列工具，避免把“别查经验和绿波”拆成要求查绿波。"""
     targets = {}
-    for part in re.split(ORDERED_NEXT + r"|以及|并且|并(?=查|看|核)|[，,、；;和]", text):
-        part = part.strip(" 。")
-        if not part or re.search(r"不问|不用|无需|不要|不必|别查|不查", part):
-            continue
-        name = _single_target(part)
-        if not name and PASSAGES in targets and re.search("计入|参与|算进|纳入", part):
-            name = MEMBER
-        if not name and re.fullmatch(r"(?:查|看|核对)?(?:同批)?经验(?:表)?", part):
-            name = LEARNING
-        if name:
-            targets.setdefault(name, part)
+    for clause in re.split(r"[，,。；;]", text):
+        negative = _NEGATED.search(clause)
+        if negative:
+            clause = clause[negative.end():]
+        for part in re.split(ORDERED_NEXT + r"|以及|并且|并(?=查|看|核)|[、和]", clause):
+            part = part.strip()
+            if not part:
+                continue
+            name = _single_target(part)
+            if not name and PASSAGES in targets and re.search("计入|参与|算进|纳入", part):
+                name = MEMBER
+            if not name and re.fullmatch(r"(?:查|看|核对)?(?:同批)?经验(?:表)?", part):
+                name = LEARNING
+            if negative:
+                targets.pop(name, None)
+            elif name:
+                targets.setdefault(name, part)
     return targets
 
 
@@ -322,6 +343,27 @@ class _Investigation:
         self.round_anchor = None
         self.initial = self.available()
 
+    def resume(self, names):
+        """用户已指定的同批缺项直接查工具，沿用本轮调用预算及原结果合并逻辑。"""
+        self.targets = dict.fromkeys(names)
+        self.round_anchor = dict(self.scope)
+        self.stop_reason = "resumed"
+        for name in names:
+            if monotonic() >= self.deadline:
+                self.stop_reason = "deadline"
+                break
+            if len(self.history) >= MAX_TOOL_CALLS:
+                self.stop_reason = "tool_limit"
+                break
+            status = self.execute(name, None)
+            if self.failed_followup:
+                self.stop_reason = "tool_failed"
+                break
+            if status in ("ambiguous", "clarify"):
+                self.stop_reason = status
+                break
+        return self.result()
+
     def next_tool(self, *, after_tool):
         if monotonic() < self.deadline:
             name = self.review() if after_tool else self.select()
@@ -340,7 +382,7 @@ class _Investigation:
         requested = self.start
         if history:
             pending = self.pending()
-            if self.targets and not pending:
+            if not pending and (self.targets or _NEGATED.search(self.follow)):
                 return {}
             requested = pending[0] if pending else None
         for name, description in self.descriptions.items():
@@ -376,10 +418,13 @@ class _Investigation:
         result = self.host._execute(name, params, turn, call_id=call_id)
         status = (result.get("data") or {}).get("status", result["status"])
         self.history[name] = {"status": status, "summary": result["summary"]}
-        if self.last is not None and result["status"] != "ok":
+        if _tool_failed(result) and (self.last is not None or self.turn.route.get("mode") == "resume"):
             # 会话锚定最后成功查到的证据。失败调用单独记入本轮证据与 Trace。
             self.failed_followup = name
-            turn.tool, turn.arguments = previous
+            if self.last is None:
+                self.last = result
+            else:
+                turn.tool, turn.arguments = previous
         else:
             self.last = result
         return status
@@ -453,7 +498,7 @@ class _Investigation:
         last, history = self.last, self.history
         name = next(reversed(history))
         data = last.get("data") or {}
-        if self.failed_followup or last["status"] != "ok":
+        if self.failed_followup or _tool_failed(last):
             self.stop_reason = "tool_failed"
             return
         if self.independent:
@@ -543,7 +588,11 @@ class _Investigation:
             last["summary"] = "。".join(sentences) + "。"
         if self.round_anchor and self.turn.tool in (LEARNING, WAVE):
             last["meta"]["round_anchor"] = self.round_anchor
-        if history and last["status"] == "ok" and (self.independent or pending):
+        # 只保存用户已点名、尚未完成的同批目标。独立日期、平台对照值等条件不能静默丢弃。
+        if (pending and self.round_anchor and not self.independent and self.args.keys() <= self.round_anchor.keys()
+                and self.targets.keys() >= set(pending) and stop_reason not in ("ambiguous", "clarify")):
+            self.turn.resume = resume_fields(dict(self.round_anchor, tools=pending))
+        if history and (last["status"] == "ok" or self.turn.resume) and (self.independent or pending):
             last["meta"]["completion"] = "partial"
             if pending:
                 last["meta"].update(pending_tool=pending[0], pending_tools=pending)
