@@ -125,6 +125,8 @@ def _timing_reason(received, captured, now, deadline, expires):
         return "deadline_elapsed"
     if now >= expires:
         return "recommendation_expired"
+    if _day(now) != _day(captured):
+        return "business_day_changed"
     return None
 
 
@@ -133,7 +135,7 @@ def _day(timestamp_ms):
     return datetime.fromtimestamp(timestamp_ms / 1000, _SHANGHAI).date()
 
 
-def arbitrate_shadow(batch, corridors, recommendations, context, *, region=None):
+def arbitrate_shadow(batch, corridors, recommendations, context, *, region=None, clock_ms=None):
     """按走廊整体核对。核对材料 context 结构或时钟无效抛 ValueError，缺单口证据则保留原链。"""
     batch_id, captured = batch["batch_id"], batch["captured_at_ms"]
     if not isinstance(context, dict):
@@ -157,7 +159,6 @@ def arbitrate_shadow(batch, corridors, recommendations, context, *, region=None)
     decisions = _index(context.get("decisions", []), batch_id, "intersection_id")
     finals = _index(context.get("flow_control_final", []), batch_id, "cross_id")
     reviews = {}
-    eligible = defaultdict(list)
     roads = {}
     for route_id, scope in groups.items():
         regional = scope is region
@@ -204,8 +205,8 @@ def arbitrate_shadow(batch, corridors, recommendations, context, *, region=None)
         # 被拒绝的建议也可复核。只有 roads 的逐口 choice 表示对照选择。
         review["recommendation"] = result
         reason = _timing_reason(arrivals.get(route_id), captured, now, deadline, expires)
-        if reason or _day(now) != _day(captured):
-            issues.append({"reason": reason or "business_day_changed"})
+        if reason:
+            issues.append({"reason": reason})
             continue
         if not regional:
             current = datetime.fromtimestamp(now / 1000, _SHANGHAI)
@@ -235,9 +236,22 @@ def arbitrate_shadow(batch, corridors, recommendations, context, *, region=None)
                 continue
             for issue in _road_issues(road, entry, decision, finals.get(road, {}), captured):
                 issues.append({"road": road, "reason": issue})
-        if not issues:
-            for road in members:
-                eligible[road].append(route_id)
+
+    # 逐口复核也耗时。占用共享路口前，按同一时刻剔除刚过期的建议。离线回放沿用给定时刻。
+    checked_at = max(now, clock_ms()) if clock_ms is not None else now
+    eligible = defaultdict(list)
+    for route_id, review in reviews.items():
+        if review["issues"]:
+            continue
+        if checked_at != now:
+            reason = _timing_reason(
+                review["received_at_ms"], captured, checked_at, deadline, review["valid_until_ms"],
+            )
+            if reason:
+                review["issues"].append({"reason": reason})
+                continue
+        for road in review["members"]:
+            eligible[road].append(route_id)
 
     # 没有经核准的跨策略优先级。共享路口触发整组退出，不能保留零散的局部建议。
     for road, route_ids in eligible.items():
@@ -261,8 +275,8 @@ def arbitrate_shadow(batch, corridors, recommendations, context, *, region=None)
             else:
                 roads[road].update(choice="compare_green_wave", corridor_id=route_id,
                                    green_start_s=proposal["green_start_seconds"])
-    report = {"batch_id": batch_id, "business_date": _day(captured).isoformat(), "captured_at_ms": captured, "as_of_ms": now,
-              "deadline_ms": deadline, "corridors": reviews, "roads": roads}
+    report = {"batch_id": batch_id, "business_date": _day(captured).isoformat(), "captured_at_ms": captured,
+              "as_of_ms": checked_at, "deadline_ms": deadline, "corridors": reviews, "roads": roads}
     if region:
         report["region"] = {"region_id": region.region_id, **reviews.pop(region.region_id)}
     return report
