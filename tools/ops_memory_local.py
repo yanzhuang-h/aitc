@@ -20,8 +20,10 @@ class _LocalQueries(HttpRuntimeServer):
                 if not super().parse_request():
                     return False
                 # 原服务接受任意路径上报数据。必须在分派之前拒绝其他方法和路径。
+                if self.command == "GET" and self.path in ("/ops", "/api/agent/observability"):
+                    return True
                 if self.command != "POST" or self.path != "/api/agent/query":
-                    self._send_json(404, {"error": "本地只开放 POST /api/agent/query"})
+                    self._send_json(404, {"error": "本地仅开放只读查询与观测"})
                     return False
                 if authorize(self.headers) is None:
                     self._send_json(401, {"error": "需要有效的本机令牌"})
@@ -101,7 +103,7 @@ def main():
     os.umask(0o077)
     try:
         with local_server(**vars(args)) as server:
-            print("仅本机可用 http://%s:%s/api/agent/query" % server.address, flush=True)
+            print("本机总控观测 http://%s:%s/ops" % server.address, flush=True)
             Event().wait()
     except KeyboardInterrupt:
         pass

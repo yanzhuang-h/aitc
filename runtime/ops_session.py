@@ -47,7 +47,8 @@ def local_session(*, archive: Path, db: Path, ttl_seconds: int, token_env: str):
                 tables = {row[0] for row in con.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         except sqlite3.Error:
             raise ValueError("不能读取本机会话库") from None
-        if tables and tables != {"conversations", "turns", "digests"}:
+        base = {"conversations", "turns", "digests"}
+        if tables and tables not in (base, base | {"remembered"}):
             raise ValueError("禁止将其他数据库用作会话库")
     return OpsMemory(db, ttl_seconds=ttl_seconds), authorize
 
