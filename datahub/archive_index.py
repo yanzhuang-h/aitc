@@ -2,6 +2,7 @@
 
 from contextlib import closing
 from hashlib import sha256
+from importlib import import_module
 import json
 import os
 from pathlib import Path
@@ -25,7 +26,7 @@ def _version(target: Path, stat: os.stat_result) -> str:
 
 
 def build_positions(source: Path, index_dir: Path, populate) -> int:
-    import sqlite3
+    sqlite3 = import_module("sqlite3")
 
     target = _target(source, index_dir)
     index_dir.mkdir(parents=True, exist_ok=True)
@@ -48,7 +49,7 @@ def lookup_positions(source, directory, sql, args, *, kind=None, max_hits=MAX_HI
         return None
     # 部分精简 Python 未编译 SQLite。查询仍可逐行读取，不影响总控启动。
     try:
-        import sqlite3
+        sqlite3 = import_module("sqlite3")
     except ImportError:
         return None
     try:
@@ -196,7 +197,7 @@ def index_status(source, kind):
     if not directory:
         return dict(result, state="disabled")
     try:
-        import sqlite3
+        sqlite3 = import_module("sqlite3")
     except ImportError:
         return dict(result, state="sqlite_unavailable")
     try:

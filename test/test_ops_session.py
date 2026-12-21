@@ -5,6 +5,7 @@ from datetime import datetime
 from http.client import HTTPConnection
 import json
 import os
+import sys
 from pathlib import Path
 from secrets import token_hex
 from tempfile import TemporaryDirectory
@@ -45,6 +46,11 @@ class DevSessionTests(unittest.TestCase):
                         trace_id="D1", batch_id="B1", status="published")
         (self.archive / "2026-11-25_send.txt").write_text(json.dumps(send) + "\n")
         (self.archive / "server.log").write_text(json.dumps(decision) + "\n")
+
+    def test_missing_sqlite_disables_only_the_optional_session(self):
+        with patch.dict(sys.modules, {"sqlite3": None}):
+            self.assertEqual(dev_session("127.0.0.1"), (None, None))
+        self.assertFalse(self.db.exists())
 
     @contextmanager
     def service(self):

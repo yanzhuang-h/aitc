@@ -2,6 +2,7 @@
 
 from contextlib import closing, contextmanager
 from hashlib import sha256
+from importlib import import_module
 import json
 import logging
 import math
@@ -189,7 +190,8 @@ class OpsMemory:
     @contextmanager
     def _db(self, *, write=False):
         try:
-            import sqlite3
+            # 显式走 Python 导入语义，模块不可用时编译版也抛出 ImportError。
+            sqlite3 = import_module("sqlite3")
         except ImportError:
             raise MemoryUnavailable() from None
         # 回滚日志模式下提交也可能阻塞读。只串行化短事务，工具查询和整理计算均在锁外。

@@ -76,7 +76,11 @@ WRAPPER_TEMPLATE = '''"""入口包装：实现已编译为 {impl}。
 import sys
 from pathlib import Path
 
-_ROOT = Path(__file__).resolve().parents[{depth}]
+_ENTRY = Path(__file__).resolve()
+_ROOT = _ENTRY.parents[{depth}]
+# 直接执行脚本时去掉入口子目录，避免 agents/tools.so 遮蔽项目的 tools 包。
+if __name__ == "__main__" and sys.path and sys.path[0] == str(_ENTRY.parent):
+    sys.path.pop(0)
 if str(_ROOT) not in sys.path:
     sys.path.insert(0, str(_ROOT))
 
