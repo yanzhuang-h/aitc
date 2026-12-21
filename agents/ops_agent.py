@@ -11,7 +11,7 @@ from app.core.models import ToolResponse
 from app.core.tool_registry import ToolRegistry
 from datahub.flow_index import FLOW_ID
 from models import ModelRequest, as_model_gateway
-from .observation_queries import LATEST, GENERATED, SENT, PASSAGES, MEMBER
+from .observation_queries import LATEST, GENERATED, SENT, PASSAGES, MEMBER, LEARNING
 from .ops_routing import (
     DIAGNOSTICS, ORDERED, SEND, WHY, WAVE, QueryTurn, linked_send_batch, missing_fields, report_kinds,
     resolve_query, tool_arguments, validate_request,
@@ -130,6 +130,8 @@ def _link_evidence(name, data, scope):
 def _trace_batch(data):
     """请求条件只记录在工具参数中。前 12 组发送可能都是同一批重发。"""
     status = data.get("status")
+    if data.get("decision_batch_id"):
+        return data["decision_batch_id"]
     if status == "sent":
         return data.get("batch_id") or linked_send_batch(data)
     if status in ("located", "published", "included", "excluded") or (data.get("decision") or {}).get("trace_id"):
@@ -188,7 +190,7 @@ class OpsAgent:
                 ),
                 cross_id=args.get("cross_id"),
                 batch_id=_trace_batch(data),
-                decision_trace_id=(data.get("decision") or {}).get("trace_id"),
+                decision_trace_id=data.get("decision_trace_id") or (data.get("decision") or {}).get("trace_id"),
             ):
                 pass
             result.setdefault("meta", {})["trace"] = trace
@@ -211,7 +213,7 @@ class OpsAgent:
                 result_status=data.get("status"),
                 sources=data.get("sources", {}),
                 batch_id=_trace_batch(data),
-                decision_trace_id=(data.get("decision") or {}).get("trace_id"),
+                decision_trace_id=data.get("decision_trace_id") or (data.get("decision") or {}).get("trace_id"),
             )
             result.setdefault("meta", {})["summary_source"] = "tool"
             if result["status"] != "ok":
@@ -239,6 +241,8 @@ class OpsAgent:
             # 首次查询必须保留用户给的筛选条件。续查只能用同轮事实，不拼接两个独立的“最新”。
             choices = {}
             for name, spec in specs.items():
+                if name == LEARNING and (history or "time" in args):
+                    continue  # 不能把上一工具定位的配时日期当作经验的学习来源日。
                 if name in history or (history and name in (LATEST, GENERATED, SENT)):
                     continue
                 if not history and "time" in args:
@@ -343,7 +347,7 @@ class OpsAgent:
             if len(history) >= MAX_TOOL_CALLS:
                 stop_reason = "tool_limit"
                 return
-            if name in (LATEST, GENERATED, MEMBER, WAVE):
+            if name in (LATEST, GENERATED, MEMBER, WAVE, LEARNING):
                 # 终点工具直接交付，报文内容、来源路径和原始标识无需发给模型。
                 stop_reason = "terminal_tool"
                 return
