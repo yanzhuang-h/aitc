@@ -6,8 +6,10 @@ from typing import Any, Callable
 
 from apscheduler.schedulers.background import BackgroundScheduler
 
+from infra.logging import LoggingMixin
 
-class PredictionScheduler:
+
+class PredictionScheduler(LoggingMixin):
     """统一管理流量与排队预测任务，不参与预测算法实现。"""
 
     def __init__(
@@ -33,24 +35,11 @@ class PredictionScheduler:
         if self._scheduler is not None:
             return
         scheduler = self.scheduler_factory(timezone="Asia/Shanghai")
-        scheduler.add_job(
-            self.flow_job,
-            "cron",
-            hour=self.hour,
-            minute=self.minute,
-            misfire_grace_time=300,
-            id="flow_prediction",
-            replace_existing=True,
-        )
-        scheduler.add_job(
-            self.queue_job,
-            "cron",
-            hour=self.hour,
-            minute=self.minute,
-            misfire_grace_time=300,
-            id="queue_prediction",
-            replace_existing=True,
-        )
+        for name, job in (("flow_prediction", self.flow_job), ("queue_prediction", self.queue_job)):
+            scheduler.add_job(
+                job, "cron", hour=self.hour, minute=self.minute,
+                misfire_grace_time=300, id=name, replace_existing=True,
+            )
         scheduler.start()
         self._scheduler = scheduler
         self._info("预测任务调度器已启动")
@@ -62,7 +51,3 @@ class PredictionScheduler:
         self._scheduler.shutdown(wait=False)
         self._scheduler = None
         self._info("预测任务调度器已停止")
-
-    def _info(self, message: str) -> None:
-        if self.logger is not None:
-            self.logger.info(message)

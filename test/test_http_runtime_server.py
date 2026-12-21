@@ -1,6 +1,7 @@
 import http.client
 import json
 import unittest
+from unittest.mock import Mock
 
 from runtime import HttpRuntimeServer
 
@@ -140,6 +141,29 @@ class HttpRuntimeServerTest(unittest.TestCase):
         payload = json.loads(response.read().decode("utf-8"))
         connection.close()
         return response.status, payload
+
+    def test_start_and_stop_are_repeatable_and_release_listener(self):
+        first = self.server.address
+        self.server.start()
+        self.assertEqual(self.server.address, first)
+        self.server.stop()
+        self.server.stop()
+        self.server.port = first[1]
+        self.server.start()
+        self.assertEqual(self.server.address, first)
+        self.assertEqual(self._request("GET", "/health")[0], 200)
+
+    def test_diagnostic_query_string_does_not_weaken_cache_or_log_policy(self):
+        self.server.logger = Mock()
+        client = http.client.HTTPConnection(*self.server.address, timeout=2)
+        self.addCleanup(client.close)
+        client.request("POST", "/api/agent/query?marker=fixture-private", body=b"{}")
+        with client.getresponse() as response:
+            self.assertEqual(response.getheader("Cache-Control"), "no-store")
+            response.read()
+        logs = str(self.server.logger.info.call_args_list)
+        self.assertIn("/api/agent/query", logs)
+        self.assertNotIn("fixture-private", logs)
 
     def test_post_ingests_radar_payload(self):
         status, payload = self._request("POST", "/radar", json.dumps({"deviceNo": "d1"}))

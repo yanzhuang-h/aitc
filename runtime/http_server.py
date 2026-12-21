@@ -17,6 +17,8 @@ from infra.logging import LoggingMixin
 
 _USAGE_PATHS = {"/api/agent/usage": False, "/api/agent/usage/details": True}
 
+_PRIVATE_PATHS = {"/ops", "/api/agent/observability", "/api/agent/query", *_USAGE_PATHS}
+
 CONFIG_PATH_PREFIXES = (
     "/road_info",
     "/cross_info",
@@ -101,9 +103,7 @@ class HttpRuntimeServer(LoggingMixin):
                 logger=logger,
             )
         self.agent_harness = agent_harness
-        self._stop_event = threading.Event()
         self._server: ThreadingHTTPServer | None = None
-        self._thread: threading.Thread | None = None
         self._frontend_dir = Path(__file__).resolve().parent.parent / "web"
 
     @property
@@ -117,11 +117,13 @@ class HttpRuntimeServer(LoggingMixin):
         """在后台线程启动 HTTP 服务。"""
         if self._server is not None:
             return
-        self._stop_event.clear()
-        self._server = ThreadingHTTPServer((self.host, self.port), self._build_handler())
-        self._server.timeout = 1.0
-        self._thread = threading.Thread(target=self._serve, daemon=True)
-        self._thread.start()
+        server = ThreadingHTTPServer((self.host, self.port), self._build_handler())
+        try:
+            threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.1}, daemon=True).start()
+        except RuntimeError:
+            server.server_close()
+            raise
+        self._server = server
         if self._ops_memory is not None:
             try:
                 self._ops_memory.start()
@@ -131,25 +133,13 @@ class HttpRuntimeServer(LoggingMixin):
         self._info("HTTP server started on %s:%s", *self.address)
 
     def stop(self) -> None:
-        self._stop_event.set()
         if self._server is not None:
+            # shutdown 等待监听循环退出，必须由监听线程之外的调用方发起。
+            self._server.shutdown()
             self._server.server_close()
-        if self._thread is not None:
-            self._thread.join(timeout=2)
-        self._server = None
-        self._thread = None
+            self._server = None
         if self._ops_memory is not None:
             self._ops_memory.close()
-
-    def _serve(self) -> None:
-        assert self._server is not None
-        while not self._stop_event.is_set():
-            try:
-                self._server.handle_request()
-            except OSError:
-                if not self._stop_event.is_set():
-                    self._error("HTTP 服务请求处理失败", exc_info=True)
-                break
 
     def _build_handler(self):
         runtime_server = self
@@ -169,7 +159,7 @@ class HttpRuntimeServer(LoggingMixin):
                 super().send_header(keyword, value)
 
             def end_headers(self):
-                if getattr(self, "path", "") in ("/ops", "/api/agent/observability", "/api/agent/query"):
+                if self._log_path() in _PRIVATE_PATHS:
                     self.send_header("Cache-Control", "no-store")
                 for header, value in runtime_server._SECURITY_HEADERS.items():
                     self.send_header(header, value)
@@ -502,10 +492,8 @@ class HttpRuntimeServer(LoggingMixin):
             def _send_json(self, status_code: int, payload: dict[str, Any]) -> None:
                 body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
                 self.send_response(status_code)
-                if urlparse(self.path).path in _USAGE_PATHS:
-                    self.send_header("Cache-Control", "no-store")
-                    if status_code == 405:
-                        self.send_header("Allow", "GET")
+                if status_code == 405 and urlparse(self.path).path in _USAGE_PATHS:
+                    self.send_header("Allow", "GET")
                 self.send_header("Content-Type", "application/json")
                 self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
@@ -520,8 +508,9 @@ class HttpRuntimeServer(LoggingMixin):
                 self.wfile.write(body)
 
             def _log_path(self):
-                path = urlparse(self.path).path
-                return path if path in _USAGE_PATHS else self.path
+                target = getattr(self, "path", "")
+                path = urlparse(target).path
+                return path if path in _PRIVATE_PATHS else target
 
             def log_message(self, format, *args):
                 message = format % args
