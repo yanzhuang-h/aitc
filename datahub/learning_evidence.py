@@ -158,12 +158,16 @@ def _reason(out, report, pool, item):
             return _LEARNING_LABELS[item["learning_status"]]
         if item["qualified_samples"] == 0:
             return "该路口没有达标样本"
-        if item["covered"] is None and status and status.startswith("completed") and not (
-            status == "completed_pool_updated_no_table_change"
-            and any(k.startswith(road + "/") for k in pool.get("compression", {}).get("lane_cells", {}))
-        ):
-            out["missing"].append("单口学习记录")
-            return "仅有全局状态，无法确定该路口处理情况"
+        if item["covered"] is None:
+            # 采样前整批跳过时，重建或缺配置的结论只适用于上面已核对过的名单。
+            scoped_skip = status in ("skipped_chronological_rebuild", "skipped_missing_cross_configuration")
+            has_cells = status == "completed_pool_updated_no_table_change" and any(
+                k.startswith(road + "/") for k in pool.get("compression", {}).get("lane_cells", {})
+            )
+            if scoped_skip or (status and status.startswith("completed") and not has_cells):
+                out["requires_chronological_rebuild"] = None
+                out["missing"].append("单口学习记录")
+                return "仅有全局状态，无法确定该路口处理情况"
     if status == "completed_pool_updated_no_table_change":
         if road and "table_update_road_ids" in report and road not in report["table_update_road_ids"]:
             return "该路口仅采样，不在本轮更新范围"

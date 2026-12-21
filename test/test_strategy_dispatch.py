@@ -95,6 +95,35 @@ class StrategyDispatchTest(TestCase):
         self.clock.return_value = self.now
         self.assertEqual(self.review(scheduler)["roads"]["B"]["choice"], "compare_green_wave")
 
+    def test_expiry_during_safety_review_precedes_conflict_resolution(self):
+        from safety.coordination import check_advice
+
+        scheduler = SynergyScheduler(self.wave, region_controller=self.region_provider())
+
+        def check_then_advance(entry, *args, **kwargs):
+            checked = check_advice(entry, *args, **kwargs)
+            if kwargs["wave_road"] is None and entry is self.batch["roads"]["B"]:
+                self.clock.return_value = self.now + elapsed
+            return checked
+
+        # 两份建议都在采集时刻返回。区域在 2s 到期，整批在 3s 截止。
+        for elapsed, wave_issue, region_issue in (
+            (1999, "strategy_conflict", "strategy_conflict"),
+            (2000, None, "recommendation_expired"),
+            (3000, "deadline_elapsed", "deadline_elapsed"),
+        ):
+            with (self.subTest(elapsed=elapsed),
+                  patch("control.dispatch.scheduler.Thread.start", new=lambda thread: thread.run()),
+                  patch("control.dispatch.coordination_shadow.check_advice", side_effect=check_then_advance)):
+                self.clock.return_value = self.now
+                report = self.review(scheduler, region=self.region, timeout_ms=3000)
+                self.assertEqual({i["reason"] for i in report["region"]["issues"]}, {region_issue})
+                if wave_issue:
+                    self.assert_retained(report, wave_issue)
+                else:
+                    self.assertEqual({r["choice"] for r in report["roads"].values()}, {"compare_green_wave"})
+                self.assertEqual(report["as_of_ms"], self.now + elapsed)
+
     def test_same_millisecond_conflict_and_newer_feedback_hold_both_groups(self):
         scheduler = SynergyScheduler(self.wave, region_controller=self.region_provider())
         history = self.batch["roads"]["B"]["feedback"]["history"]

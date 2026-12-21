@@ -18,7 +18,9 @@ printf '%s' "$AITC_OPS_LOCAL_TOKEN" | clip.exe
 
 **观测接口** `GET /api/agent/observability` 仅允许回环连接并校验同一宿主的 Bearer 令牌。进程最多保留 200 条绑定查询，按调用身份筛选。包含查询标识、已确认的决策标识、状态、步骤耗时、已知用量、缺用量轮次和降级记录。没有请求原文、报文或回答。重启清空。页面的查询区单独调用原有诊断接口。刷新成功的查询不会重新执行工具。面板不统计未绑定请求，模型用量的全量对账沿用原有用量接口。
 
-**评测口径** `AITC_OPS_EVAL_DIR` 只允许宿主指定。读其中的 latest.json 和 live/latest.json 的汇总字段，标记代码版本和题集摘要，缺报告时不补零。原 60 题和模型子集不变。新增回归独立运行，见 test/test_ops_monitor.py。15 个自然语言案例中，前两个使用同一张运维终端照片重建的字段子集，保留全池候选数和两个示例路口。其余为隔离异常或边界场景。均不充当生产日记录。
+**评测口径** `AITC_OPS_EVAL_DIR` 只允许宿主指定。分别读取基础、loop 续查、multi 多目标三组目录中的 latest.json 和 live/latest.json 汇总字段，标记代码版本和题集摘要，缺报告时不补零。原 60 题和模型子集不变。新增回归独立运行，见 test/test_ops_monitor.py。15 个自然语言案例中，前两个使用同一张运维终端照片重建的字段子集，保留全池候选数和两个示例路口。其余为隔离异常或边界场景。均不充当生产日记录。
+
+在面板中选中查询，可核对每次工具返回的批次、决策标识和证据状态。模型步骤展示系统指令 SHA-256、当次加载的 Skill 片段、选择的动作与降级原因。整轮未完成时另列待查工具。工具执行成功且证据不足可以同时成立。三组评测各自展示离线和实测结果，实测子集与离线题重合，不能合计独立案例数。
 
 ## 直查与连续调查
 
@@ -48,6 +50,8 @@ printf '%s' "$AITC_OPS_LOCAL_TOKEN" | clip.exe
 
     .venv/bin/python -m tools.eval_ops_agent --multi --output "$AITC_OPS_EVAL_DIR"
     .venv/bin/python -m tools.eval_ops_agent --multi --live --output "$AITC_OPS_EVAL_DIR"
+
+日任务因部分路口需要重建或缺配置而整批跳过，只向名单中的路口归因。没有单口依据时查询返回 `partial`，`requires_chronological_rebuild` 为 `null`，并保留全池状态和其他待重建路口数量。
 
 ## 工具契约
 

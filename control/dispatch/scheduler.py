@@ -100,7 +100,7 @@ class SynergyScheduler:
             return arbitrate_shadow(batch, {corridor.corridor_id: corridor}, results, {
                 "as_of_ms": _now_ms(), "deadline_ms": deadline_ms, "received_at_ms": arrivals,
                 "decisions": decisions, "flow_control_final": finals,
-            }, region=region)
+            }, region=region, clock_ms=_now_ms)
 
         def skip(key, kind, scope, reason):
             results[key] = {

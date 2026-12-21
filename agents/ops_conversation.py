@@ -3,7 +3,7 @@
 import re
 
 from app.core.models import ToolResponse
-from .ops_routing import SEND, WHY, WAVE, QueryTurn, linked_send_batch
+from .ops_routing import SEND, WHY, WAVE, QueryTurn, linked_send_batch, verified_round
 from .observation_queries import GENERATED, LATEST, LEARNING, MEMBER, PASSAGES, SENT
 from .ops_memory import MemoryConflict, MemoryNotFound, MemoryUnavailable
 from .ops_trace import query_trace, step
@@ -30,8 +30,9 @@ def _record(result, previous, turn: QueryTurn):
         return record
     # 末步可能只查到学习记录缺档。保留前序工具已核实的定位条件，不把它当成末步证据。
     anchor = result.get("meta", {}).get("round_anchor")
-    if not anchor and name == LEARNING and "batch_id" in turn.route.get("inherited", ()):
-        anchor = previous.get("round_anchor")
+    if not anchor and name in (LEARNING, WAVE) and (turn.route.get("choice_index")
+                                                  or "batch_id" in turn.route.get("inherited", ())):
+        anchor = verified_round(previous, turn.route.get("choice_index"))
     if (name in (LEARNING, WAVE) and status not in ("ambiguous", "clarify") and isinstance(anchor, dict)
             and all(args.get(k) and args[k] == anchor.get(k) for k in ("cross_id", "date", "batch_id"))):
         record["round_anchor"] = anchor

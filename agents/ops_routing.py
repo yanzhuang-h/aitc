@@ -209,6 +209,8 @@ _SCOPE_SWITCH = re.compile(
     r"(?:换[到成为]?|另外?|别的|其他|其它|不同|隔壁|相邻|[上下]游|(?<!一)[上下前后])"
     r"\s*的?[一几]?[个处条]?(?:路口|口|交叉口|批|轮|日期|天|时段|时间|时刻|周期)"
     r"|(?:[零〇一二两三四五六七八九十半几\d]+)\s*(?:分钟|小时|天|秒|个?周期)(?:以|之)?[前后]"
+    r"|[零〇一二两三四五六七八九十0-9]+\s*秒\s*(?:那轮|这轮|的记录|那批|这批)"
+    r"|(?:不是|并非|不要|别用|不用)\s*(?:本|同|该|这|那|当|此)一?个?(?:批|轮|口|路口|时段)"
     r"|排除|除去|除外|以外|之外|除了?.{1,12}外"
     r"|(?:不(?:用|要)?|别)(?:查|看|用|选|含|包括|算)(?:本|同|该|这|那|当|此)一?个?(?:批|轮|口|路口|时段)"
 )
@@ -377,8 +379,35 @@ def _choose_round(previous, text, args, name, body, route):
     return name or previous["tool"]
 
 
+def verified_round(previous, choice_index=None):
+    """仅从已确认的轮次取定位条件。学习日记录里的查询参数不能自行建立关联。"""
+    if previous.get("round_anchor"):
+        return previous["round_anchor"]
+    anchor = {k: previous.get(k) for k in ("cross_id", "date", "time", "batch_id")}
+    if choice_index:
+        # 已由 _choose_round 唯一选定。沿用原分钟和选中批次，决策与发送可在不同秒。
+        item = previous["alternatives"][choice_index - 1]
+        anchor["batch_id"] = item.get("batch_id") if isinstance(item, dict) else item
+    elif previous.get("tool") not in (SEND, SENT, WHY, WAVE):
+        return None
+    elif previous.get("send_time"):
+        anchor["time"] = previous["send_time"]
+    # 会话入库时已剔除歧义、解析失败及缺证记录中未核实的批次。
+    return anchor if all(anchor.values()) else None
+
+
 def _follow_up(previous, text, args, name, route):
     """明确切换范围时绝不继承上一批的标识。"""
+    if not name and not {"cross_id", "date", "time"} <= args.keys() and (ordered := ORDERED.search(text)):
+        # 复用同轮定位，不给“最近一次”、学习来源日或其他独立问题加过滤条件。
+        if (_ROUND_REFERENCE.search(text[:ordered.end("first")])
+                and diagnostic_intent(ordered["first"]) in DataQueryTools.ROUND_TOOLS):
+            anchor = verified_round(previous)
+            if (not anchor or _switches_round(text, anchor["batch_id"])
+                    or any(anchor.get(k) != v for k, v in args.items())):
+                return "请明确指定同一路口和配时轮次，再分步查证。"
+            args.update(anchor)
+        return
     road = previous.get("cross_id")
     if not road or not name or args.get("cross_id", road) != road:
         return
@@ -565,7 +594,7 @@ def resolve_query(body, known, previous, model_available, route):
     except ValueError:
         args, prompt = {}, "请核对北京时间的日期和时刻。"
     explicit = args.pop("all_roads", None)
-    if not known and previous.get("tool") == LEARNING and (
+    if not known and previous.get("tool") == LEARNING and not ORDERED.search(text) and (
         (name is None and (args.get("review_id") or args.get("batch_id")))
         or (name == WHY and re.fullmatch(r"(?:为什么|为何|那为什么)[？? ]*", text))
     ):

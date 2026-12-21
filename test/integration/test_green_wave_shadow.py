@@ -252,6 +252,26 @@ class GreenWaveShadowTests(TestCase):
         self.assertIn({"road": "1700125", "reason": "phase_1_out_of_bounds"}, review["issues"])
         self.assertTrue(all(r["choice"] == "retain_original_path" for r in event["roads"].values()))
 
+    def test_wave_expiring_during_review_keeps_published_frames_and_permits(self):
+        from safety.coordination import check_advice
+
+        baseline = self.run_batch(enabled=False)[:2]
+
+        def expire_during_check(*args, **kwargs):
+            checked = check_advice(*args, **kwargs)
+            clock.return_value = kwargs["expires"]
+            return checked
+
+        with (patch("control.dispatch.scheduler._now_ms", return_value=FIXED_TIME * 1000) as clock,
+              patch("control.dispatch.coordination_shadow.check_advice", side_effect=expire_during_check)):
+            frames, permits, event = self.run_batch()
+        self.assertEqual((frames, permits), baseline)
+        report = event["corridors"]["fixture"]
+        self.assertLess(report["received_at_ms"], report["valid_until_ms"])
+        self.assertEqual(event["as_of_ms"], report["valid_until_ms"])
+        self.assertEqual(report["issues"], [{"reason": "recommendation_expired"}])
+        self.assertTrue(all(r["choice"] == "retain_original_path" for r in event["roads"].values()))
+
     def test_failure_retains_original_results(self):
         baseline = self.run_batch(enabled=False)
         frames, permits, event = self.run_batch(failure=True)

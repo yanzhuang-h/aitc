@@ -690,6 +690,77 @@ class OpsMemoryHTTPTests(unittest.TestCase):
         result = self.post("这轮发了什么？", memory=self.resume(reply))
         self.assertEqual(result["data"]["sent"][0]["greens"], [28, 53])
 
+    def test_direct_learning_preserves_verified_round_for_fresh_lookup(self):
+        # 三次独立 HTTP 请求，经验明细不全也不应丢掉已确认的发送批次。
+        for first in (self.first, lambda: self.post(f"{self.road} 最近一次实际发了什么", memory={"new": True}),
+                      lambda: self.post(f"{self.road} {self.day} 08:00 为什么这么发", memory={"new": True})):
+            answer = self.post("同批经验是否改变绿时", memory=self.resume(first()))
+            self.assertEqual(answer["data"]["decision_batch_id"], "B1")
+            self.send(48, "B2")
+            answer = self.post("那这轮为什么这么发？", memory=self.resume(answer))
+            self.assertEqual(answer["data"]["status"], "located", answer["summary"])
+            self.assertEqual(answer["data"]["decision"]["trace_id"], "D1")
+            self.assertEqual(answer["data"]["batch_id"], "B1")
+            self.assertFalse(any(s["name"].startswith("model.") for s in answer["meta"]["trace"]["steps"]))
+            self.sendfile.unlink()
+            self.send(14, "B1")
+
+    def test_direct_learning_missing_record_keeps_only_locator(self):
+        self.trace.unlink()
+        learning = self.post("这批经验是否影响绿时？", memory=self.resume(self.first()))
+        self.assertEqual(learning["data"]["status"], "missing")
+        self.sendfile.unlink()
+        again = self.post("这轮实际发了什么", memory=self.resume(learning))
+        self.assertEqual(again["data"]["status"], "file_missing", again["summary"])
+        self.assertFalse(again["data"].get("sent"))
+        self.assertNotIn("[28, 53]", again["summary"])
+
+    def test_learning_after_choosing_a_round_keeps_just_that_batch(self):
+        self.send(48, "B2")
+        for choice, expected in (("第一轮", "B1"), ("第二轮", "B2")):
+            prompt = self.post("这批经验有影响吗", memory=self.resume(self.first()))
+            self.assertEqual(prompt["data"]["status"], "clarify")
+            picked = self.post(choice, memory=self.resume(prompt))
+            reply = self.post("这轮实际发了什么", memory=self.resume(picked))
+            self.assertEqual([s["batch_id"] for s in reply["data"]["sent"]], [expected])
+
+    def test_ordered_followup_uses_verified_batch_and_only_allowed_tools(self):
+        from tools.eval_ops_agent import ScriptedProvider, WHY, LEARNING
+        from models import ModelGateway
+
+        agent = self.server.agent_harness.ops_agent
+        agent.gateway = ModelGateway(ScriptedProvider([WHY, "learning"], "stub"))
+        agent.backup = None
+        first = self.first()
+        self.send(43, "B2")
+        question = "这轮先查为什么这么发，再查同批经验是否影响绿时"
+        result = self.post(question, memory=self.resume(first))
+        steps = result["meta"]["trace"]["steps"]
+        calls = [s for s in steps if s["name"] == "tool"]
+        self.assertEqual([s["tool"] for s in calls], [WHY, LEARNING], result["summary"])
+        self.assertEqual([s["arguments"]["batch_id"] for s in calls], ["B1", "B1"])
+        self.assertEqual(result["data"]["decision_trace_id"], "D1")
+        self.assertIn("learning", [s.get("skill_section") for s in steps])
+        agent.gateway = ModelGateway(ScriptedProvider([WHY, "learning"], "stub"))
+        again = self.post("批次 B1 " + question, memory=self.resume(result))
+        self.assertEqual([s["tool"] for s in again["meta"]["trace"]["steps"] if s["name"] == "tool"],
+                         [WHY, LEARNING])
+        for conflict in ("另一个路口", "1700036", "2026-11-26", "批次 B2", "下一轮", "今天", "08:01",
+                         "43 秒那轮", "不是这轮", "四十三秒那批"):
+            seed = self.post(f"{self.road} {self.day} 08:00:14 实际发了什么", memory={"new": True})
+            reply = self.post(conflict + "，" + question, memory=self.resume(seed))
+            self.assertEqual(reply["data"]["status"], "clarify")
+            self.assertFalse(any(s["name"] == "tool" or s["name"].startswith("model.")
+                                 for s in reply["meta"]["trace"]["steps"]))
+
+    def test_stage_duration_is_not_a_round_selector(self):
+        result = self.post("这轮为什么给了43秒", memory=self.resume(self.first()))
+        self.assertEqual(result["data"]["batch_id"], "B1")
+        for text in ("43秒那轮为什么这么发", "这轮先查为什么这么发，再查43秒那轮的经验是否影响绿时"):
+            answer = self.post(text, memory=self.resume(self.first()))
+            self.assertEqual(answer["data"]["status"], "clarify")
+            self.assertNotIn("B1", json.dumps(answer))
+
     def investigate_learning(self):
         from tools.eval_ops_agent import ScriptedProvider, SEND
         from models import ModelGateway

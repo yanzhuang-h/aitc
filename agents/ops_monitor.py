@@ -11,10 +11,13 @@ from threading import Lock
 
 from models.usage import BEIJING
 
+from .ops_prompts import TIMING_SKILL
+from .ops_routing import DIAGNOSTICS
+
 STEP_FIELDS = (
-    "name", "status", "elapsed_ms", "tool", "mode", "planner", "tool_call_id", "model", "role", "http_status",
+    "name", "status", "elapsed_ms", "mode", "planner", "model", "role", "http_status",
     "network_attempted", "breaker_state", "probe", "error", "action_error", "degradation",
-    "result_status", "stop_reason", "completion", "pending_tools", "summary_source", "run_status", "table_updated",
+    "result_status", "stop_reason", "completion", "summary_source", "run_status", "table_updated",
     "requires_chronological_rebuild", "source_count", "lookup_modes", "kind",
 )
 
@@ -45,6 +48,34 @@ def _identifier(value):
     return value if isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9_-]{1,128}", value) else None
 
 
+def _step_summary(event):
+    row = {k: event[k] for k in STEP_FIELDS if k in event and isinstance(event[k], (str, int, float, type(None)))}
+    tool = event.get("tool")
+    if isinstance(tool, str) and tool in DIAGNOSTICS:
+        row["tool"] = tool
+    if event["name"] == "tool":
+        # 只展示工具实际返回的定位信息，不能拿请求参数中的批次作证。
+        for key in ("tool_call_id", "batch_id", "decision_trace_id"):
+            if value := _identifier(event.get(key)):
+                row[key] = value
+    if event["name"] in ("model.select", "model.summary"):
+        digest = event.get("prompt_sha256")
+        if isinstance(digest, str) and re.fullmatch(r"[0-9a-f]{64}", digest):
+            row["prompt_sha256"] = digest
+    if event["name"] == "model.summary":
+        if event.get("skill") == TIMING_SKILL:
+            row["skill"] = TIMING_SKILL
+            if event.get("skill_section") in ("decision", "learning", "wave"):
+                row["skill_section"] = event["skill_section"]
+        elif event.get("skill_status") == "unavailable":
+            row["skill_status"] = "unavailable"
+        if event.get("action") in ("next", "order", "use_summary"):
+            row["action"] = event["action"]
+        if event.get("response_format") in ("prompt", "json_schema"):
+            row["response_format"] = event["response_format"]
+    return row
+
+
 class OpsMonitor:
     def __init__(self, evaluation_dir=None):
         self._rows = deque(maxlen=200)
@@ -56,8 +87,13 @@ class OpsMonitor:
         trace = meta.get("trace")
         if not trace or not trace.get("steps"):
             return
-        steps = trace["steps"]
-        final = steps[-1]
+        steps = [_step_summary(s) for s in trace["steps"]]
+        final = trace["steps"][-1]
+        pending = final.get("pending_tools")
+        if pending is None and final.get("completion") == "partial" and meta.get("pending_tool"):
+            pending = [meta["pending_tool"]]  # 旧版只在回复元数据中标明首项。
+        if isinstance(pending, list):
+            steps[-1]["pending_tools"] = [t for t in pending if isinstance(t, str) and t in DIAGNOSTICS]
         usage = trace.get("model_usage", {})
         row = dict(
             at=datetime.now(BEIJING).isoformat(timespec="seconds"),
@@ -66,12 +102,12 @@ class OpsMonitor:
             decision_trace_id=_identifier(final.get("decision_trace_id")),
             result=final.get("result_status"), summary_source=final.get("summary_source") or meta.get("summary_source"),
             memory_state=(meta.get("memory") or {}).get("state"),
-            tools=[s["tool"] for s in steps if s["name"] == "tool"],
+            tools=[s["tool"] for s in steps if s["name"] == "tool" and "tool" in s],
             calls=usage.get("calls"), tokens=usage.get("total_tokens"),
             degraded=final.get("completion") == "partial" or any(
                 s["status"] in ("skipped", "failed", "timeout") or s.get("degradation") for s in steps
             ),
-            steps=[{k: s[k] for k in STEP_FIELDS if k in s} for s in steps],
+            steps=steps,
         )
         with self._lock:
             self._rows.appendleft((scope, row))
@@ -82,8 +118,11 @@ class OpsMonitor:
         elapsed = sorted(row["elapsed_ms"] for row in rows)
         reports = {}
         if self._reports:
-            reports = {k: _evaluation(d / "latest.json") for k, d in (
-                ("offline", self._reports), ("live", self._reports / "live"))}
+            for suite in ("", "loop", "multi"):
+                folder = self._reports / suite
+                prefix = suite + "_" if suite else ""
+                reports[prefix + "offline"] = _evaluation(folder / "latest.json")
+                reports[prefix + "live"] = _evaluation(folder / "live" / "latest.json")
         return dict(
             capacity=self._rows.maxlen, traces=rows, evaluations=reports,
             stats=dict(queries=len(rows), degraded=sum(row["degraded"] for row in rows),
