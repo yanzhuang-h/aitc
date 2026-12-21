@@ -94,6 +94,33 @@ class LearningEvidenceTest(unittest.TestCase):
         self.assertEqual(self.query(None)["rebuild_required_roads"], [OTHER])
         self.assertEqual(self.query(None)["qualified_samples"], 23)
 
+    def test_skipped_run_only_attributes_reasons_to_listed_roads(self):
+        for status, field, reason in (
+            ("skipped_chronological_rebuild", "rebuild_required_roads", "顺序重建"),
+            ("skipped_missing_cross_configuration", "missing_crosses", "缺配置"),
+        ):
+            with self.subTest(status=status):
+                # 日任务在采样前退出时只有受影响路口名单，没有单口采样覆盖表。
+                self.run = {"source_date": DAY, "status": status, "pool_committed": False,
+                            "table_updated": False, field: [OTHER]}
+                self.pool(self.root)
+                result = self.query()
+                self.assertEqual(result["status"], "partial")
+                self.assertEqual(result["run_status"], status)
+                self.assertIn("单口学习记录", result["missing"])
+                self.assertIn("无法确定", result["reason"])
+                self.assertIsNone(result["requires_chronological_rebuild"])
+                self.assertNotIn(OTHER, json.dumps(result))
+                listed = self.query(OTHER)
+                self.assertEqual(listed["status"], "ok")
+                self.assertIn(reason, listed["reason"])
+                total = self.query(None)
+                self.assertEqual(total["status"], "ok")
+                if field == "rebuild_required_roads":
+                    self.assertTrue(listed["requires_chronological_rebuild"])
+                    self.assertEqual(result["other_rebuild_count"], 1)
+                    self.assertEqual(total["rebuild_required_roads"], [OTHER])
+
     def test_lane_threshold_requires_same_road_and_same_day_evidence(self):
         self.run.update(status="completed_pool_updated_no_table_change", minimum_sample_count=30)
         cells = {OTHER + "/L/30/0": {"decision": "insufficient_cumulative_samples", "sample_count": 1}}
@@ -126,6 +153,10 @@ class LearningEvidenceTest(unittest.TestCase):
 
     def test_legacy_record_and_uncovered_road_never_inherit_aggregate_count(self):
         self.run.pop("learning_coverage")
+        self.pool(self.root)
+        legacy = self.query()
+        self.assertEqual(legacy["status"], "partial")
+        self.assertIsNone(legacy["requires_chronological_rebuild"])
         self.run["target_road_ids"] = [ROAD]
         self.pool(self.root)
         self.assertIsNone(self.query()["qualified_samples"])
