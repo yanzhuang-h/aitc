@@ -711,6 +711,17 @@ def cleanup_test_leftovers(root: Path) -> None:
         shutil.rmtree(cache, ignore_errors=True)
 
 
+def _test_environment(root: Path) -> dict:
+    env = dict(os.environ, PYTHONPATH=str(root))
+    env.pop("PYTHONHOME", None)
+    # urllib 不将 127.* 识别为通配符。本机测试直连，保留其他地址的代理配置。
+    bypass = env.get("no_proxy", env.get("NO_PROXY", ""))
+    if bypass.strip() != "*":
+        bypass = (bypass + ",localhost,127.0.0.1,[::1]").lstrip(",")
+    env["no_proxy"] = env["NO_PROXY"] = bypass
+    return env
+
+
 def run_test_gate(root: Path) -> dict:
     """把仓库测试套件跑在编译产物上：只靠 import 冒烟发现不了语义差异。"""
     step("7/8 回归测试（编译产物）")
@@ -729,8 +740,7 @@ def run_test_gate(root: Path) -> dict:
     target = root / "test"
     shutil.rmtree(target, ignore_errors=True)
     shutil.copytree(tests_src, target)
-    env = dict(os.environ, PYTHONPATH=str(root))
-    env.pop("PYTHONHOME", None)
+    env = _test_environment(root)
     started = time.time()
     try:
         proc = subprocess.run(
