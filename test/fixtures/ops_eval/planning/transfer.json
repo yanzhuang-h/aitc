@@ -1,0 +1,101 @@
+[
+  {
+    "id": "transfer-1",
+    "setup": {
+      "question": "1900001 2026-11-25 08:00 实际下发的是哪套方案？",
+      "tools": [
+        "query_round_send"
+      ],
+      "args": [
+        {
+          "cross_id": "1900001",
+          "date": "2026-11-25",
+          "time": "08:00"
+        }
+      ],
+      "must": [
+        "08:00:14",
+        "21, 42"
+      ]
+    },
+    "question": "刚才那一批为什么这样发？",
+    "tools": [
+      "diagnose_round"
+    ],
+    "args": [
+      {
+        "cross_id": "1900001",
+        "date": "2026-11-25",
+        "time": "08:00:14",
+        "batch_id": "B1"
+      }
+    ],
+    "must": [
+      "21, 42",
+      "缺少本轮决策证据"
+    ],
+    "insufficient": true
+  },
+  {
+    "id": "transfer-2",
+    "question": "1900001 2026-11-25 08:00 先查这轮实际发了什么，再分析同一批的配时原因。",
+    "tools": [
+      "query_round_send",
+      "diagnose_round"
+    ],
+    "args": [
+      {
+        "cross_id": "1900001",
+        "date": "2026-11-25",
+        "time": "08:00"
+      },
+      {
+        "cross_id": "1900001",
+        "date": "2026-11-25",
+        "time": "08:00",
+        "batch_id": "B1"
+      }
+    ],
+    "must": [
+      "21, 42",
+      "缺少本轮决策证据"
+    ],
+    "insufficient": true
+  },
+  {
+    "id": "transfer-3",
+    "question": "1900001 2026-11-25 08:03 当时这一轮有推送记录吗？",
+    "tools": [
+      "query_round_send"
+    ],
+    "args": [
+      {
+        "cross_id": "1900001",
+        "date": "2026-11-25",
+        "time": "08:03"
+      }
+    ],
+    "must": [
+      "已读取发送日志",
+      "未找到匹配记录"
+    ]
+  },
+  {
+    "id": "transfer-4",
+    "question": "1900001 2026-11-25 08:01 至 08:02 有车通过吗？",
+    "tools": [
+      "query_flow_passages"
+    ],
+    "args": [
+      {
+        "cross_id": "1900001",
+        "date": "2026-11-25",
+        "time": "08:01"
+      }
+    ],
+    "must": [
+      "1 条",
+      "08:01:07"
+    ]
+  }
+]

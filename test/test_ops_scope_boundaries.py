@@ -2,7 +2,7 @@
 
 import unittest
 
-from agents.ops_routing import ORDERED
+from agents.ops_legacy import ORDERED
 from test import test_ops_evidence_loop as loop
 
 

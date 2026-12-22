@@ -117,6 +117,7 @@ class HttpRuntimeServerTest(unittest.TestCase):
         self.control_process_agent = _ControlProcessAgent()
         self.qwen_tool_router_agent = _QwenToolRouterAgent()
         self.server = HttpRuntimeServer(
+            ops_planning=False,  # 旧版自然语言入口对照
             host="127.0.0.1",
             port=0,
             ingestor=self.ingestor,

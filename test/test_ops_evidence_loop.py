@@ -50,6 +50,7 @@ class EvidenceLoopTests(unittest.TestCase):
         self.provider = MockProvider()
         self.legacy = Mock()
         self.server = HttpRuntimeServer(
+            ops_planning=False,  # 旧版自然语言入口对照
             host="127.0.0.1", port=0, ingestor=None, config_service=None, query_service=service,
             qwen_tool_router_agent=SimpleNamespace(model_gateway=ModelGateway(self.provider), run=self.legacy),
         )

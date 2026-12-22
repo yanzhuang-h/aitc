@@ -1,4 +1,4 @@
-"""常驻服务实际装配。只启动回环 HTTP，配时和发送任务不启动。"""
+"""常驻服务的旧版会话基线。只启动回环 HTTP，配时和发送任务不启动。"""
 
 from contextlib import contextmanager
 from datetime import datetime
@@ -55,6 +55,7 @@ class DevSessionTests(unittest.TestCase):
     @contextmanager
     def service(self):
         with acceptance_application() as (app, _):
+            app.http_server.agent_harness.ops_agent.planning = False
             app.http_server.port = 0
             app.http_server.start()
             yield app.http_server
@@ -78,12 +79,36 @@ class DevSessionTests(unittest.TestCase):
         finally:
             client.close()
 
+    def test_new_planner_and_pending_approval_leave_traffic_outputs_unchanged(self):
+        from models import ModelGateway
+        from models.providers import MockProvider
+        from models.schemas import ModelResponse
+
+        outputs = []
+        for mode in ("idle", "unbound", "planning"):
+            with isolated_runtime(), acceptance_application() as (app, _):
+                server = app.http_server
+                server.port = 0
+                server.start()
+                agent = server.agent_harness.ops_agent
+                self.assertTrue(agent.planning)
+                agent.gateway = ModelGateway(MockProvider([ModelResponse(content='{"goals":["query_round_send"]}')]))
+                if mode != "idle":
+                    result = self.ask(server, self.first, [] if mode == "unbound" else None)
+                    self.assertEqual(result["data"]["status"], "clarify" if mode == "unbound" else "confirmation_required")
+                    self.assertFalse(any(s["name"] == "tool" for s in result["meta"]["trace"]["steps"]))
+                outputs.append(app.decision_pipeline.run_once())
+        self.assertTrue(outputs[0])
+        self.assertEqual(outputs[0], outputs[1])
+        self.assertEqual(outputs[0], outputs[2])
+
     def test_memory_does_not_change_control_content_or_order(self):
         frames = []
         for directory in ("", str(self.store)):
             with isolated_runtime(), patch.dict(os.environ, AITC_OPS_MEMORY_DIR=directory), \
                     acceptance_application() as (app, _):
                 server = app.http_server
+                server.agent_harness.ops_agent.planning = False
                 server.port = 0
                 server.start()
                 expected = "saved" if directory else "unavailable"

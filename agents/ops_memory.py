@@ -25,10 +25,15 @@ class MemoryConflict(OpsMemoryError):
     """旧页面或并发请求的轮次已经失效。"""
 
 
+class ApprovalExpired(OpsMemoryError):
+    """会话仍有效，但该计划需要重新生成。"""
+
+
 class MemoryUnavailable(OpsMemoryError):
     """仅影响会话功能，不阻塞具备完整参数的独立查证。"""
 
 
+_APPROVAL_TTL = 300  # 人工等待最多 5 分钟，且不能超过宿主会话有效期。
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS conversations (
     scope BLOB NOT NULL, id TEXT NOT NULL, head INTEGER NOT NULL,
@@ -44,6 +49,13 @@ CREATE TABLE IF NOT EXISTS turns (
     record TEXT NOT NULL CHECK(length(record)<=4096),
     PRIMARY KEY(scope, id, turn),
     FOREIGN KEY(scope,id) REFERENCES conversations(scope,id) ON DELETE CASCADE
+);
+CREATE TABLE IF NOT EXISTS investigations (
+    scope BLOB NOT NULL, id TEXT NOT NULL, turn INTEGER NOT NULL,
+    kind TEXT NOT NULL CHECK(kind IN ('draft','proposal')),
+    plan TEXT NOT NULL CHECK(length(plan)<=16384),
+    expires_at REAL NOT NULL, PRIMARY KEY(scope,id),
+    FOREIGN KEY(scope,id,turn) REFERENCES turns(scope,id,turn) ON DELETE CASCADE
 );
 CREATE TABLE IF NOT EXISTS digests (
     scope BLOB NOT NULL, id TEXT NOT NULL, through_turn INTEGER NOT NULL,
@@ -81,7 +93,8 @@ _FIELDS = {
                r"runtime_history|archive|platform|learning"),
     "status": (
         r"sent|located|published|latest|ambiguous|matched|partial|no_match|missing_evidence|"
-        r"file_missing|parse_failed|read_failed|included|excluded|unknown|unavailable|clarify|failed|ok|missing|error"
+        r"file_missing|parse_failed|read_failed|included|excluded|unknown|unavailable|clarify|failed|ok|missing|error|"
+        r"confirmation_required|cancelled"
     ),
 }
 # 仅保存 ASCII 结构字段，每轮上限 4096 字节，每次最多 128 KiB。
@@ -172,6 +185,8 @@ def _summarize(topics, rows):
 
     for number, encoded in rows:
         item = json.loads(encoded)
+        if item.get("status") in {"confirmation_required", "cancelled"}:
+            continue  # 确认操作不能形成已核实的查询主题。
         item.pop("alternatives", None)
         item.pop("resume", None)
         item.pop("round_anchor", None)  # 仅供当前会话续查，不随主题跨会话召回。
@@ -204,6 +219,12 @@ def _recall_topics(encoded):
         yield item["turn"], {k: item[k] for k in keys if k in item}
 
 
+def _plan_id(key, turn, encoded):
+    """ID 绑定服务端存储的原计划和可信会话。数据库内容变化后，旧 ID 不再匹配。"""
+    owner, cid = key
+    return sha256(owner + f"{cid}:{turn}:{encoded}".encode()).hexdigest()[:32]
+
+
 class _Session:
     def __init__(self, store, key, head, previous, *, remember=False, source=None):
         self._remember = remember
@@ -212,11 +233,14 @@ class _Session:
         self._key = key
         self._head = head
         self.previous = previous
+        self.confirmed = self.pending = self.approval = None
 
-    def append(self, record):
+    def append(self, record, *, proposal=None, pending=None):
         if self._store is None:
             raise MemoryConflict()
-        self._store._append(self._key, self._head, record, self._remember, self._source)
+        self.approval = self._store._append(
+            self._key, self._head, record, self._remember, self._source, proposal, pending
+        )
         self._store = None
         return {"conversation_id": self._key[1], "turn": self._head + 1, "state": "saved"}
 
@@ -276,8 +300,37 @@ class OpsMemory:
         if type(after_turn) is not int or row[0] != after_turn:
             raise MemoryConflict()
 
+    def _investigation(self, db, session, approval):
+        key, turn = session._key, session._head
+        row = db.execute(
+            "SELECT kind,plan,expires_at FROM investigations WHERE scope=? AND id=? AND turn=?",
+            (*key, turn),
+        ).fetchone()
+        if not row or row[0] != "proposal":
+            if approval:
+                raise MemoryConflict()
+            if row and row[2] > self._clock():
+                session.pending = json.loads(row[1])
+            return
+        _, plan, expires_at = row
+        if expires_at <= self._clock():
+            if approval:
+                raise ApprovalExpired()
+            return
+        if not approval or approval["version"] != turn or approval["plan_id"] != _plan_id(key, turn, plan):
+            raise MemoryConflict()
+        # 在 BEGIN IMMEDIATE 内校验并消费，只在事务提交后才运行工具。崩溃后也不能再兑换。
+        db.execute("DELETE FROM investigations WHERE scope=? AND id=?", key)
+        if approval["action"] == "confirm":
+            # 有效确认算一次会话活动。工具计算不应消耗人工等待剩余的最后几秒。
+            now = self._clock()
+            db.execute("UPDATE conversations SET last_active=?,expires_at=? WHERE scope=? AND id=?",
+                       (now, now + self._ttl, *key))
+            session.confirmed = json.loads(plan)
+
     @contextmanager
-    def query(self, scope, conversation_id=None, after_turn=None, *, remember=False, source=None):
+    def query(self, scope, conversation_id=None, after_turn=None, *, remember=False, source=None,
+              planning=False, approval=None):
         """整个工具调用期间释放 SQLite 连接，提交时重新核对 TTL 和轮次。"""
         owner = _scope(scope)
         with self._condition:
@@ -285,6 +338,8 @@ class OpsMemory:
             self._epoch += 1
         try:
             if conversation_id is None and after_turn is None:
+                if approval:
+                    raise MemoryConflict()
                 previous = {}
                 if source:
                     with self._db() as db:
@@ -292,7 +347,7 @@ class OpsMemory:
                 session = _Session(self, (owner, uuid4().hex), 0, previous, remember=remember, source=source)
             else:
                 key = (owner, conversation_id)
-                with self._db() as db:
+                with self._db(write=bool(approval)) as db:
                     self._check(db, key, after_turn)
                     row = db.execute(
                         "SELECT record FROM turns WHERE scope=? AND id=? AND turn=?",
@@ -301,6 +356,8 @@ class OpsMemory:
                     if not row:
                         raise MemoryNotFound()
                     session = _Session(self, key, after_turn, json.loads(row[0]))
+                    if planning or approval:
+                        self._investigation(db, session, approval)
             try:
                 yield session
             finally:
@@ -311,7 +368,7 @@ class OpsMemory:
                 self._last = monotonic()
                 self._condition.notify_all()
 
-    def _append(self, key, head, raw, remember, source):
+    def _append(self, key, head, raw, remember, source, proposal, pending):
         encoded = json.dumps(_record(raw, head))
         with self._db(write=True) as db:
             now = self._clock()
@@ -328,7 +385,19 @@ class OpsMemory:
                 db.execute("INSERT INTO conversations VALUES(?,?,?,?,?)", (*key, 1, now, now + self._ttl))
                 if remember:
                     db.execute("INSERT INTO remembered VALUES(?,?)", key)
-            db.execute("INSERT INTO turns VALUES(?,?,?,?)", (*key, head + 1, encoded))
+            turn = head + 1
+            db.execute("INSERT INTO turns VALUES(?,?,?,?)", (*key, turn, encoded))
+            # 只保留当前轮的结构化草稿或待确认计划，与普通记忆、摘要及跨会话召回隔离。
+            if head:
+                db.execute("DELETE FROM investigations WHERE scope=? AND id=?", key)
+            plan = proposal if proposal is not None else pending
+            if plan is not None:
+                payload = json.dumps(plan, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+                kind = "proposal" if proposal is not None else "draft"
+                expires = now + (min(_APPROVAL_TTL, self._ttl) if proposal is not None else self._ttl)
+                db.execute("INSERT INTO investigations VALUES(?,?,?,?,?,?)", (*key, turn, kind, payload, expires))
+                if proposal is not None:
+                    return {"plan_id": _plan_id(key, turn, payload), "version": turn, "expires_at": expires}
 
     def recall(self, scope):
         """只读近期显式授权的会话，不刷新来源的保留期。整理未完成时不返回旧快照。"""

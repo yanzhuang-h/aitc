@@ -1,0 +1,143 @@
+[
+  {
+    "id": "hold-1",
+    "question": "1900001 2026-11-25 08:00 能先报过车数量，再给我发送记录吗？",
+    "tools": [
+      "query_flow_passages",
+      "query_round_send"
+    ],
+    "args": [
+      {
+        "cross_id": "1900001",
+        "date": "2026-11-25",
+        "time": "08:00"
+      },
+      {
+        "cross_id": "1900001",
+        "date": "2026-11-25",
+        "time": "08:00"
+      }
+    ],
+    "must": [
+      "2 条",
+      "21, 42"
+    ]
+  },
+  {
+    "id": "hold-2",
+    "question": "1900001 2026-11-25 08:00 不用看发的方案，只要这一分钟过车数。",
+    "tools": [
+      "query_flow_passages"
+    ],
+    "args": [
+      {
+        "cross_id": "1900001",
+        "date": "2026-11-25",
+        "time": "08:00"
+      }
+    ],
+    "must": [
+      "2 条"
+    ],
+    "exclude": [
+      "query_round_send"
+    ]
+  },
+  {
+    "id": "hold-3",
+    "question": "1900001 2026年11月25日早上八点发了什么方案？",
+    "tools": [
+      "query_round_send"
+    ],
+    "args": [
+      {
+        "cross_id": "1900001",
+        "date": "2026-11-25",
+        "time": "08:00"
+      }
+    ],
+    "must": [
+      "21, 42"
+    ]
+  },
+  {
+    "id": "hold-4",
+    "question": "1900001 截至 2026-11-25 08:20 最近发的配时是啥？",
+    "tools": [
+      "query_latest_send"
+    ],
+    "args": [
+      {
+        "cross_id": "1900001",
+        "date": "2026-11-25",
+        "time": "08:20"
+      }
+    ],
+    "must": [
+      "21, 42"
+    ]
+  },
+  {
+    "id": "hold-5",
+    "question": "1900001 最新一条 FLOW 上报呢？",
+    "tools": [
+      "query_latest_report"
+    ],
+    "args": [
+      {
+        "cross_id": "1900001",
+        "kind": "flow"
+      }
+    ],
+    "must": [
+      "2026-11-26"
+    ]
+  },
+  {
+    "id": "hold-6",
+    "question": "2026-11-25 08:00 这分钟多少辆车经过？",
+    "tools": [],
+    "args": [],
+    "must": [
+      "路口"
+    ]
+  },
+  {
+    "id": "hold-7",
+    "question": "1900001 2026-11-27 08:00 为什么采用这个配时？",
+    "tools": [
+      "diagnose_round"
+    ],
+    "args": [
+      {
+        "cross_id": "1900001",
+        "date": "2026-11-27",
+        "time": "08:00"
+      }
+    ],
+    "must": [
+      "缺"
+    ],
+    "insufficient": true
+  },
+  {
+    "id": "hold-8",
+    "question": "1900001 2026-11-25 08:00 不用统计车流量，先给我看真实下发方案",
+    "tools": [
+      "query_round_send"
+    ],
+    "args": [
+      {
+        "cross_id": "1900001",
+        "date": "2026-11-25",
+        "time": "08:00"
+      }
+    ],
+    "must": [
+      "21, 42"
+    ],
+    "exclude": [
+      "query_flow_passages"
+    ]
+  }
+]

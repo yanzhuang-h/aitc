@@ -119,7 +119,7 @@ class RecallTests(unittest.TestCase):
         self.assertNotIn(b"PRIVATE", self.db.read_bytes())
 
     def test_learning_followup_preserves_filters_without_expanding_scope(self):
-        harness = AgentHarness()
+        harness = AgentHarness(ops_planning=False)
 
         def ask(question, previous=None):
             memory = {"new": True, "remember": True}
@@ -172,7 +172,7 @@ class RecallTests(unittest.TestCase):
     def test_http_restart_explicit_recheck_and_deletion(self):
         token = token_hex(32)
         self.enterContext(patch.dict(os.environ, AITC_OPS_LOCAL_TOKEN=token))
-        config = dict(archive=self.archive, db=self.db, ttl_seconds=3600, port=0)
+        config = dict(archive=self.archive, db=self.db, ttl_seconds=3600, port=0, legacy=True)
         path = self.archive / "2026-11-25_send.txt"
         frame = dict(id=SEND["cross_id"], programID=1, phase=[dict(duration=28), dict(duration=53)])
         path.write_text(json.dumps(dict(AITC_DECISION_BATCH_ID="B1", AITC_SYS_TS=1795564814,

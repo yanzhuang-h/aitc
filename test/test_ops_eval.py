@@ -70,7 +70,7 @@ class OpsEvaluationTest(unittest.TestCase):
             patch.dict(os.environ, {"AITC_DIAGNOSTIC_LOG_DIR": tmp}),
         ):
             install_inputs(Path(tmp), ["s"], json.loads((DATASET / "fixtures.json").read_text()))
-            response = OpsAgent(ModelGateway(provider)).run(
+            response = OpsAgent(ModelGateway(provider), planning=False).run(
                 dict(cross_id="1900001", date="2026-11-25", time="08:00", request_text="核查记录")
             )
         self.assertEqual(response["meta"]["summary_source"], "model_selected_evidence")
@@ -91,7 +91,7 @@ class OpsEvaluationTest(unittest.TestCase):
             agent = OpsAgent(ModelGateway(MockProvider([
                 ModelResponse(content=json.dumps({"tool_name": "query_round_send"}), raw={"usage": first}),
                 ModelResponse(content=json.dumps({"use_summary": True}), raw={"usage": second}),
-            ])))
+            ])), planning=False)
             result = agent.run(dict(cross_id="1900001", date="2026-11-25", time="08:00", request_text="核查记录"))
             self.assertEqual(result["data"]["status"], "sent")
             return result["meta"]["trace"]["model_usage"]

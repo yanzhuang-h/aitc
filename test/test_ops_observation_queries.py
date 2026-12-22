@@ -34,6 +34,7 @@ class ObservationHTTPTests(unittest.TestCase):
         self.warehouse = ResultWarehouse()
         self.service = MemoryQueryLayer(ShortTermMemory(), self.warehouse, ConfigService(), self.history)
         self.server = HttpRuntimeServer(
+            ops_planning=False,  # 旧版自然语言入口对照
             host="127.0.0.1", port=0, ingestor=None, config_service=None, query_service=self.service
         )
         self.server.start()

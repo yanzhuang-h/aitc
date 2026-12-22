@@ -30,7 +30,7 @@ class OpsMonitorTests(unittest.TestCase):
         self.reports = root / "reports"
         self.reports.mkdir()
         self.enterContext(patch.dict(os.environ, AITC_OPS_LOCAL_TOKEN=self.token, AITC_OPS_EVAL_DIR=str(self.reports)))
-        self.server = self.enterContext(local_server(archive=self.archive, db=root / "db/ops.db", ttl_seconds=600, port=0))
+        self.server = self.enterContext(local_server(archive=self.archive, db=root / "db/ops.db", ttl_seconds=600, port=0, legacy=True))
 
     def send(self, body=None, *, path="/api/agent/observability", expected=200, auth=True):
         client = HTTPConnection(*self.server.address, timeout=10)
@@ -96,7 +96,9 @@ class OpsMonitorTests(unittest.TestCase):
     def test_explicit_intent_uses_same_read_only_tool(self):
         from runtime.http_server import HttpRuntimeServer
 
-        server = HttpRuntimeServer(host="127.0.0.1", port=0, ingestor=None, config_service=None, query_service=None)
+        server = HttpRuntimeServer(
+            host="127.0.0.1", port=0, ingestor=None, config_service=None, query_service=None, ops_planning=False,
+        )
         server.start()
         self.addCleanup(server.stop)
         self.server = server

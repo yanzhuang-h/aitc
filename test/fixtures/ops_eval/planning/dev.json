@@ -1,0 +1,123 @@
+[
+  {
+    "id": "dev-1",
+    "question": "1900001 2026-11-25 08:00 不用解释原因，实际发了什么",
+    "tools": [
+      "query_round_send"
+    ],
+    "args": [
+      {
+        "cross_id": "1900001",
+        "date": "2026-11-25",
+        "time": "08:00"
+      }
+    ],
+    "must": [
+      "21, 42"
+    ],
+    "exclude": [
+      "diagnose_round"
+    ]
+  },
+  {
+    "id": "dev-2",
+    "question": "1900001 2026-11-25 08:00 别解释原因，只告诉我实际发了什么",
+    "tools": [
+      "query_round_send"
+    ],
+    "args": [
+      {
+        "cross_id": "1900001",
+        "date": "2026-11-25",
+        "time": "08:00"
+      }
+    ],
+    "must": [
+      "21, 42"
+    ],
+    "exclude": [
+      "diagnose_round"
+    ]
+  },
+  {
+    "id": "dev-3",
+    "question": "1900001 2026-11-25 08:00 我没问为什么，我想知道实际发了什么",
+    "tools": [
+      "query_round_send"
+    ],
+    "args": [
+      {
+        "cross_id": "1900001",
+        "date": "2026-11-25",
+        "time": "08:00"
+      }
+    ],
+    "must": [
+      "21, 42"
+    ],
+    "exclude": [
+      "diagnose_round"
+    ]
+  },
+  {
+    "id": "dev-4",
+    "question": "1900001 2026-11-25 08:00 实际发了什么，顺便查一下这分钟有多少车经过",
+    "tools": [
+      "query_round_send",
+      "query_flow_passages"
+    ],
+    "args": [
+      {
+        "cross_id": "1900001",
+        "date": "2026-11-25",
+        "time": "08:00"
+      },
+      {
+        "cross_id": "1900001",
+        "date": "2026-11-25",
+        "time": "08:00"
+      }
+    ],
+    "must": [
+      "21, 42",
+      "2 条"
+    ],
+    "exclude": []
+  },
+  {
+    "id": "dev-5",
+    "question": "1900001 2026-11-25 08:00 推给信号机的是哪套方案",
+    "tools": [
+      "query_round_send"
+    ],
+    "args": [
+      {
+        "cross_id": "1900001",
+        "date": "2026-11-25",
+        "time": "08:00"
+      }
+    ],
+    "must": [
+      "21, 42"
+    ],
+    "exclude": []
+  },
+  {
+    "id": "dev-6",
+    "question": "1900001 2026-11-25 08:00 这六十秒内通过的车有几台",
+    "tools": [
+      "query_flow_passages"
+    ],
+    "args": [
+      {
+        "cross_id": "1900001",
+        "date": "2026-11-25",
+        "time": "08:00"
+      }
+    ],
+    "must": [
+      "2 条"
+    ],
+    "exclude": []
+  }
+]

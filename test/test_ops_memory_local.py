@@ -22,7 +22,7 @@ class LocalMemoryTests(unittest.TestCase):
         self.archive = root / "archive"
         self.archive.mkdir()
         self.db = root / "user" / "ops.sqlite3"
-        self.config = dict(archive=self.archive, db=self.db, ttl_seconds=600, port=0)
+        self.config = dict(archive=self.archive, db=self.db, ttl_seconds=600, port=0, legacy=True)
         self.token = token_hex(32)
         env = patch.dict(os.environ, {
             "AITC_OPS_LOCAL_TOKEN": self.token,

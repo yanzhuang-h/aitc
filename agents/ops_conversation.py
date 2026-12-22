@@ -3,9 +3,9 @@
 import re
 
 from app.core.models import ToolResponse
-from .ops_routing import SEND, WHY, WAVE, QueryTurn, linked_send_batch, verified_round
+from .ops_routing import SEND, WHY, WAVE, QueryTurn, linked_send_batch, validate_request, verified_round
 from .observation_queries import GENERATED, LATEST, LEARNING, MEMBER, PASSAGES, SENT
-from .ops_memory import MemoryConflict, MemoryNotFound, MemoryUnavailable
+from .ops_memory import ApprovalExpired, MemoryConflict, MemoryNotFound, MemoryUnavailable
 from .ops_trace import query_trace, step
 
 
@@ -93,7 +93,7 @@ def _record(result, previous, turn: QueryTurn):
 
 
 def _notice(state, summary, *, digest=None, **metadata):
-    status = state if state in ("deleted", "ready", "pending") else "clarify"
+    status = state if state in ("deleted", "ready", "pending", "cancelled") else "clarify"
     with query_trace() as trace:
         with step("route", mode="memory", memory_state=state):
             pass
@@ -133,10 +133,31 @@ def _command(command):
     return action
 
 
+def _approval(params):
+    """确认仅接受计划引用。业务参数及调查范围均从服务端记录恢复。"""
+    approval = params.pop("approval")
+    if (not isinstance(approval, dict)
+            or approval.keys() - {"plan_id", "version", "action", "expires_at"}
+            or approval.get("action") not in ("confirm", "modify", "cancel")
+            or type(approval.get("version")) is not int or approval["version"] <= 0
+            or not isinstance(approval.get("plan_id"), str)
+            or not re.fullmatch("[a-f0-9]{32}", approval["plan_id"])):
+        raise ValueError("请指定有效的计划编号、版本与操作")
+    validate_request(params, None)
+    allowed = {"intent", "case_id"}
+    if approval["action"] == "modify":
+        if not params.get("request_text", "").strip():
+            raise ValueError("修改计划时请提供完整的新问题")
+        allowed.add("request_text")
+    if params.keys() - allowed:
+        raise ValueError("确认操作不能附带查询参数，请先修改计划")
+    return approval
+
+
 def handle_conversation(harness, body, store, scope):
-    """作用域只由宿主传入。无绑定或存储故障时仍可独立完成参数齐全的查询。"""
-    params = dict(body)
-    command = params.pop("memory")
+    """确认依赖可信作用域和持久化会话。旧版单轮查询可独立运行。"""
+    params = {"intent": "ops_query", **body}
+    command = params.pop("memory", None)
     if params.get("intent") != "ops_query" or not isinstance(command, dict):
         raise ValueError("仅 ops_query 支持会话参数")
     cid, turn = command.get("conversation_id"), command.get("after_turn")
@@ -146,6 +167,12 @@ def handle_conversation(harness, body, store, scope):
         raise ValueError("查看记忆或清除会话时不能同时发起查询")
     if source and not params.get("request_text"):
         raise ValueError("请选择主题并明确提出要重新查证的问题")
+    planning = getattr(getattr(harness, "ops_agent", None), "planning", False)
+    approval = None
+    if "approval" in params:
+        if not planning or not cid or action:
+            raise ValueError("请在支持计划确认的原会话内操作")
+        approval = _approval(params)
     result = None
     if store is not None and isinstance(scope, str) and scope.strip():
         try:
@@ -174,20 +201,35 @@ def handle_conversation(harness, body, store, scope):
             if action == "delete":
                 store.delete(scope, cid, turn)
                 return _notice("deleted", "已清除本次会话，交通记录不受影响。")
-            with store.query(scope, cid, turn, remember=remember, source=source) as session:
-                turn = QueryTurn()
-                result = harness.handle_query(params, previous=session.previous, turn=turn)
-                meta = session.append(_record(result, session.previous, turn))
-                if turn.resume:
+            with store.query(scope, cid, turn, remember=remember, source=source,
+                             planning=planning, approval=approval) as session:
+                turn = QueryTurn(confirmed=session.confirmed, pending_plan=session.pending)
+                if approval and approval["action"] == "cancel":
+                    result = _notice("cancelled", "已取消计划，未执行查询。")
+                else:
+                    result = harness.handle_query(params, previous=session.previous, turn=turn)
+                data = result.get("data") or {}
+                proposal = data["plan"] if data.get("status") == "confirmation_required" else None
+                meta = session.append(
+                    _record(result, session.previous, turn),
+                    proposal=proposal, pending=turn.remaining_plan or turn.pending_plan,
+                )
+                if session.approval:
+                    data["approval"] = session.approval
+                if turn.resume or turn.remaining_plan:
                     meta["can_resume"] = True
-                    result["summary"] += "回复“继续”可只补查同批未完成项。"
+                    result["summary"] += "回复“继续”可只补查未完成项。" if planning else "回复“继续”可只补查同批未完成项。"
                 if remember:
                     meta["remember"] = True
                 if source:
                     meta["from"] = source
                 result["meta"]["memory"] = meta
             return result
+        except ApprovalExpired:
+            return _notice("expired", "计划已过期，请重新提出查询。")
         except MemoryConflict:
+            if planning:
+                return _notice("conflict", "计划或会话已更新，请使用最新轮次的计划确认、修改或取消。")
             return _notice("conflict", "会话已更新，请刷新后再试。")
         except MemoryNotFound:
             return _notice("not_found", "本次会话不可续接，请新建会话并补充查询条件。")
@@ -195,6 +237,8 @@ def handle_conversation(harness, body, store, scope):
             pass
     if action or (source and result is None):
         return _notice("unavailable", "会话服务不可用，未执行操作。")
+    if planning and (result is None or (result.get("data") or {}).get("status") == "confirmation_required"):
+        return _notice("unavailable", "会话绑定或计划存储不可用，未执行查询。请检查登录凭据及会话服务。")
     if result is None:
         result = harness.handle_query(params, previous={})
     result["meta"]["memory"] = {"state": "unavailable"}

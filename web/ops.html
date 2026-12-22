@@ -25,6 +25,10 @@ button:disabled{opacity:.5;cursor:wait}.sub{font-size:13px;border:none;backgroun
 #timeline div{border-left:2px solid #42ad9c;margin:10px 0;padding-left:12px}
 #timeline .bad{border-color:#c5732a}#timeline code{display:block;font-size:12px;user-select:all}
 #reports{display:flex;gap:18px;flex-wrap:wrap}#reports div{flex:auto}#reports b{display:block}#topics{margin-top:10px}
+[hidden]{display:none!important}
+#review{border:1px solid #8ec9b9;background:#f7fcfa;border-radius:10px;padding:15px;margin-top:12px;overflow-wrap:anywhere}
+#review ol{padding-left:24px;margin:10px 0}#review li{padding:4px 0}#review li::marker{color:#087563;font-weight:700}
+#review small{display:block}#review .row{margin-top:12px}#revise textarea{margin-top:6px}
 #status{font-size:13px;color:#bde6e2}#auth{margin-left:auto;display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 @media(max-width:780px){.grid,#counts{grid-template-columns:1fr}#counts{grid-template-columns:1fr 1fr;gap:10px}#counts div{padding:0 12px}#auth{margin-left:0}section{padding:14px}}
 </style>
@@ -38,11 +42,19 @@ button:disabled{opacity:.5;cursor:wait}.sub{font-size:13px;border:none;backgroun
 <div class="grid">
 <section><div class="row"><h2>归档查证</h2><button class="sub" id="reset">新会话</button><button class="sub" id="recall">召回主题</button></div>
 <div id="topics"></div>
-<form id="ask"><textarea rows="3" id="question" aria-label="查证问题" required placeholder="输入路口、日期和想核实的问题"></textarea>
+<form id="ask"><textarea rows="3" id="question" maxlength="4096" aria-label="查证问题" required placeholder="输入路口、日期和想核实的问题"></textarea>
 <div class="row"><button class="primary">查询证据</button><label><input type="checkbox" id="remember">允许日后召回本会话</label><button type="button" class="sub" id="forget" disabled>遗忘会话</button></div></form>
 <div class="row" id="sample"></div>
 <button type="button" id="resume" class="sub" hidden>继续补查</button>
-<div id="result" role="status">选择示例或输入问题。模型未接入时，明确查询仍可运行。</div>
+<div id="result" role="status">选择示例或输入问题。生成计划后，请核对查询范围再确认。</div>
+<div id="review" hidden aria-labelledby="reviewTitle">
+<h2 id="reviewTitle" tabindex="-1">确认只读调查计划</h2>
+<div id="plan"></div>
+<form id="revise" hidden><label for="revision">重新填写完整问题，提交后原计划将失效。</label>
+<textarea id="revision" rows="3" required maxlength="4096"></textarea>
+<button class="primary">重新生成计划</button></form>
+<div class="row"><button id="approve" class="primary">确认并查询</button><button id="modify">修改问题</button><button id="cancel">取消计划</button></div>
+</div>
 <details><summary>查看依据及待补材料</summary><pre id="extra">尚无记录</pre></details>
 </section>
 <section><div class="row"><h2>查询记录</h2><small>选择记录查看步骤</small></div>
@@ -51,12 +63,13 @@ button:disabled{opacity:.5;cursor:wait}.sub{font-size:13px;border:none;backgroun
 const $=id=>document.getElementById(id);
 const el=(tag,text)=>{const node=document.createElement(tag);node.textContent=text;return node};
 const show=(id,text)=>$(id).textContent=text;
-let session=null,source=null,current=null,loading=false;
+let session=null,source=null,current=null,approval=null,loading=false;
 const samples={'补训原因':'1700035 2026-11-14 补训为什么 table_updated=False？','重建范围':'2026-11-14 哪些路口需要顺序重建？','最近发送':'1700035 最近一次实际发了什么？'};
 for(const [name,text] of Object.entries(samples)){
  const button=el('button',name);button.className='sub';button.onclick=()=>{$('question').value=text};$('sample').append(button);
 }
 function reset(){
+ review(null);$('reset').disabled=$('recall').disabled=false;
  session=source=null;$('resume').hidden=true;$('remember').disabled=false;$('remember').checked=false;$('forget').disabled=true;
  $('topics').replaceChildren();$('question').value='';show('result','请给出新的查询条件。');show('extra','尚无记录');
 }
@@ -73,9 +86,60 @@ const toolNames={
  query_flow_passages:'过车记录',query_flow_membership:'当批计入',query_latest_report:'最近上报',query_latest_send:'最近发送',query_latest_plan:'最近生成'
 };
 const toolName=name=>toolNames[name]||name;
-const stages={'model.select':'选工具','model.summary':'复核证据',tool:'执行工具'};
+const stages={proposal:'计划待确认',approval:'核验人工确认','model.select':'选工具','model.summary':'复核证据',tool:'执行工具'};
+const results={confirmation_required:'待确认',cancelled:'已取消',clarify:'需补问'};
 const actions={next:'续查',order:'重排证据句',use_summary:'沿用工具摘要'};
 const sections={decision:'配时依据',learning:'经验影响',wave:'绿波建议'};
+function review(data,question){
+ approval=null;
+ const panel=$('plan');panel.replaceChildren();
+ $('revision').value='';$('revise').hidden=true;
+ $('approve').hidden=$('modify').hidden=false;
+ $('review').hidden=true;$('ask').hidden=$('sample').hidden=false;
+ if(data?.status!=='confirmation_required')return;
+ const plan=data.plan,a=data.approval;
+ if(!session||!a?.plan_id||!Number.isInteger(a.version)||!Number.isFinite(a.expires_at)||!plan?.steps?.length){
+  show('result','计划或会话不完整，无法确认，请重新提问。');return;
+ }
+ // 授权只回传服务端的定位字段；显示的内容不能作为可执行参数发回。
+ approval={plan_id:a.plan_id,version:a.version};
+ $('revision').value=question||'';
+ $('ask').hidden=$('sample').hidden=true;$('review').hidden=false;
+ const expiry=new Date(a.expires_at*1000).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai',hour12:false});
+ panel.append(el('b',[plan.cross_name,plan.cross_id].filter(Boolean).join(' · ')||'全部路口'),
+  el('small','北京时间 · 第 '+a.version+' 版 · '+expiry+' 前有效'));
+ const list=el('ol');
+ for(const step of plan.steps){
+  const item=el('li','');
+  const time=step.time_label.replace(/^\[(.+), (.+)\)$/,'$1 至 $2（不含结束时刻）');
+  item.append(el('b',step.label),el('p',time),el('p','读取 '+step.scope));
+  if(step.conditional)item.append(el('small','视前项证据决定是否继续'));
+  const labels={cross_id:'路口',kind:'报文',batch_id:'批次',review_id:'复核',observation_id:'观测',archive_end:'归档截至',platform_greens:'平台秒数'};
+  const filters=Object.entries(step.arguments||{}).filter(([k])=>Object.hasOwn(labels,k));
+  if(filters.length)item.append(el('small',filters.map(([k,v])=>labels[k]+' '+v).join(' · ')));
+  if(step.depends_on?.length)item.append(el('small','依赖 '+step.depends_on.map(toolName).join('、')));
+  list.append(item);
+ }
+ panel.append(list);
+ if(plan.excluded?.length)panel.append(el('p','排除 '+plan.excluded.join('、')));
+ for(const note of plan.notices||[]){const p=el('p',note);p.className='bad';panel.append(p)}
+ $('reviewTitle').focus();
+}
+function decide(action){
+ if(!approval||!session)return;
+ const request={memory:session,approval:{...approval,action}};
+ if(action==='modify'){
+  request.request_text=$('revision').value.trim();
+  if(!request.request_text){$('revision').focus();return}
+ }
+ run(request);
+}
+$('approve').onclick=()=>decide('confirm');
+$('cancel').onclick=()=>decide('cancel');
+$('modify').onclick=()=>{
+ $('approve').hidden=$('modify').hidden=true;$('revise').hidden=false;$('revision').focus();
+};
+$('revise').onsubmit=e=>{e.preventDefault();decide('modify')};
 function inspect(row){
  current=row.query_trace_id;
  for(const b of $('activity').children)b.setAttribute('aria-current',String(b.dataset.trace===current));
@@ -83,6 +147,8 @@ function inspect(row){
  for(const [title,value] of [['配时批次',row.batch_id],['决策 Trace',row.decision_trace_id],['文字来源',row.summary_source],['会话状态',row.memory_state]]){
   if(value)panel.append(el('p',title+' · '+value));
  }
+ const planned=row.steps.find(s=>s.name==='approval')?.planned_from;
+ if(planned)panel.append(el('p','确认自查询 · '+planned));
  const origin=row.steps[0]?.resumed_from;
  if(origin)panel.append(el('p','续查自 · '+origin));
  const last=row.steps.at(-1);
@@ -101,7 +167,8 @@ function inspect(row){
   if(values.length)raw.append(el('p',values.map(([k,v])=>k+' = '+v).join(' · ')));
   details.append(raw);
   if(!stages[s.name])continue;
-  const title=[stages[s.name],actions[s.action],toolName(s.tool),s.status].filter(Boolean).join(' · ');
+  const stage=s.planner==='proposal'?'生成调查计划':stages[s.name];
+  const title=[stage,actions[s.action],toolName(s.tool),s.status].filter(Boolean).join(' · ');
   const part=el('div','');part.append(el('b',title),el('small',timing));
   if(s.name==='tool'){
    if(s.result_status)part.append(el('p','证据状态 · '+s.result_status));
@@ -137,7 +204,7 @@ function paint({stats={},evaluations={},traces=[]}){
  }
  for(const r of traces){
   const b=el('button','');b.className='item';b.dataset.trace=r.query_trace_id;
-  b.append(el('span',r.at.slice(11,19)),el('span',(r.cross_id||'—')+' · '+(r.tools.map(toolName).join(' → ')||r.steps[0]?.mode||'—')),el('span',r.steps.at(-1)?.completion==='partial'?'部分完成 · '+r.result:(r.result||'—')));
+  b.append(el('span',r.at.slice(11,19)),el('span',(r.cross_id||'—')+' · '+(r.tools.map(toolName).join(' → ')||r.steps[0]?.mode||'—')),el('span',r.steps.at(-1)?.completion==='partial'?'部分完成 · '+r.result:(results[r.result]||r.result||'—')));
   if(r.degraded)b.classList.add('bad');
   b.onclick=()=>inspect(r);$('activity').append(b);
  }
@@ -148,7 +215,7 @@ async function run(body){
  if(loading)return;
  if(!$('token').value){$('token').focus();show('status','请填写本机令牌');return}
  loading=true;show('status','正在查询…');
- document.querySelectorAll('button,input').forEach(b=>b.disabled=true);
+ document.querySelectorAll('button,input,textarea').forEach(b=>b.disabled=true);
  try{
   if(body){
    const reply=await api('query',{intent:'ops_query',...body});
@@ -157,9 +224,11 @@ async function run(body){
    if(['deleted','conflict','unavailable','not_found'].includes(m.state))reset();
    if(m.conversation_id&&m.turn){session={conversation_id:m.conversation_id,after_turn:m.turn};source=null}
    $('resume').hidden=!(m.can_resume&&session);
-   if(!$('resume').hidden)$('resume').textContent='继续补查 · '+reply.meta.pending_tools.map(toolName).join('、');
+   if(!$('resume').hidden)$('resume').textContent='继续补查 · '+(reply.meta.pending_tools||[]).map(toolName).join('、');
    show('result',reply.summary||reply.message||'无结果');
-   show('extra',JSON.stringify(data,null,2));$('topics').replaceChildren();
+   review(data,body.request_text);
+   if(body.request_text&&data.status!=='clarify')$('question').value='';
+   show('extra',data.status==='confirmation_required'?'确认后才会读取业务证据。':JSON.stringify(data,null,2));$('topics').replaceChildren();
    for(const t of data.topics||[]){
     const b=el('button',[t.cross_id,t.date,t.time,t.batch_id,t.review_id,t.tool,'第'+t.from.turn+'轮'].filter(Boolean).join(' · '));
     const del=el('button','遗忘来源会话');
@@ -172,8 +241,9 @@ async function run(body){
   catch(err){show('status','观测刷新失败 · '+err.message)}
  }catch(err){show('status','查询失败');show('result',err.message);show('extra','本次没有可展示的证据')}
  finally{
-  loading=false;document.querySelectorAll('button,input').forEach(b=>b.disabled=false);
+  loading=false;document.querySelectorAll('button,input,textarea').forEach(b=>b.disabled=false);
   $('remember').disabled=!!session;$('forget').disabled=!session;
+  $('reset').disabled=$('recall').disabled=!!approval;
  }
 }
 $('ask').onsubmit=e=>{e.preventDefault();run({request_text:$('question').value,memory:session||{new:true,remember:$('remember').checked,...(source?{from:source}:{})}})};
