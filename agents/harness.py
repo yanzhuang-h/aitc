@@ -80,9 +80,10 @@ class AgentHarness:
         self._call_log: deque[dict[str, Any]] = deque(maxlen=self.CALL_LOG_MAX)
         from .ops_agent import OpsAgent, backup_gateway
 
+        gateway = ops_gateway if ops_gateway is not None else getattr(qwen_tool_router_agent, "model_gateway", None)
         self.ops_agent = OpsAgent(
-            ops_gateway if ops_gateway is not None else getattr(qwen_tool_router_agent, "model_gateway", None),
-            backup_gateway(), query_service=query_service,
+            gateway, backup_gateway() if gateway is not None and gateway.enabled else None,
+            query_service=query_service,
             planning=ops_planning, roads=ops_roads, ops_backend=ops_backend,
         )
         self._register_intents()

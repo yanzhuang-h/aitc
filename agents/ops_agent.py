@@ -373,6 +373,14 @@ class _Investigation:
         )
         return self.result()
 
+    def _expired(self):
+        now = monotonic()
+        if self.turn.approved_until is not None and now >= self.turn.approved_until:
+            self.stop_reason = "approval_expired"
+        elif now >= self.deadline:
+            self.stop_reason = "deadline"
+        return self.stop_reason is not None
+
     def next_tool(self, *, after_tool):
         if self.stop_reason or len(self.history) == len(self.steps):
             return None
@@ -380,8 +388,7 @@ class _Investigation:
         if any(name not in self.linked for name in item["depends_on"]):
             self.stop_reason = "unlinked_evidence"
             return None
-        if monotonic() >= self.deadline:
-            self.stop_reason = "deadline"
+        if self._expired():
             return None
         name = item["tool"]
         if item["conditional"]:
@@ -404,8 +411,7 @@ class _Investigation:
             except Exception:
                 self.stop_reason = "use_tool_result"
                 return None
-        if monotonic() >= self.deadline:
-            self.stop_reason = "deadline"
+        if self._expired():
             return None
         return name
 
@@ -426,6 +432,8 @@ class _Investigation:
                     self.stop_reason = "evidence_scope_mismatch"
                     return self.stop_reason
                 params.update(linked)
+        if self._expired():
+            return self.stop_reason
         previous = self.turn.tool, self.turn.arguments
         result = self.host._execute(name, params, self.turn, call_id=call_id)
         data = result.get("data") or {}
@@ -467,7 +475,9 @@ class _Investigation:
             names = [item["tool"] for item in pending]
             meta.update(completion="partial", pending_tools=names)
             last["summary"] += "尚未查证" + "、".join(item["label"] for item in pending) + "。"
-            if self.stop_reason in ("deadline", "use_tool_result", "tool_failed"):
+            if self.stop_reason == "approval_expired":
+                last["summary"] += "原查询授权已过期，未完成项需要重新确认。"
+            if self.stop_reason in ("deadline", "approval_expired", "use_tool_result", "tool_failed"):
                 self.turn.remaining_plan = self._remaining(pending, names)
         return last
 

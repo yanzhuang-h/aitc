@@ -64,7 +64,7 @@ export AITC_OPS_QWEN_TOKEN
 1. 进程内 Agent 通过 ToolRegistry 的九项诊断工具调用 DataQueryTools、观测和诊断查询。运行缓存、DataHub 与 ResultWarehouse 只在持有对象的进程有效。历史证据依赖本机可见归档。
 2. MCP Server 向外暴露已注册的工具。单独启动 MCP 进程无法据此读到主进程的实时结果仓。
 3. agents/ops_backend.py 提供 OpsReadBackend.invoke(name, arguments)，由宿主注入。请求用注册表 Schema 校验，返回 ToolResponse 字典，丢弃透传的会话与追踪元数据。指定后端失败就报告缺口。将来接外部 MCP Client 可另做适配，须限定工具和调用身份。
-4. 独立部署优先让 Core 提供有身份认证的内部只读 HTTP 接口，从本进程查实时仓与缓存。历史日志可由 Core 读，或使用版本一致的只读快照。还需同步授权、路口目录与契约版本，验证超时、重试、撤权和远端故障。本次未实现远程传输、多用户账号授权和多实例恢复。
+4. 独立部署优先由 Core 的授权 MCP Server 在本进程查实时仓与缓存。见[三服务边界、专家接口与统一评测](ops_services_evaluation.md)。历史日志可由 Core 读，或使用版本一致的只读快照。还需同步授权、路口目录与契约版本，验证超时、重试、撤权和远端故障。本次未实现远程传输、多用户账号授权和多实例恢复。
 
 ## 验证
 

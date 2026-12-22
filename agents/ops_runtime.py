@@ -4,6 +4,7 @@ from functools import lru_cache
 from uuid import uuid4
 
 from langchain.agents import create_agent
+from langchain.agents.middleware import AgentMiddleware
 from langchain.tools import ToolRuntime, tool
 from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import AIMessage, ToolMessage
@@ -22,6 +23,17 @@ def _read_tool(name, description):
         return runtime.context.execute(name, runtime.tool_call_id)
 
     return read
+
+
+class _ApprovedTools(AgentMiddleware):
+    """共用编译后的程序，按本轮已确认步骤缩小模型可见的工具集合。"""
+
+    def wrap_model_call(self, request, handler):
+        run = request.runtime.context
+        if not run.host.planning:  # 冻结基线没有确认协议
+            return handler(request)
+        allowed = {step["tool"] for step in run.steps}
+        return handler(request.override(tools=[t for t in request.tools if t.name in allowed]))
 
 
 class _EvidenceModel(BaseChatModel):
@@ -54,4 +66,5 @@ class _EvidenceModel(BaseChatModel):
 def evidence_agent(descriptions):
     """只按只读工具签名复用编译结果。处理器、预算和证据经每次 invoke 的 context 注入。"""
     tools = [_read_tool(name, description) for name, description in descriptions]
-    return create_agent(_EvidenceModel(cache=False), tools=tools, context_schema=_Investigation)
+    return create_agent(_EvidenceModel(cache=False), tools=tools, context_schema=_Investigation,
+                        middleware=[_ApprovedTools()])

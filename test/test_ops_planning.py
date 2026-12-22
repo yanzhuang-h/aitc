@@ -123,6 +123,51 @@ class PlanningTests(unittest.TestCase):
         self.assertEqual(window, "[2026-11-25 23:59:00, 2026-11-26 00:00:00)")
         self.assertEqual(self.tools(self.reply(result))[0]["arguments"]["time"], "23:59")
 
+    def test_middleware_exposes_only_the_confirmed_tools_per_query(self):
+        from agents.ops_runtime import _EvidenceModel
+
+        observed = []
+        bind = _EvidenceModel.bind_tools
+
+        def record(model, tools, **kwargs):
+            observed.append({tool.name for tool in tools})
+            return bind(model, tools, **kwargs)
+
+        with patch.object(_EvidenceModel, "bind_tools", record):
+            for goals in ([SEND], [PASSAGES], [SEND, WHY]):
+                observed.clear()
+                plan = self.ask(AT + "查证", goals)
+                self.assertFalse(observed)
+                self.reply(plan)
+                self.assertTrue(observed)
+                self.assertTrue(all(names == set(goals) for names in observed))
+
+    def test_expiry_between_steps_preserves_result_and_requires_new_approval(self):
+        original = self.agent.registry.invoke
+        now = [100.0]
+
+        def slow(name, args):
+            result = original(name, args)
+            now[0] += 2
+            return result
+
+        clock = [1000]
+        self.server._ops_memory._clock = lambda: clock[0]
+        plan = self.ask(AT + "先查发送再看原因", [SEND, WHY])
+        clock[0] += 299
+        with (patch("agents.ops_memory.monotonic", side_effect=lambda: now[0]),
+              patch("agents.ops_agent.monotonic", side_effect=lambda: now[0]),
+              patch.object(self.agent.registry, "invoke", side_effect=slow)):
+            partial = self.reply(plan)
+        self.assertEqual([s["tool"] for s in self.tools(partial)], [SEND])
+        self.assertIn("21, 42", partial["summary"])
+        self.assertEqual(partial["meta"]["stop_reason"], "approval_expired")
+        clock[0] += 2
+        again = self.ask("继续", [], partial, reference="continue")
+        self.assertEqual(again["data"]["status"], "confirmation_required")
+        self.assertEqual(again["data"]["plan"]["steps"][0]["arguments"]["batch_id"], "B1")
+        self.assertEqual([s["tool"] for s in self.tools(self.reply(again))], [WHY])
+
     def test_independent_flow_and_required_order(self):
         for names in ([SEND, PASSAGES], [PASSAGES, SEND]):
             result = self.reply(self.ask(AT + "实际发了什么，顺便查一下这分钟有多少车经过", names))

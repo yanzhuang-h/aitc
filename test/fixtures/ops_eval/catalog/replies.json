@@ -1,0 +1,20 @@
+{
+  "dev-1": [{"goals": ["query_round_send"], "reference": "new"}],
+  "dev-2": [{"goals": ["query_round_send"], "reference": "new"}],
+  "dev-3": [{"goals": ["query_round_send"], "reference": "new"}],
+  "dev-4": [{"goals": ["query_round_send", "query_flow_passages"], "reference": "new"}],
+  "dev-5": [{"goals": ["query_round_send"], "reference": "new"}],
+  "dev-6": [{"goals": ["query_flow_passages"], "reference": "new"}],
+  "hold-1": [{"goals": ["query_flow_passages", "query_round_send"], "reference": "new"}],
+  "hold-2": [{"goals": ["query_flow_passages"], "reference": "new"}],
+  "hold-3": [{"goals": ["query_round_send"], "reference": "new"}],
+  "hold-4": [{"goals": ["query_latest_send"], "reference": "new"}],
+  "hold-5": [{"goals": ["query_latest_report"], "reference": "new"}],
+  "hold-6": [{"goals": ["query_flow_passages"], "reference": "new"}],
+  "hold-7": [{"goals": ["diagnose_round"], "reference": "new"}],
+  "hold-8": [{"goals": ["query_round_send"], "reference": "new"}],
+  "transfer-1": [{"goals": ["query_round_send"], "reference": "new"}, {"goals": ["diagnose_round"], "reference": "round"}],
+  "transfer-2": [{"goals": ["query_round_send", "diagnose_round"], "reference": "new"}],
+  "transfer-3": [{"goals": ["query_round_send"], "reference": "new"}],
+  "transfer-4": [{"goals": ["query_flow_passages"], "reference": "new"}]
+}

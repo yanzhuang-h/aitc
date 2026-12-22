@@ -364,9 +364,11 @@ def run(output, live=False, *, loop=False, multi=False):
                     data=json.dumps(dict(case["input"], case_id=key)).encode(),
                     headers={"Content-Type": "application/json"},
                 )
+                http_ok = False
                 begin = perf_counter()
                 try:
                     with urlopen(req, timeout=30) as wire:
+                        http_ok = wire.status == 200
                         response = json.load(wire)
                     elapsed = (perf_counter() - begin) * 1000
                     assertions, unsupported, trace = grade(case, rule, response)
@@ -377,6 +379,7 @@ def run(output, live=False, *, loop=False, multi=False):
                 steps = trace.get("steps", [])
                 usage = trace.get("model_usage", {})
                 results[key] = {
+                    "http_ok": http_ok,
                     "passed": all(assertions.values()),
                     "category": case["category"],
                     "source": case["source"],

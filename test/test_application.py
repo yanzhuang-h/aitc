@@ -94,7 +94,7 @@ class ApplicationTest(unittest.TestCase):
             self.assertEqual(error.__cause__.status_code, 503)
             self.assertNotIn("private-probe", traceback.format_exc())
         else:
-            self.fail("必需模型不可用时应拒绝启动")
+            self.fail("必需模型不可用时独立就绪检查应失败")
         self.assertNotIn("private-probe", str(app.logger.error.call_args_list))
 
     def test_llm_unavailable_warns_but_starts(self):
@@ -173,9 +173,18 @@ class ApplicationTest(unittest.TestCase):
                 listener.join(timeout=3)
             self.assertFalse(broadcast.is_alive() or listener.is_alive())
 
-    def test_llm_unavailable_required_blocks_start(self):
+    def test_required_model_fails_its_own_check_without_blocking_core(self):
         config, http, tcp, scheduler, pipeline = _Component(), _Component(), _Component(), _Component(), _Pipeline()
         llm = _LLMClient(ok=False)
         app = AITCApplication(config_sync_manager=config, http_server=http, tcp_server=tcp, decision_pipeline=pipeline, prediction_scheduler=scheduler, decision_interval=0.01, llm_client=llm, llm_required=True)
         with self.assertRaises(RuntimeError):
-            app.start()
+            app._check_llm_ready()
+        app.logger = Mock()
+        app.start()
+        self.addCleanup(app.stop)
+        app._llm_probe.join(timeout=2)
+        self.assertEqual(llm.checked, 2)
+        app.logger.error.assert_called_once()
+        self.assertEqual(http.calls, ["start"])
+        self.assertEqual(tcp.calls, ["broadcast"])
+        self.assertTrue(app._decision_thread.is_alive())

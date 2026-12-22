@@ -27,6 +27,7 @@ class QueryTurn:
     arguments: dict = field(default_factory=dict)
     resume: dict | None = None
     confirmed: dict | None = None
+    approved_until: float | None = None
     pending_plan: dict | None = None
     remaining_plan: dict | None = None
 

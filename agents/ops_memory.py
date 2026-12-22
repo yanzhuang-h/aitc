@@ -234,6 +234,7 @@ class _Session:
         self._head = head
         self.previous = previous
         self.confirmed = self.pending = self.approval = None
+        self.approved_until = None
 
     def append(self, record, *, proposal=None, pending=None):
         if self._store is None:
@@ -327,6 +328,8 @@ class OpsMemory:
             db.execute("UPDATE conversations SET last_active=?,expires_at=? WHERE scope=? AND id=?",
                        (now, now + self._ttl, *key))
             session.confirmed = json.loads(plan)
+            # 会话续期只保证能交付已执行的结果，不能延长本次查询授权。
+            session.approved_until = monotonic() + (expires_at - now)
 
     @contextmanager
     def query(self, scope, conversation_id=None, after_turn=None, *, remember=False, source=None,

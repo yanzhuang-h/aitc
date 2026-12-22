@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from enum import StrEnum
+import logging
 import os
 from pathlib import Path
 
@@ -334,14 +335,23 @@ class RuntimeSettings:
     experience_release: ExperienceReleaseSettings = field(default_factory=ExperienceReleaseSettings)
 
     @classmethod
-    def from_environment(cls) -> "RuntimeSettings":
+    def from_environment(cls, *, optional_model: bool = False) -> "RuntimeSettings":
         """从环境变量加载配置，未设置时沿用字段默认值。
 
         先加载项目根目录 ``.env``（不覆盖已存在的环境变量）；
         同一配置存在两套变量名时，``AITC_*`` 优先于 ``LLM_*``。
         """
         _load_dotenv()
-        model = ModelSettings()
+        try:
+            model = ModelSettings()
+        except ValueError as error:
+            if not optional_model:
+                raise
+            # 仅控制服务允许禁用错误的模型配置。不要重读原环境或记录可能含密钥的输入。
+            logging.getLogger("aitc.runtime").warning(
+                "模型配置无效，关闭模型连接，交通服务独立运行: %s", type(error).__name__,
+            )
+            model = ModelSettings.model_construct(enabled=False, provider="disabled")
         run_mode = RunMode(os.getenv("AITC_RUN_MODE", RunMode.DEVELOPMENT))
         # 运行模式只决定以下默认值；显式环境变量仍可覆盖
         mode_defaults = {
@@ -399,6 +409,12 @@ class RuntimeSettings:
 
     def validate(self) -> "RuntimeSettings":
         """在创建网络服务前校验关键配置范围；不合法直接抛 ValueError。"""
+        self.validate_core()
+        self.model_settings
+        return self
+
+    def validate_core(self) -> "RuntimeSettings":
+        """流量接收、调度和发送必须独立通过校验。模型在装配网关时单独校验。"""
         for name, port in (("tcp_port", self.tcp_port), ("http_port", self.http_port)):
             if not 1 <= port <= 65535:
                 raise ValueError(f"{name} 端口必须在 1-65535 之间（must be between 1 and 65535）")
@@ -410,7 +426,6 @@ class RuntimeSettings:
             raise ValueError("flow_duration_seconds 必须为正数（must be positive）")
         if not 0 <= self.prediction_hour <= 23 or not 0 <= self.prediction_minute <= 59:
             raise ValueError("预测调度时刻超出范围（prediction schedule is out of range）")
-        self.model_settings
         return self
 
     @property

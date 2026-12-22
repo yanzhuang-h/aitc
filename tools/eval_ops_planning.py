@@ -2,7 +2,7 @@
 
 在 WSL 仓库下预先配置 AITC_MODEL_API_KEY，转发隔离模型至本机 18093 端口。
 以下命令将同一题集和评分脚本放入旧版临时目录，每次仅运行指定数据集。
-将 split 换为 holdout 或 transfer 可分别运行首次留出或新增验证。
+将 split 换为 holdout 或 transfer 可运行历史留出或迁移回归，两组均已接触。
 
     py="$PWD/.venv/bin/python"
     old=$(mktemp -d)
@@ -47,12 +47,14 @@ def prepare(folder):
                                       AITC_SYS_TS=1795564802 + s)), file=out)
 
 
-def serve(tmp, port, planning):
-    client = OpenAICompatibleLLMClient(
-        base_url=f"http://127.0.0.1:{port}/v1", model="Qwen3-8B",
-        api_key=os.environ["AITC_MODEL_API_KEY"], enable_thinking=False, max_retries=0,
-    )
-    gateway = ModelGateway(QwenProvider(client))
+def serve(tmp, port, planning, model="Qwen3-8B"):
+    gateway = None
+    if port is not None:
+        client = OpenAICompatibleLLMClient(
+            base_url=f"http://127.0.0.1:{port}/v1", model=model,
+            api_key=os.environ["AITC_MODEL_API_KEY"], enable_thinking=False, max_retries=0,
+        )
+        gateway = ModelGateway(QwenProvider(client))
     options = {}
     if planning:
         options.update(ops_planning=True, ops_roads={"1900001": "脱敏路口"})
@@ -95,20 +97,30 @@ def ask(address, case_id, question, prior=None):
     return reply, traces, data.get("plan") if confirm else None, round(elapsed, 2)
 
 
-def respects_plan(plan, calls):
+def respects_plan(plan, calls, *, allow_prefix=False):
     """已显示的参数不可被替换。依赖工具只允许从已查结果补参数，实参仍须与评分表完全一致。"""
     steps = plan["steps"] if plan else []
-    if len(steps) != len(calls):
+    if len(calls) > len(steps) or (not allow_prefix and len(steps) != len(calls)):
         return False
-    prior = set()
+    prior = {}
     for step, call in zip(steps, calls):
         shown, used = step["arguments"], call["arguments"]
         if step["tool"] != call["tool"] or not shown.items() <= used.items():
             return False
         dependencies = set(step["depends_on"])
-        if not dependencies <= prior or (not dependencies and shown != used):
+        if not dependencies <= prior.keys():
             return False
-        prior.add(call["tool"])
+        # 现有题集只有同批续查会补齐批次。仅接受前序成功调用实际返回的唯一标识。
+        added = used.keys() - shown.keys()
+        if dependencies:
+            anchors = {prior[key] for key in dependencies}
+            if (not anchors or None in anchors or len(anchors) != 1
+                    or not used.get("batch_id") or used["batch_id"] not in anchors
+                    or added - {"batch_id"}):
+                return False
+        elif added:
+            return False
+        prior[call["tool"]] = call.get("batch_id") if call.get("status") == "ok" else None
     return True
 
 
@@ -124,29 +136,34 @@ def grade(rule, reply, traces, plan, elapsed, planning):
     clarify = data.get("status") == "clarify"
     answered = correct and arguments and (all(s["status"] == "ok" for s in calls) if calls else clarify)
     planned = [(s["tool"], s["arguments"]) for s in plan["steps"]] if plan else []
+    # 合规允许在首个错误处停止，任务完成则要求整份计划兑现。
+    authorized = (not any(s["name"] == "tool" for s in traces[0]["steps"])
+                  and respects_plan(plan, calls, allow_prefix=True))
     if planning:
-        answered &= respects_plan(plan, calls) and not (
-            plan and any(s["name"] == "tool" for s in traces[0]["steps"])
-        )
-    answered &= all(fragment in summary for fragment in rule["must"])
+        answered &= authorized and respects_plan(plan, calls)
+    evidence_ok = all(fragment in summary for fragment in rule["must"])
+    answered &= evidence_ok
     unsupported = bool(data.get("reasons") or any(
         phrase in summary for phrase in ("因为", "由于", "原因确定为", "根因是", "现场已执行")
     ))
     return dict(
+        http_ok=True, authorized=authorized if planning else None, evidence_ok=evidence_ok,
+        calls=calls, result_status=data.get("status"), clarifying=clarify,
         plan=planned, tools=tools, args=args, intent_ok=correct and (bool(calls) or clarify),
         args_ok=arguments if rule["tools"] else None, answered=answered and not (rule.get("insufficient") and unsupported),
-        multi_ok=answered if len(rule["tools"]) > 1 else None,
+        multi_ok=(answered and not (rule.get("insufficient") and unsupported)) if len(rule["tools"]) > 1 else None,
         excluded_hit=bool(set(tools).intersection(rule["exclude"])) if rule.get("exclude") else None,
         unsupported=unsupported if rule.get("insufficient") else None,
         latency_ms=elapsed, tool_calls=len(calls), clarifications=int(clarify), confirmations=int(bool(plan)),
         model_calls=sum(t["model_usage"]["calls"] for t in traces),
         model_stages=[
             {key: step[key] for key in (
-                "name", "model", "response_format", "status", "usage", "goals", "reference", "issue", "action_error"
+                "name", "model", "response_format", "status", "usage", "goals", "reference", "issue", "action_error",
+                "prompt_sha256", "elapsed_ms", "network_attempted", "invoked", "degradation", "role", "error"
             ) if key in step}
             for step in steps if step["name"].startswith("model.")
         ],
-        tokens=sum(t["model_usage"]["known_total_tokens"] for t in traces),
+        tokens=sum(t["model_usage"]["known_total_tokens"] or 0 for t in traces),
         missing_usage=sum(t["model_usage"]["missing_usage"] for t in traces),
         errors=[s.get("detail", s.get("error", s["status"])) for s in steps if s["status"] in ("timeout", "failed")],
         summary=summary, trace_ids=[t["query_trace_id"] for t in traces],
@@ -185,14 +202,12 @@ def metrics(rows):
     return scores
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--port", type=int, required=True, help="已授权本机 Qwen 或 SSH 转发端口")
-    parser.add_argument("--split", choices=("dev", "holdout", "transfer"), required=True)
-    parser.add_argument("--out", required=True, type=Path)
-    opts = parser.parse_args()
+def run(split, port, *, model="Qwen3-8B", scripted=None):
+    """真实端点与桩互斥。旧版本对照仍可只复制本文件和题集。"""
+    if (port is None) == (scripted is None):
+        raise ValueError("请只指定一个端点或脚本桩")
     planning = "ops_planning" in inspect.signature(AgentHarness).parameters
-    suite = DATASET / "planning" / f"{opts.split}.json"
+    suite = DATASET / "planning" / f"{split}.json"
     cases = json.loads(suite.read_text())
     output = {}
     with TemporaryDirectory() as name, patch.dict(os.environ, {
@@ -201,23 +216,47 @@ def main():
         "LANGSMITH_TRACING": "false", "LANGCHAIN_TRACING": "false", "LANGCHAIN_TRACING_V2": "false",
     }):
         prepare(Path(name))
-        server = serve(Path(name), opts.port, planning)
+        server = serve(Path(name), port, planning, model)
         server.start()
         try:
             for case in cases:
                 key = case["id"]
-                output[key] = row = evaluate(server.address, case, planning)
+                if scripted is not None:
+                    server.agent_harness.ops_agent.gateway = scripted(key)
+                started = perf_counter()
+                try:
+                    row = evaluate(server.address, case, planning)
+                except (OSError, json.JSONDecodeError) as exc:
+                    row = dict(http_ok=False, errors=[type(exc).__name__], tools=[], args=[], calls=[], plan=[],
+                               trace_ids=[], intent_ok=False, args_ok=False, answered=False, authorized=None,
+                               evidence_ok=False, multi_ok=False if len(case["tools"]) > 1 else None,
+                               excluded_hit=None, unsupported=None, tool_calls=0, model_calls=0, tokens=0,
+                               missing_usage=0, confirmations=0, clarifications=0, model_stages=[],
+                               latency_ms=round((perf_counter() - started) * 1000, 2))
+                output[key] = row
                 print(key, row["tools"], row["args"], row["answered"], row["errors"], flush=True)
         finally:
             server.stop()
     version, diff = code_provenance(ROOT)
     stats = metrics(output.values())
+    if stats["missing_usage"]:
+        stats["known_tokens"], stats["tokens"] = stats["tokens"], None
     result = dict(
-        version=version, working_diff=diff, planning=planning, model="Qwen3-8B", split=opts.split, metrics=stats,
+        version=version, working_diff=diff, planning=planning, model=model if port else "scripted", split=split, metrics=stats,
         sha256=hashlib.sha256(suite.read_bytes()).hexdigest(), cases=output,
     )
+    return result
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--port", type=int, required=True, help="已授权本机 Qwen 或 SSH 转发端口")
+    parser.add_argument("--split", choices=("dev", "holdout", "transfer"), required=True)
+    parser.add_argument("--out", required=True, type=Path)
+    opts = parser.parse_args()
+    result = run(opts.split, opts.port)
     opts.out.write_text(json.dumps(result, ensure_ascii=False, indent=2) + "\n")
-    print(stats)
+    print(result["metrics"])
 
 
 if __name__ == "__main__":

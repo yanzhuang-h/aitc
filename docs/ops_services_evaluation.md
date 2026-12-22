@@ -1,0 +1,108 @@
+# 总控服务边界与评测
+
+## 运行边界
+
+实线表示已有调用。虚线表示部署拆分后才需要的接入。当前可将 Agent 和 Core 装在一个应用内，推理使用独立 API。没有新增常驻服务。
+
+~~~mermaid
+flowchart LR
+    operator[运维端] --> api
+    subgraph AgentService[Agent Service]
+        api[只读查询入口] --> main[MainAgent / OpsAgent]
+        main --> plan[计划校验和会话确认]
+        plan --> loop[LangChain create_agent]
+        loop --> read[只读工具及参数约束]
+        main -->|显式查询| read
+        main --> state[SQLite 会话与查询 Trace]
+        loop -.-> review[受限专家复核]
+    end
+    main -->|理解和规划| model[Model Service / Qwen]
+    loop -->|条件追查| model
+    subgraph Core[AITC Core Service]
+        ingest[接收与 DataHub] --> dispatch[单口与协调策略]
+        dispatch --> safety[安全复检] --> warehouse[结果仓] --> tcp[TCP 发送]
+        queries[业务查询层] --> warehouse
+        queries --> archives[历史、决策和经验记录]
+        queries --> ingest
+        mcp[授权的 MCP Server] --> queries
+    end
+    read -->|本地注册表| queries
+    read -.->|未来的 MCP Client| mcp
+~~~
+
+| 位置 | 本轮可验证的行为 | 边界 |
+| --- | --- | --- |
+| runtime/application.py、app/config.py、runtime/http_server.py | 控制启动只严格检查 Core 配置。模型配置错误可关闭模型，后台探测失败不影响交通接收、周期任务和发送。四个 Agent 入口的模型等待不占用接收锁。装配失败的 Agent 接口返回 503 | 独立的严格模型就绪检查保留 required 语义。共享进程仍共享资源，未实现物理容灾 |
+| agents/ops_agent.py、ops_runtime.py | MainAgent 由现有 OpsAgent 承担。模型提议目标和依赖，宿主绑定筛选参数和证据。中间件按 Runtime Context 仅绑定本次允许的工具，工具执行前再次检查顺序、依赖、授权时限和调查预算 | 每次至多四项，必查项按确认顺序，条件项由模型依据已取证状态决定。同步工具已开始后不强杀 |
+| agents/ops_conversation.py、ops_memory.py | 自然语言先出计划，不访问业务工具。补问、修改、取消、单次认领和有效期由可信会话控制。同一次授权内可连续查证。若中途过期，保留已完成项，“继续”时须确认剩余计划 | 换口、改时间或目标必须重提。SQLite 保护单次认领，已消费后进程崩溃不会自动重试。无有效作用域不能跳过确认 |
+| agents/qwen_agent.py、tools.py | 旧自然语言工具选择仅保留 6 项基础读取。明确指定的路口由宿主绑定，无法按口过滤则拒绝。旧通用摘要模型只收工具摘要。单口试算留在原专用入口 | 旧工具查询和手工管理接口不是总控调查入口。管理接口仍由原系统负责，不向模型提供 |
+| agents/mcp_server.py、ops_backend.py | MCP 默认 6 项基础读取和 9 项诊断，传 --diagnostics-only 仅 9 项。显式 HTTP 诊断工具与 MCP 调用继续由注册表校验，不需要语言推理 | 旧版的 generate_single_intersection_signal_timing、generate_intersection_plan、get_timetable_plan 和 process_all_intersections 已撤出 MCP，使用方需要迁移 |
+
+确认请求和修改示例见[交互协议](ops_investigation.md)。[LangChain HITL](https://docs.langchain.com/oss/python/langchain/human-in-the-loop) 支持在工具调用前中断。本项目确认的是整份调查计划，还要核验宿主会话、轮次、版本和到期时间。继续用一次确认加原子认领，不为每个只读步骤暂停。无额外显式 LangGraph 状态图。
+
+### 面向独立部署
+
+Core 可以按已验证的宿主身份向现有 MCP 适配器提供最小工具集。以下示例使用 Core 当前在用的查询层。
+
+~~~python
+from agents.mcp_server import create_mcp_server
+from agents.ops_backend import authorized_diagnostics
+
+registry = authorized_diagnostics(query_service, allowed_tools={"query_latest_plan"})
+server = create_mcp_server(registry)
+~~~
+
+1. 目前 Agent 在进程内用本地 Python 工具。单独启动 stdio Server 有自己的缓存，不能读到另一个进程的结果仓。进程内 SDK 测试覆盖了注入同一仓库、发现、调用、拒绝和断开。
+2. 独立部署时先在持仓进程挂载受认证的 MCP 服务。给 Agent 实现 OpsReadBackend.invoke 的 MCP Client 适配器，固定允许的服务、工具、版本、最小范围和超时，远端失败不能回读 Agent 机器上的同名日志。跨进程还需校验路口与时间权限、撤权、连接中断和审计关联。当前未开放网络监听或实现通用 MCP Client。
+3. Agent 自有工具和其他服务的工具各自登记。外部发现结果不能自动进入主控白名单。Agent 只保留调查所需的摘要和引用，运行数据继续留在 Core。
+
+### 专家接口
+
+参考 [LangChain 子智能体](https://docs.langchain.com/oss/python/langchain/multi-agent/subagents) 的受控委派。agents/ops_specialists.py 提供宿主注册与单项证据复核接口。默认注册数为零。简单查询均由主控处理。
+
+| 预留角色 | 宿主允许复核的范围 |
+| --- | --- |
+| SingleIntersectionAgent | 单口观测、配时、发送、经验证据 |
+| GreenWaveAgent | 已查询的同批绿波依据 |
+| RegionalCoordinationAgent | 暂无区域查证工具，白名单为空，拒绝注册执行 |
+
+宿主校验计划、路口参数、查询 Trace 和成功的工具调用 ID，传递只读参数、结果状态、证据引用、模型名、Token 额度与截止时间。处理器只能回报一致、证据不足或冲突，超时与错误保留主答复。没有给处理器读库权、工具执行权或控制权。当前验证的是可信进程内回调契约。真实专家推理、模型用量扣减、并行调度和自动派生均未接入。只有确有独立上下文收益时才接入为工具。
+
+## 统一评测
+
+按 [LangSmith 数据集版本和拆分](https://docs.langchain.com/langsmith/manage-datasets-in-application) 与 [Langfuse 实验记录](https://langfuse.com/docs/evaluation/experiments/experiments-via-sdk) 的组织方式，保留本地数据、独立评分和逐次实验目录。运行不依赖云平台。
+
+~~~bash
+# 仓库根目录执行，默认完全离线
+.venv/bin/python -m tools.ops_eval
+# 指定上一次同套件、同模式的输出
+.venv/bin/python -m tools.ops_eval --compare /绝对路径/上次运行/report.json
+# 已建立本机回环隧道，并通过进程环境提供专用模型凭据后
+.venv/bin/python -m tools.ops_eval --suite planning --qwen-port 18093 --model Qwen3-8B
+~~~
+
+默认写入 ~/.cache/aitc/ops-experiments/ 下的唯一运行目录。可用 --output 指向仓库外。真实端点可通过 --model-revision 标注已核验的权重版本，未提供时留空。旧命令 tools.eval_ops_agent 和 tools.eval_ops_planning 仍可用。
+
+| 套件 | 题数 | 用途 |
+| --- | ---: | --- |
+| legacy，即 base、loop、multi | 60、4、10 | 原冻结协议，包含显式调用、旧模型桩、故障和原工具循环。保留旧口径供回归 |
+| dev | 6 | 用户报告的否定、多目标、口语化表达，配工程归档 |
+| holdout | 8 | 已接触的历史留出题，现归入 regression |
+| transfer | 4 | 已接触的迁移题，包括跨轮、同批、零匹配和时间范围 |
+| planning | 18 | 上述后三组，使用当前模型规划和人工确认协议。评测器模拟点击确认，等待时间不含人工审阅 |
+
+默认 all 执行 92 题。按主要来源有 3 个脱敏现场案例、77 个工程构造案例和 12 个合成案例。当前没有未见测试集。将来在调试前单独冻结新事件，按路口、事件和相邻时间窗隔离。首次评测后登记使用史和用途变更。不可用当前成绩推断未见问题准确率。
+
+### 数据与判定
+
+- 保持 test/fixtures/ops_eval 下原题、评分和归档文件不动。catalog/ids.json 以套件和旧 ID 关联稳定英文 ID。新增案例显式登记下一编号，不重排或复用。tools/ops_eval_catalog.py 检查重复、漏题、工具顺序、参数和排除项。catalog.json 保留来源、拆分、问题、上下文、输入、目标、必要证据与评分表。评分字段只供评测器读取。
+- 离线确认版使用 catalog/replies.json 中既有 Qwen 工具提议作为模型桩。它只复现决策提议和指代，真实 HTTP 入口、会话确认和工具仍读取隔离归档。真实模型模式不加载该桩。既有冻结题与确认版分别统计，桩得分仅用于流程回归。
+- report.json 保存提交、工作区差异指纹、套件及原始指纹、工具和提示词摘要、评分函数指纹、环境、模型与推理配置、UTC 起止时间。report.md 可按失败行和 Trace 定位。cases.jsonl 以 run_id 关联，包含新旧 ID、请求 Trace、调用参数、来源、用量、耗时和结果。raw/ 保留原执行器数据。结果包含案例和评分，不应作为下一轮模型上下文。
+- 对照只允许同数据指纹、评分、模式和案例集。可以更换模型、提示词、工具或实现。通过原套件名、legacy_id 和 original_sha256 核对迁移前结果。旧报告不含的指标保持未知。确认版一次调查可以包含计划与确认两条请求 Trace，跨轮案例还包含前置查询。
+- 请求成功、实际计划、参数、调用顺序、工具执行、肯定证据可用、证据断言、范围合规、容错和任务完成分别计算。旧题沿用必需字段，规划题精确比对实参、同批依赖和答案数字边界。缺证、零命中或正确容错可以完成任务。越权和无据归因使用工具轨迹和固定断言，不能覆盖所有自由表述。没有观测的维度不计分母，缺用量留空。P50/P95 按端到端毫秒值取最近秩。
+
+### 验收范围
+
+【本地可完成】运行 test.test_ops_planning、test.test_ops_approval、test.test_ops_specialists、test.test_model_gateway_integration、test.test_diagnostic_tool_contracts、test.test_mcp_server、test.test_ops_eval_catalog 和 test.test_ops_experiments。检查工具调用前确认、授权失效、跨口拒绝、重复认领、模型停用、模拟发送顺序及冻结集兼容。
+
+【本地实现、生产验收】将来独立部署时在隔离环境做远程鉴权、撤权、断连、真实压力与恢复验证。当前无生产变更，无需为本轮重新导出现场数据。模拟发送仅证明本地输出。

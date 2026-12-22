@@ -116,10 +116,12 @@ AITC_LLM_ENABLED=true AITC_MODEL_PROVIDER=mock .venv/bin/python Server_AITC.py
 AITC_LLM_ENABLED=true AITC_MODEL_PROVIDER=qwen .venv/bin/python Server_AITC.py
 ```
 
-默认模型可选。启动时配时与 TCP 广播无需等待模型就绪，后台探测失败只告警。
-停止应用不会等待在途探测，网络请求按原传输超时结束。显式设置
-`AITC_LLM_REQUIRED=true` 时，在启用模型的前提下仍须同步检查通过后才启动服务。
-关闭模型时跳过探测。
+当前控制服务中，模型探测与接收、配时及 TCP 广播独立。关闭模型时跳过探测。
+启用模型时，`AITCApplication.start()` 在后台探测，停机不等待在途探测，网络请求按原传输超时结束。
+`AITC_LLM_REQUIRED=true` 时后台记录模型就绪错误，控制服务继续运行。
+单独验收模型时，`RuntimeSettings.from_environment().validate()` 严格检查配置，
+`app.model_gateway.check_ready()` 直接报告网关错误。已启用且要求就绪的模型也可用
+`app._check_llm_ready()` 检查，失败时抛出脱敏的 `RuntimeError`。
 LLM 环境变量优先规则可能使进程变量与 .env 中不同名字共同生效，应按表确定最终值。
 
 ## 验证

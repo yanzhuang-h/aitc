@@ -1,11 +1,7 @@
-"""AITC 工具注册中心 MCP 服务器（方向A：自身封装为 MCP 服务器）。
+"""AITC 只读 MCP 服务器。
 
-把 unified ToolRegistry（DataQueryTools 数据查询 + ControlFunctionTools 信号控制，
-两者合并）动态封装为 MCP server：外部 MCP 客户端（VS Code / Claude Desktop /
-Cursor 等）可通过 stdio 启动本模块，执行 ``list_tools`` / ``call_tool``
-调用 AITC 的数据查询与放行控制工具。
-
-新增工具只需在 registry 注册，MCP 层自动暴露，无需修改本文件。
+默认提供兼容的数据读取及诊断。仅需诊断的宿主请加 --diagnostics-only。
+独立进程使用自己的缓存，读取 Core 实时结果需由 Core 注入查询服务。
 
 启动方式（stdio，默认，WSL `.venv`）::
 
@@ -40,14 +36,11 @@ if __name__ == "__main__" and sys.path[0] == str(Path(__file__).resolve().parent
 if str(_PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(_PROJECT_ROOT))
 
-import Lambdas
 
 from agents.ops_agent import OpsAgent
 from agents.ops_routing import DIAGNOSTICS, missing_fields
 from agents.tools import DataQueryTools
 from app.config import RuntimeSettings
-from app.core.tools import SingleIntersectionSignalTimingTool
-from app.core.tools.control_function_tools import ControlFunctionTools
 from app.core.tool_registry import ToolRegistry
 from datahub import (
     ConfigService,
@@ -56,7 +49,6 @@ from datahub import (
     LongTermMemory,
     MemoryQueryLayer,
     ResultWarehouse,
-    RuntimeDataProcessor,
     ShortTermMemory,
 )
 
@@ -74,12 +66,8 @@ _TYPE_MAP: dict[str, type] = {
 
 
 def build_unified_registry(settings: RuntimeSettings | None = None) -> ToolRegistry:
-    """构造统一工具注册中心（数据查询 + 信号控制），不启动任何网络服务器。
-
-    装配与 ``runtime/application.py`` 保持一致，但只保留工具层依赖，
-    供 MCP 服务器与其他进程复用。
-    """
-    settings = (settings or RuntimeSettings.from_environment()).validate()
+    """保留旧客户端读取接口，独立启动时不装配控制策略。"""
+    settings = (settings or RuntimeSettings.from_environment(optional_model=True)).validate_core()
     cache = ShortTermMemory({
         DataKind.FLOW: 600, DataKind.QUEUE: 240, DataKind.STAGE: 600,
         DataKind.EXTEND: 600, DataKind.ONLINE: 1800, DataKind.LATEST: 1800,
@@ -96,19 +84,7 @@ def build_unified_registry(settings: RuntimeSettings | None = None) -> ToolRegis
         long_term_memory=repository,
         quality_monitor=quality_monitor,
     )
-    overflow_warning_map = copy.deepcopy(Lambdas.map_lambda)
-    radar_event_map = {key: {} for key in Lambdas.radar_event_list}
-    signal_timing_tool = SingleIntersectionSignalTimingTool()
-    data_tools = DataQueryTools(query_service, signal_timing_tool=signal_timing_tool)
-    control_processor = RuntimeDataProcessor(cache, Lambdas)
-    control_tools = ControlFunctionTools(
-        data_processor=control_processor,
-        overflow_warning_map=overflow_warning_map,
-        radar_event_map=radar_event_map,
-        flow_duration_seconds=settings.flow_duration_seconds,
-    )
-    control_tools.merge_into(data_tools.registry)
-    return data_tools.registry
+    return DataQueryTools(query_service, read_only=True).registry
 
 
 def _tool_callable(spec, registry: ToolRegistry, diagnostics: OpsAgent):
@@ -125,7 +101,6 @@ def _tool_callable(spec, registry: ToolRegistry, diagnostics: OpsAgent):
             return {"status": "error", "message": type(exc).__name__}
 
     async def _legacy(**kwargs):
-        # 原有控制工具继续串行执行，不为共享运行状态引入新并发。
         try:
             result = registry.invoke(spec.name, {k: v for k, v in kwargs.items() if v is not None})
         except Exception as exc:
@@ -146,13 +121,15 @@ def _tool_callable(spec, registry: ToolRegistry, diagnostics: OpsAgent):
 
 
 def create_mcp_server(registry: ToolRegistry | None = None):
-    """创建 MCP 服务器，自动把 registry 全部工具注册为 MCP tools。"""
+    """拒绝包含未授权能力的注册表，不自动向外提供新工具。"""
     from jsonschema import Draft202012Validator
     from mcp.server.mcpserver import MCPServer
     from mcp.server.mcpserver.exceptions import ToolError
 
     registry = registry if registry is not None else build_unified_registry()
-    # The SDK infers a schema from Python types; publish and validate the original registry contract.
+    if set(registry.names()) - DIAGNOSTICS - DataQueryTools.READ_QUERIES:
+        raise ValueError("MCP 只允许已登记的只读工具")
+    # SDK 从 Python 类型推断的签名缺少范围约束，直接发布并校验注册表契约。
     diagnostics = OpsAgent(registry=registry)
     validators = {
         spec.name: Draft202012Validator(
@@ -186,8 +163,7 @@ def create_mcp_server(registry: ToolRegistry | None = None):
 
     server = RegistryServer(
         "aitc",
-        instructions=("AITC 只读诊断。只能查询已有交通、配时与学习证据，不提供放行控制。"
-                      if set(registry.names()) <= DIAGNOSTICS else "AITC 交通信号控制系统：运行数据查询与放行控制工具。"),
+        instructions="AITC 只读诊断与查询。只能查证已有交通、配时及学习记录。",
     )
     for spec in registry.all_specs():
         server.add_tool(
