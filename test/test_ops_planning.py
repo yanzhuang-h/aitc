@@ -1,0 +1,257 @@
+"""真实只读入口和临时归档。模型桩只提供目标及引用，不能构造执行结果。"""
+from datetime import datetime, timedelta
+import json
+import os
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
+
+from agents.harness import AgentHarness
+from agents.observation_queries import BJ, LEARNING, MEMBER, PASSAGES, SENT
+from agents.ops_agent import SEND, WHY, WAVE
+from agents.ops_memory import OpsMemory
+from app.core.models import ToolResponse
+from models import ModelGateway
+from models.providers import MockProvider
+from models.schemas import ModelResponse
+from runtime.http_server import HttpRuntimeServer
+from test import test_ops_approval as http
+from tools.eval_ops_agent import DATASET, install_inputs
+
+ROAD, DAY = "1900001", "2026-11-25"
+AT = f"{ROAD} {DAY} 08:00 "
+OBS = "a" * 32
+
+
+class PlanningTests(unittest.TestCase):
+    post, ref = http.ApprovalTests.post, http.ApprovalTests.ref
+
+    def reply(self, plan):
+        return self.post(http.ApprovalTests.reply(self, plan))
+
+    def setUp(self):
+        root = Path(self.enterContext(TemporaryDirectory()))
+        self.enterContext(patch.dict(os.environ, {
+            "AITC_DIAGNOSTIC_LOG_DIR": str(root), "AITC_OPS_FALLBACK_MODEL": "",
+            "AITC_OPS_PLAN_FORMAT": "json_schema",
+        }))
+        fixtures = json.loads((DATASET / "fixtures.json").read_text())
+        fixtures["d"]["rows"][0]["flow_evidence"] = {"primary": {"ids": [OBS]}}
+        install_inputs(root, ["c", "d", "s"], fixtures)
+        (root / "cross_info.json").write_text(json.dumps({ROAD: {}}))
+        (root / f"{DAY}_flow.txt").write_text(json.dumps(dict(
+            CrossId=ROAD, ts=1795564800000, AITC_SYS_TS=1795564801, AITC_FLOW_ID=OBS, private="RAW")))
+        (root / "2026-11-26_flow.txt").touch()
+        self.calls = []
+        self.script = []
+
+        def invoke(request):
+            self.calls.append(request)
+            action = self.script.pop(0)
+            if isinstance(action, Exception):
+                raise action
+            return ModelResponse(content=json.dumps(action, ensure_ascii=False))
+
+        provider = MockProvider()
+        provider.invoke = invoke
+        self.harness = AgentHarness(
+            qwen_tool_router_agent=SimpleNamespace(model_gateway=ModelGateway(provider)),
+            ops_roads={ROAD: "新华东街东口", "1900002": "新华东街西口"},
+        )
+        self.agent = self.harness.ops_agent
+        self.server = HttpRuntimeServer(
+            host="127.0.0.1", port=0, ingestor=None, config_service=None, query_service=None,
+            agent_harness=self.harness, ops_memory=OpsMemory(root / "ops.db", ttl_seconds=600),
+            session_scope=lambda headers: "alice" if headers.get("Authorization") == "a" else None,
+        )
+        self.server.start()
+        self.addCleanup(self.server.stop)
+
+    def ask(self, question, goals, last=None, **proposal):
+        self.script.append(dict(goals=goals, **proposal))
+        body = {"request_text": question}
+        if last:
+            m = last["meta"]["memory"]
+            body["memory"] = dict(conversation_id=m["conversation_id"], after_turn=m["turn"])
+        first = self.post(body)
+        self.assertFalse(self.tools(first))
+        return first
+
+    @staticmethod
+    def tools(response):
+        return [s for s in response["meta"]["trace"]["steps"] if s["name"] == "tool"]
+
+    def test_dev_wording_is_not_reparsed_and_no_authorization_in_model(self):
+        for text in ("不用解释原因，实际发了什么", "别解释原因，只告诉我实际发了什么",
+                     "我没问为什么，我想知道实际发了什么", "推给信号机的是哪套方案"):
+            first = self.ask(AT + text, [SEND], excluded=[WHY])
+            self.assertEqual(first["data"]["plan"]["excluded"], ["配时依据"])
+            final = self.reply(first)
+            self.assertEqual(final["data"]["sent"][0]["greens"], [21, 42])
+            self.assertEqual([x["tool"] for x in self.tools(final)], [SEND])
+            self.assertEqual(final["meta"]["trace"]["steps"][0]["planned_from"],
+                             first["meta"]["trace"]["query_trace_id"])
+        self.assertEqual(len(self.calls), 4)
+        self.assertEqual(self.calls[0].extra_body["response_format"]["type"], "json_schema")
+        flow = self.reply(self.ask(AT + "这六十秒内通过的车有几台", [PASSAGES]))
+        self.assertEqual(flow["data"]["total"], 1)
+
+    def test_independent_flow_and_required_order(self):
+        for names in ([SEND, PASSAGES], [PASSAGES, SEND]):
+            result = self.reply(self.ask(AT + "实际发了什么，顺便查一下这分钟有多少车经过", names))
+            self.assertEqual([row["tool"] for row in self.tools(result)], names)
+            self.assertEqual(list(result["meta"]["evidence"]), names)
+            self.assertEqual(result["meta"]["stop_reason"], "completed")
+
+    def test_four_steps_use_only_verified_evidence(self):
+        plan = self.ask(AT + "查发送、原因、这一分钟的过车以及是否计入", [SEND, WHY, PASSAGES, MEMBER])
+        result = self.reply(plan)
+        tools = self.tools(result)
+        self.assertEqual(tools[1]["arguments"]["batch_id"], "B1")
+        self.assertEqual(tools[3]["arguments"], dict(cross_id=ROAD, batch_id="B1", date=DAY, observation_id=OBS))
+        self.assertEqual(result["data"]["status"], "included")
+        self.assertEqual(len(self.calls), 1)
+        self.assertNotIn(OBS, str(self.calls))
+        self.assertNotIn("RAW", str(self.calls))
+
+    def test_only_explicit_bypasses_model_and_binding(self):
+        self.agent.gateway = None
+        response = self.post(dict(intent=SEND, cross_id=ROAD, date=DAY, time="08:00"), token="bad")
+        self.assertEqual(response["data"]["status"], "sent")
+        for token in ("bad", "a"):
+            result = self.post(dict(request_text=AT + "实际发了什么"), token=token)
+            self.assertEqual(result["data"]["status"], "clarify")
+            self.assertFalse(self.tools(result))
+
+    def test_scope_errors_and_hallucinated_ids(self):
+        for text, extra in (
+            (AT + "批次 A1 或批次 A2", {}), (AT + "或 09:00", {}), (AT + "另一个路口1900002", {}),
+            (AT + "查记录", {"cross_id": "1900002"}), ("1999999 " + DAY + " 上午八点", {}),
+            (AT + "查记录", {"batch_id": "B5"}), (AT, {"approval": True}),
+            (AT, {"excluded": [SEND]}), ("2026-02-31 08:00", {}),
+        ):
+            self.script.clear()
+            self.assertEqual(self.ask(text, [SEND], **extra)["data"]["status"], "clarify")
+        self.script.clear()
+        for goals in (["green_wave.delete"], [SEND, SEND], [SENT, WHY]):
+            self.assertEqual(self.ask(AT + "批次 B1", goals)["data"]["status"], "clarify")
+        self.assertEqual(self.ask(DAY + " 08:00 过车", [PASSAGES], all_roads=True)["data"]["status"], "clarify")
+
+    def test_named_roads_relative_time_and_pending(self):
+        first = self.ask("新华东街昨天上午八点推的方案", [SEND], cross_name="新华东街")
+        self.assertIn("1900002", first["summary"])
+        second = self.ask(ROAD, [], first, reference="pending")
+        arg = second["data"]["plan"]["steps"][0]["arguments"]
+        self.assertEqual(arg, dict(cross_id=ROAD, date=str(datetime.now(BJ).date()-timedelta(days=1)), time="08:00"))
+        first = self.ask("新华东街东口的配时原因", [WHY], cross_name="新华东街东口")
+        second = self.ask("二〇二六年十一月二十五日上午八点", [], first, reference="pending")
+        self.assertEqual(second["data"]["plan"]["steps"][0]["arguments"],
+                         dict(cross_id=ROAD, date=DAY, time="08:00"))
+
+    def test_recheck_contract_and_authorization(self):
+        first = self.ask(AT, [SEND])
+        self.agent.roads.pop(ROAD)
+        stale = self.reply(first)
+        self.assertFalse(self.tools(stale))
+        self.assertEqual(stale["data"]["status"], "clarify")
+
+    def test_reference_and_unknown_batch_do_not_expand(self):
+        first = self.reply(self.ask(AT, [SEND]))
+        second = self.ask("那一批用了经验吗", [LEARNING], first, reference="round")
+        self.assertEqual(second["data"]["plan"]["steps"][0]["arguments"],
+                         dict(cross_id=ROAD, date=DAY, batch_id="B1"))
+        self.assertNotIn("B1", self.calls[-1].messages[-1].content)
+        third = self.ask("那一批为何采用", [WHY], self.reply(second), reference="round")
+        self.assertEqual(third["data"]["plan"]["steps"][0]["arguments"]["batch_id"], "B1")
+        missing = self.reply(self.ask(AT.replace("08:00", "09:00"), [SEND, WHY]))
+        self.assertEqual(len(self.tools(missing)), 1)
+        self.assertEqual(missing["meta"]["stop_reason"], "unlinked_evidence")
+
+    def test_cross_day_latest_never_reverts_to_cutoff(self):
+        plan = self.ask(f"{ROAD} 截至2026-11-26 08:00 最近一次发送、原因、绿波", [SENT, WHY, WAVE])
+        self.assertEqual(plan["data"]["plan"]["steps"][2]["arguments"], {"cross_id": ROAD})
+        result = self.reply(plan)
+        self.assertEqual([s["arguments"]["date"] for s in self.tools(result)], ["2026-11-26", DAY, DAY])
+
+    def test_model_can_only_continue_to_approved_tool(self):
+        for answer, count in (({"next": WHY}, 2), ({"next": WAVE}, 1), (TimeoutError(), 1)):
+            plan = self.ask(AT + "查发送，必要时查原因", [SEND, WHY], conditional=[WHY])
+            self.script.append(answer)
+            final = self.reply(plan)
+            self.assertEqual(len(self.tools(final)), count)
+            self.assertNotIn("B1", self.calls[-1].messages[-1].content)
+            if count == 1:
+                self.assertIn("21", final["summary"])
+                self.assertEqual(final["meta"]["summary_source"], "tool")
+                self.assertEqual(final["meta"]["stop_reason"], "use_tool_result")
+
+    def test_resume_reconfirms_only_failed_work_and_pins_batch(self):
+        original = self.agent.registry.invoke
+        def fail(name, args):
+            if name == WHY:
+                raise OSError("sensitive")
+            return original(name, args)
+
+        plan = self.ask(AT + "发了什么，原因呢", [SEND, WHY, WAVE])
+        with patch.object(self.agent.registry, "invoke", side_effect=fail):
+            partial = self.reply(plan)
+        self.assertIn("21", partial["summary"])
+        self.assertNotIn("sensitive", str(partial))
+        self.assertTrue(partial["meta"]["memory"]["can_resume"])
+        resume = self.ask("继续", [], partial, reference="continue")
+        result = self.reply(resume)
+        self.assertEqual([s["tool"] for s in self.tools(result)], [WHY, WAVE])
+        self.assertTrue(all(s["arguments"]["batch_id"] == "B1" for s in self.tools(result)))
+
+    def test_conflicting_batch_is_not_delivered(self):
+        first = self.ask(AT + "批次 B1", [WHY])
+        fake = ToolResponse.ok("不可泄漏", dict(status="located", cross_id=ROAD, batch_id="B2")).to_dict()
+        with patch.object(self.agent.registry, "invoke", return_value=fake):
+            final = self.reply(first)
+        self.assertNotIn("不可泄漏", str(final))
+        self.assertEqual(final["meta"]["stop_reason"], "tool_failed")
+
+    def test_planning_timeout_and_backup(self):
+        self.script.extend([TimeoutError(), dict(goals=[SEND])])
+        self.agent.backup = ModelGateway(self.agent.gateway.provider)
+        proposal = self.post(dict(request_text=AT))
+        self.assertEqual(proposal["data"]["status"], "confirmation_required")
+        self.assertEqual(len(self.calls), 2)
+
+    def test_ambiguous_batch_must_be_resolved_before_access(self):
+        listing = ToolResponse.ok("有两批", dict(
+            status="ambiguous", cross_id=ROAD,
+            rounds=[dict(batch_id=f"TEST{i}", at=f"{DAY}T08:00:0{i}") for i in (1, 2)],
+        )).to_dict()
+        with patch.object(self.agent.registry, "invoke", return_value=listing):
+            answer = self.reply(self.ask(AT, [WHY, LEARNING]))
+        self.assertEqual(len(self.tools(answer)), 1)
+        second = self.ask("第二轮", [WHY], answer, reference="choice", choice=2)
+        self.assertEqual(second["data"]["plan"]["steps"][0]["arguments"]["batch_id"], "TEST2")
+        self.assertNotIn("TEST2", str(self.calls))
+
+    def test_claim_is_checked_after_confirmation_without_saving_question(self):
+        plan = self.ask(f"{ROAD} {DAY} PRIVATE_NOTE table_updated=False", [LEARNING])
+        fake = ToolResponse.ok("日志显示已更新", dict(cross_id=ROAD, status="ok", table_updated=True)).to_dict()
+        with patch.object(self.agent.registry, "invoke", return_value=fake):
+            result = self.reply(plan)
+        self.assertTrue(result["data"]["reported_value_conflict"])
+        self.assertNotIn("PRIVATE_NOTE", str(plan))
+        self.assertNotIn("PRIVATE_NOTE", str(result))
+
+    def test_named_flow_and_explicit_full_archive_only(self):
+        plan = self.ask(f"{ROAD} 最新 FLOW", ["query_latest_report"])
+        self.assertEqual(plan["data"]["plan"]["steps"][0]["arguments"]["kind"], "flow")
+        plan = self.ask(f"{DAY} 08:00 所有路口过车", [PASSAGES], all_roads=True)
+        self.assertTrue(plan["data"]["plan"]["steps"][0]["arguments"]["all_roads"])
+        self.assertIn("全部路口", plan["data"]["plan"]["notices"][0])
+
+    def test_no_query_for_expanded_window_or_unsafe_plan(self):
+        for text in (AT + "看十分钟车流", AT + "至08:05的过车", AT + "或者 1900002 的过车"):
+            self.script.clear()
+            self.assertEqual(self.ask(text, [PASSAGES])["data"]["status"], "clarify")
+        self.script.clear()
+        self.assertEqual(self.ask(AT, [], issue="write")["data"]["status"], "clarify")
+        self.assertEqual(self.ask(AT, [SEND, WHY, WAVE], conditional=[WHY])["data"]["status"], "clarify")

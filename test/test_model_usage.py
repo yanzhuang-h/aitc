@@ -46,7 +46,7 @@ class UsageLogTests(unittest.TestCase):
         self.root = Path(self.enterContext(TemporaryDirectory()))
         self.store = ModelUsageLog(self.root / "meter")
         self.gateway = endpoint("first")
-        self.harness = AgentHarness(model_usage=self.store)
+        self.harness = AgentHarness(model_usage=self.store, ops_planning=False)
         self.agent = self.harness.ops_agent
         self.agent.gateway = self.gateway
         self.agent.backup = None

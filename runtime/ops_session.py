@@ -48,13 +48,13 @@ def local_session(*, archive: Path, db: Path, ttl_seconds: int, token_env: str):
         except sqlite3.Error:
             raise ValueError("不能读取本机会话库") from None
         base = {"conversations", "turns", "digests"}
-        if tables and tables not in (base, base | {"remembered"}):
+        if tables and not base <= tables <= base | {"remembered", "investigations"}:
             raise ValueError("禁止将其他数据库用作会话库")
     return OpsMemory(db, ttl_seconds=ttl_seconds), authorize
 
 
 def dev_session(http_host: str):
-    """仅显式指定独立目录时接入常驻进程。无有效绑定时仍提供单轮查证。"""
+    """仅显式指定独立目录时接入常驻进程。无绑定时禁止需要人工确认的查询。"""
     directory = os.environ.get("AITC_OPS_MEMORY_DIR")
     if not directory:
         return None, None
@@ -78,5 +78,5 @@ def dev_session(http_host: str):
         )
     except (OSError, ValueError, OverflowError, RuntimeError):
         # 不将环境变量、路径或数据库异常原文写入服务日志。
-        logging.getLogger(__name__).warning("本机会话配置或存储不可用，继续提供无状态运维查询")
+        logging.getLogger(__name__).warning("本机会话配置或存储不可用，需人工确认的调查将暂停")
         return None, None

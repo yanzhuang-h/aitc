@@ -26,6 +26,7 @@ class OpsMemoryHTTPTests(unittest.TestCase):
         self.now = 1000
         self.store = OpsMemory(self.root / "ops.sqlite3", ttl_seconds=20, clock=lambda: self.now)
         self.server = HttpRuntimeServer(
+            ops_planning=False,  # 旧版自然语言入口对照
             host="127.0.0.1",
             port=0,
             ingestor=None,

@@ -196,8 +196,8 @@ class BreakerTests(unittest.TestCase):
             patch("agents.endpoint_breaker._shared", self.pool),
         ):
             for _ in range(2):
-                self.assertEqual(OpsAgent(primary).run(args)["data"]["status"], "clarify")
-            result = OpsAgent(primary, backup).run(args)
+                self.assertEqual(OpsAgent(primary, planning=False).run(args)["data"]["status"], "clarify")
+            result = OpsAgent(primary, backup, planning=False).run(args)
             stages = result["meta"]["trace"]["steps"]
             attempts = [s for s in stages if s["name"] == "model.select"]
             self.assertEqual([s["network_attempted"] for s in attempts], [False, True])
@@ -207,11 +207,11 @@ class BreakerTests(unittest.TestCase):
             # 把备用也置于冷却。
             backup.provider.script = iter(["timeout", "timeout"])
             for _ in range(2):
-                OpsAgent(backup).run(args)
-            result = OpsAgent(primary, backup).run(args)
+                OpsAgent(backup, planning=False).run(args)
+            result = OpsAgent(primary, backup, planning=False).run(args)
             self.assertEqual(result["data"]["status"], "clarify")
             self.assertFalse(any(s.get("network_attempted") for s in result["meta"]["trace"]["steps"]))
-            direct = OpsAgent(primary, backup).run(args, SEND)
+            direct = OpsAgent(primary, backup, planning=False).run(args, SEND)
             direct_steps = direct["meta"]["trace"]["steps"]
             self.assertEqual(
                 [s["name"] for s in direct_steps], ["route", "tool", "archive_lookup", "return"]
@@ -227,7 +227,7 @@ class BreakerTests(unittest.TestCase):
                 p.base_url = "http://example.invalid/v1"
                 gw = ModelGateway(p)
                 backup = Mock(base_url="http://backup.invalid", model="backup")
-                agent = OpsAgent(gw, backup, breakers=pool)
+                agent = OpsAgent(gw, backup, breakers=pool, planning=False)
 
                 def tool(**args):
                     if during_tool:
@@ -274,7 +274,7 @@ class BreakerTests(unittest.TestCase):
                     backup = ScriptedProvider([SEND, "summary"], "backup-model")
                     primary.base_url = backup.base_url = "http://same.invalid/v1"
                     pool = EndpointBreakers(3, 20, lambda: self.now)
-                    result = OpsAgent(ModelGateway(primary), ModelGateway(backup), breakers=pool).run(
+                    result = OpsAgent(ModelGateway(primary), ModelGateway(backup), breakers=pool, planning=False).run(
                         args
                     )
                     calls = [e for e in result["meta"]["trace"]["steps"] if e["name"] == "model.select"]

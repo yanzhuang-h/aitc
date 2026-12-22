@@ -21,7 +21,7 @@ class LearningFollowupTests(unittest.TestCase):
         self.root = Path(self.enterContext(TemporaryDirectory()))
         self.enterContext(patch.dict(os.environ, AITC_DIAGNOSTIC_LOG_DIR=str(self.root)))
         self.memory = OpsMemory(self.root / "memory.sqlite3", ttl_seconds=600)
-        self.harness = AgentHarness()
+        self.harness = AgentHarness(ops_planning=False)
         self.first = f"{ROAD} {DAY} 08:00 实际发了什么"
         self.send(14, "B1")
         trace = dict(event="aitc.decision", intersection_id=ROAD, input_timestamp=T0 + 2,

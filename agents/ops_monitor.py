@@ -54,6 +54,12 @@ def _step_summary(event):
         previous = event.get("resumed_from")
         if isinstance(previous, str) and re.fullmatch(r"[0-9a-f]{32}", previous):
             row["resumed_from"] = previous
+    if event["name"] == "approval":
+        origin = event.get("planned_from")
+        if isinstance(origin, str) and re.fullmatch(r"[0-9a-f]{32}", origin):
+            row["planned_from"] = origin
+    if event["name"] in ("proposal", "approval", "model.select") and isinstance(event.get("goals"), list):
+        row["goals"] = [n for n in event["goals"] if isinstance(n, str) and n in DIAGNOSTICS]
     tool = event.get("tool")
     if isinstance(tool, str) and tool in DIAGNOSTICS:
         row["tool"] = tool
@@ -75,8 +81,8 @@ def _step_summary(event):
             row["skill_status"] = "unavailable"
         if event.get("action") in ("next", "order", "use_summary"):
             row["action"] = event["action"]
-        if event.get("response_format") in ("prompt", "json_schema"):
-            row["response_format"] = event["response_format"]
+    if event.get("response_format") in ("prompt", "json_schema"):
+        row["response_format"] = event["response_format"]
     return row
 
 

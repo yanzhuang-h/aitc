@@ -1,4 +1,4 @@
-"""总控只读诊断冻结集。运行 python -m tools.eval_ops_agent。"""
+"""总控旧版路由只读诊断冻结集。运行 python -m tools.eval_ops_agent。"""
 
 import argparse
 from collections import Counter
@@ -81,6 +81,7 @@ def make_agent(mode):
         gateway([SEND, "summary"] if mode == "backup" else ["timeout"], "stub-backup")
         if mode in ("backup", "both_fail")
         else None,
+        planning=False,
     )
     if mode == "tool_fail":
 
@@ -284,7 +285,7 @@ def configured_agent():
         api_style=settings.effective_provider,
         enable_thinking=settings.enable_thinking,
     )
-    return OpsAgent(ModelGateway(provider(client)), backup_gateway())
+    return OpsAgent(ModelGateway(provider(client)), backup_gateway(), planning=False)
 
 
 ARCHIVE_COMMIT = "$Format:%H$"
@@ -339,7 +340,9 @@ def run(output, live=False, *, loop=False, multi=False):
         ingestor=None,
         config_service=None,
         query_service=None,
-        agent_harness=AgentHarness(model_usage=ModelUsageLog(output / "model_usage") if live else None),
+        agent_harness=AgentHarness(
+            model_usage=ModelUsageLog(output / "model_usage") if live else None, ops_planning=False,
+        ),
     )
     server.start()
     try:
@@ -458,6 +461,7 @@ def run(output, live=False, *, loop=False, multi=False):
         "code": version,
         "working_diff_sha256": working_diff,
         "dataset_sha256": digest,
+        "routing": "legacy",
         "mode": "configured_live_model" if live else "deterministic_and_stub",
         "real_model_evaluated": live,
         "stats": stats,

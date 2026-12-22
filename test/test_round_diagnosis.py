@@ -29,6 +29,7 @@ class RoundDiagnosisTests(unittest.TestCase):
         self.t0 = datetime(2026, 11, 25, 8, tzinfo=BJ).timestamp()
         self.ingestor = Mock()
         self.server = HttpRuntimeServer(
+            ops_planning=False,  # 旧版自然语言入口对照
             host="127.0.0.1",
             port=0,
             ingestor=self.ingestor,

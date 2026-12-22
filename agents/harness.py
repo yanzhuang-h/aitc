@@ -57,6 +57,10 @@ class AgentHarness:
         green_wave_service: Any | None = None,
         logger: Any | None = None,
         model_usage=None,
+        ops_planning=True,
+        ops_roads=None,
+        ops_backend=None,
+        ops_gateway=None,
     ) -> None:
         self.signal_timing_tool = signal_timing_tool
         self.symbolic_agent = symbolic_agent
@@ -77,7 +81,9 @@ class AgentHarness:
         from .ops_agent import OpsAgent, backup_gateway
 
         self.ops_agent = OpsAgent(
-            getattr(qwen_tool_router_agent, "model_gateway", None), backup_gateway(), query_service=query_service,
+            ops_gateway if ops_gateway is not None else getattr(qwen_tool_router_agent, "model_gateway", None),
+            backup_gateway(), query_service=query_service,
+            planning=ops_planning, roads=ops_roads, ops_backend=ops_backend,
         )
         self._register_intents()
 

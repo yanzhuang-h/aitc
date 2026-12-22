@@ -11,6 +11,7 @@ from datahub.classifier import DataKind, classify_data
 from datahub.flow_index import FLOW_ID, indexed_lines
 from datahub.writer import RuntimeDataWriter
 from infra.send_evidence import sent_timestamp, socket_timestamp
+from .ops_backend import read_handler
 from .ops_trace import step
 from .round_diagnosis import BJ, _frame, _stamp
 
@@ -37,7 +38,7 @@ FIELDS = {
 TOOLS = {
     LATEST: ("查询最近上报及接收时间", ("cross_id", "date", "time", "kind"), ("cross_id",)),
     GENERATED: ("查看当前结果仓最新生成的方案", ("cross_id",), ("cross_id",)),
-    SENT: ("查发送日志中的最近方案", ("cross_id", "date", "time"), ("cross_id",)),
+    SENT: ("仅查询最新或截至某时的最后一次发送，可能早于指定分钟。指定时刻的实际发送用 query_round_send。", ("cross_id", "date", "time"), ("cross_id",)),
     PASSAGES: (
         "按车辆经过路口的时间查一分钟内的过车明细和车辆数，适用于查车流，不用于统计配时计算批次。",
         ("cross_id", "date", "time", "archive_end", "all_roads"),
@@ -416,6 +417,50 @@ class ObservationQueries:
         )
 
 
+def _membership_decision(road, batch, day, audit):
+    """按决策日查完整的同批记录。跨午夜的 FLOW 仍按接收标识独立查找。"""
+    paths = [_files(day)["trace"]] if day else []
+    for root in archive_dirs():
+        for file in sorted(root.glob("server.log*")):
+            # 未轮转的 server.log 可能包含多日，仍须按记录时间过滤。
+            if file.name != "server.log":
+                if not re.fullmatch(r"server\.log\.\d{4}-\d{2}-\d{2}", file.name):
+                    continue
+                if day and file.name != f"server.log.{day}":
+                    continue
+            paths.append(file)
+    found = None
+    basis = issue = None
+    for file in dict.fromkeys(paths):
+        for _, row in _road_rows(file, "trace", road, audit, batch=batch):
+            if (row.get("event") != "aitc.decision" or row.get("intersection_id") != road
+                    or row.get("batch_id") != batch):
+                continue
+            stamp = _stamp(row.get("input_timestamp"))
+            if day and stamp and stamp.date().isoformat() != day:
+                issue = "同批决策时间与所查日期不符，请核对日期和批次"
+                continue
+            if day and not stamp:
+                # 旧记录没有时间时，只接受日切文件或有同日文件佐证的分日目录。
+                folder = file.parent
+                dated = (file.name == f"server.log.{day}" or (
+                    folder.name in {f"{int(day[5:7])}.{int(day[8:])}", f"{day[5:7]}.{day[8:]}"}
+                    and (folder / f"{day}_flow.txt").is_file()
+                ))
+                if row.get("input_timestamp") is not None:
+                    return None, None, "有效的同批决策时间，原记录时刻无法解析"
+                if not dated:
+                    issue = "可核实所查日期的同批决策时间或分日归档"
+                    continue
+            if found is not None and row != found:
+                return None, None, "同路口同批存在冲突的决策记录，请补充唯一决策 Trace"
+            found = row
+            basis = "input_timestamp" if stamp else "archive_day" if day else "batch_id"
+        if audit[str(file)]["state"] in ("parse_failed", "read_failed"):
+            return None, None, "完整可读的同批决策日志"
+    return found, basis, None if found else issue or "该路口和批次的决策 Trace"
+
+
 def membership(cross_id, batch_id, observation_id, date=None):
     if not isinstance(batch_id, str) or not re.fullmatch(r"[\w-]{1,128}", batch_id):
         raise ValueError("请提供批次 ID")
@@ -425,27 +470,9 @@ def membership(cross_id, batch_id, observation_id, date=None):
     if not locator and not FLOW_ID.fullmatch(observation_id):
         raise ValueError("FLOW 标识应为接收标识或 YYYY-MM-DD_flow.txt#L行号")
     day = Date.fromisoformat(date).isoformat() if date else None
-    traces = [
-        f
-        for d in archive_dirs()
-        for f in sorted(d.glob("server.log*"))
-        if f.name == "server.log" or re.fullmatch(r"server\.log\.\d{4}-\d{2}-\d{2}", f.name)
-    ]
-    paths_to_check = list(dict.fromkeys(([_files(day)["trace"]] if day else []) + traces))
     audit = {}
-    decision = None
     with step("batch_link", cross_id=cross_id, batch_id=batch_id) as event:
-        for f in paths_to_check:
-            for _, r in _road_rows(f, "trace", cross_id, audit, batch=batch_id):
-                if (
-                    r.get("event") == "aitc.decision"
-                    and r.get("intersection_id") == cross_id
-                    and r.get("batch_id") == batch_id
-                ):
-                    decision = r
-                    break
-            if decision:
-                break
+        decision, basis, issue = _membership_decision(cross_id, batch_id, day, audit)
         event["decision_trace_id"] = (decision or {}).get("trace_id")
     raw = None
     files = archives("flow")
@@ -500,13 +527,15 @@ def membership(cross_id, batch_id, observation_id, date=None):
     elif identifier and complete and raw:
         status = "excluded"
     needed = []
-    if not decision:
-        needed.append("该路口和批次的决策 Trace")
+    if issue:
+        needed.append(issue)
     if not raw:
         needed.append("该条 FLOW 的带行号或接收标识的原始记录")
     if decision and status == "unknown":
         needed.append("可关联该条报文的当批两个流量窗口逐条计入明细")
     known = f"原始过车 {raw['record']}，北京时间 {raw['event_at']}。" if raw else ""
+    if basis == "archive_day":
+        known += f"按 {day} 归档定位同批，缺少决策时刻。"
     if isinstance(vector, list) and all(type(x) is int for x in vector):
         known += f"当批主窗口汇总 {sum(vector)} 辆。"
     conclusion = {
@@ -519,7 +548,7 @@ def membership(cross_id, batch_id, observation_id, date=None):
         status,
         f"批次 {batch_id}。{known}{conclusion}。" + ("需补：" + "、".join(needed) if needed else ""),
         batch_id=batch_id,
-        decision={"trace_id": dec.get("trace_id")},
+        decision={"trace_id": dec.get("trace_id"), "time_basis": basis},
         raw=raw,
         traffic_vector=vector,
         windows=checked,
@@ -559,7 +588,7 @@ def learning(date, cross_id=None, batch_id=None, review_id=None, all_roads=False
     return ToolResponse.ok(summary=f"{label} {data.pop('summary')}", data=data).to_dict()
 
 
-def register(registry, service=None):
+def register(registry, service=None, *, backend=None):
     api = ObservationQueries(service)
     methods = {
         LATEST: api.latest,
@@ -586,4 +615,4 @@ def register(registry, service=None):
             ]
         if name == LEARNING:
             schema["dependentRequired"] = {"batch_id": ["cross_id"]}
-        registry.register(name, description, schema, methods[name])
+        registry.register(name, description, schema, read_handler(name, schema, methods[name], backend))

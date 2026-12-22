@@ -31,7 +31,7 @@ class InvestigationRuntimeTests(unittest.TestCase):
         tools.register(SEND, "查询发送", {}, sent)
         tools.register(LEARNING, "同批经验", {}, learned)
         tools.register("green_wave.delete", "不可调用", {}, self.fail)
-        return OpsAgent(ModelGateway(provider), registry=tools)
+        return OpsAgent(ModelGateway(provider), registry=tools, planning=False)
 
     def ask(self, agent, road):
         turn = QueryTurn()

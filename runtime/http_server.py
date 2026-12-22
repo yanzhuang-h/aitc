@@ -69,6 +69,7 @@ class HttpRuntimeServer(LoggingMixin):
         config_service: Any,
         query_service: Any,
         ops_memory: Any | None = None,
+        ops_planning: bool = True,
         session_scope: Callable[[Any], str | None] | None = None,
         agent_harness: Any | None = None,
         signal_timing_tool: Any | None = None,
@@ -95,6 +96,7 @@ class HttpRuntimeServer(LoggingMixin):
 
             agent_harness = AgentHarness(
                 query_service=query_service,
+                ops_planning=ops_planning,
                 signal_timing_tool=signal_timing_tool,
                 qwen_agent=qwen_agent,
                 control_process_agent=control_process_agent,
@@ -131,7 +133,7 @@ class HttpRuntimeServer(LoggingMixin):
                 self._ops_memory.start()
             except (OSError, RuntimeError):
                 self._ops_memory = None
-                self._warning("会话整理未能启动，继续提供无状态运维查询")
+                self._warning("会话整理未能启动，需人工确认的调查将暂停")
         self._info("HTTP server started on %s:%s", *self.address)
 
     def stop(self) -> None:
@@ -556,12 +558,15 @@ class HttpRuntimeServer(LoggingMixin):
                 if isinstance(value, str) and value.strip() and len(value) <= 512:
                     return value
             except Exception:
-                self._warning("总控会话绑定不可用，本轮按无状态请求处理")
+                self._warning("总控会话绑定不可用，本轮不能使用人工确认")
         return None
 
     def _generate_ops_query(self, body: dict[str, Any], headers=None) -> dict[str, Any]:
         scope = self._query_scope(headers)
-        if "memory" in body:
+        planner = getattr(getattr(self.agent_harness, "ops_agent", None), "planning", False)
+        if planner and body.get("intent", "ops_query") == "ops_query" and "request_text" in body:
+            body = {"memory": {"new": True}, **body}
+        if "memory" in body or "approval" in body:
             from agents.ops_conversation import handle_conversation
             reply = handle_conversation(self.agent_harness, body, self._ops_memory, scope)
         else:

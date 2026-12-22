@@ -1,6 +1,5 @@
-"""总控只读入口。显式查询直达工具；调查意图未定时才进入有界模型循环。"""
+"""显式工具直查。普通问句先生成计划，服务端认领后进入受限的只读调查。"""
 
-from copy import deepcopy
 from hashlib import sha256
 import json
 import os
@@ -10,16 +9,15 @@ from time import monotonic
 from app.core.models import ToolResponse
 from app.core.tool_registry import ToolRegistry
 from datahub.flow_index import FLOW_ID
+from lib._local_json_store import unique_keys
 from models import ModelRequest, as_model_gateway
-from .observation_queries import LATEST, GENERATED, SENT, PASSAGES, MEMBER, LEARNING
+from .observation_queries import SENT, PASSAGES, LEARNING
 from .ops_routing import (
-    DAILY_LEARNING, DIAGNOSTICS, ORDERED, ORDERED_NEXT, SEND, WHY, WAVE, QueryTurn,
-    linked_send_batch, missing_fields, report_kinds,
-    diagnostic_intent, resolve_query, tool_arguments, validate_request,
+    DIAGNOSTICS, MERGED_FIELDS, SEND, WHY, WAVE, QueryTurn, linked_send_batch, missing_fields, tool_arguments, validate_request,
 )
 from models.usage import model_label, reported_usage
-from .ops_prompts import TIMING_SKILL, PromptUnavailable, prompt, selection
-from .ops_memory import resume_fields
+from .ops_prompts import TIMING_SKILL, prompt
+from . import ops_plan
 from .ops_trace import query_trace, step
 from .endpoint_breaker import endpoint_id, shared_breakers
 from .qwen_agent import _parse_json_response
@@ -27,7 +25,7 @@ from .tools import DataQueryTools
 
 _TIMING_SECTIONS = {WHY: "decision", LEARNING: "learning", WAVE: "wave"}
 
-MAX_TOOL_CALLS = 4  # 查发送、查原因、查过车、核实是否计入
+MAX_TOOL_CALLS = ops_plan.MAX_TOOL_CALLS
 LOOP_SECONDS = 24  # 追加查证共享原先三次模型请求的等待预算
 
 
@@ -45,37 +43,6 @@ def backup_gateway():
                 default_max_tokens=512,
             )
         )
-
-
-def _summary_contract(choices, order_size, *, ordered, structured):
-    """仅给出本步合法的动作。是否支持约束解码由端点决定，与模型名称和参数量无关。"""
-    instructions = prompt("review")
-    actions = {"use_summary": {"const": True}}
-    if choices:
-        instructions += prompt("follow")
-        actions["next"] = {"type": "string", "enum": list(choices)}
-    instructions += prompt("stop")
-    if order_size:
-        instructions += prompt("order", last=order_size - 1)
-        actions["order"] = {
-            "type": "array", "items": {"type": "integer", "enum": list(range(order_size))},
-            "minItems": order_size, "maxItems": order_size,
-        }
-    if ordered and len(choices) == 1:
-        # 此时只有一项可查。提示中不再列举本步不可用的其他工具。
-        instructions += prompt("one", tool=next(iter(choices)))
-    elif ordered and choices:
-        instructions += prompt("many", why=WHY, wave=WAVE, learning=LEARNING)
-    if not structured:
-        return instructions, None
-    # 各分支严格单字段，因此互斥。编号不重复、工具可用性等仍在宿主复核。
-    schema = {"anyOf": [
-        {"type": "object", "properties": {key: spec}, "required": [key], "additionalProperties": False}
-        for key, spec in actions.items()
-    ]}
-    return instructions, {"response_format": {
-        "type": "json_schema", "json_schema": {"name": "evidence_action", "schema": schema},
-    }}
 
 
 def _summary_action(answer, choices, order_size, event):
@@ -172,11 +139,14 @@ def _clarify(message):
 
 
 class OpsAgent:
-    def __init__(self, gateway=None, backup=None, registry=None, *, breakers=None, query_service=None):
+    def __init__(self, gateway=None, backup=None, registry=None, *, breakers=None, query_service=None,
+                 planning=True, roads=None, ops_backend=None):
+        self.planning = planning
+        self.roads = roads
         self.registry = (
             registry
             if registry is not None
-            else DataQueryTools.register_diagnostics(ToolRegistry(), query_service)
+            else DataQueryTools.register_diagnostics(ToolRegistry(), query_service, backend=ops_backend)
         )
         self.gateway = gateway
         self.backup = backup
@@ -188,24 +158,19 @@ class OpsAgent:
             if turn is None:
                 turn = QueryTurn()
             turn.trace_id = trace["query_trace_id"]
-            with step("route") as event:
-                plan = resolve_query(body, known, previous or {}, bool(self.gateway or self.backup), turn.route)
-                event.update(deepcopy(turn.route))
-                if turn.route["mode"] == "agent_loop":
-                    event["planner"] = "langchain.create_agent"
-            name, args = plan.tool, plan.args
-            if plan.prompt:
-                result = _clarify(plan.prompt)
-            elif plan.resume_tools:
-                result = _Investigation(self, text=plan.text, args=args, turn=turn).resume(plan.resume_tools)
-            elif name:
-                result = self._execute(name, args, turn)
+            if self.planning:
+                result = self._dispatch(body, known, previous or {}, turn)
+                args, name = turn.arguments, turn.tool
             else:
-                result = self._investigate(plan.text, args, turn)
+                # 仅用于重现旧版离线评测，不从请求体读取开关。
+                from .ops_legacy import dispatch
+
+                result, args, name = dispatch(self, body, known, previous, turn)
             data = result.get("data") or {}
             if turn.tool == LEARNING and type(data.get("table_updated")) is bool:
-                stated = re.search(r"(?<![a-z0-9_])table_updated\s*[=:：]\s*(true|false)(?![a-z0-9_])", plan.text, re.I)
-                if stated and (stated[1].lower() == "true") != data["table_updated"]:
+                stated = (turn.confirmed["request"].get("reported_update") if turn.confirmed is not None
+                          else ops_plan.reported_update(body.get("request_text", "")))
+                if stated is not None and stated != data["table_updated"]:
                     data["reported_value_conflict"] = True
                     result["summary"] += "归档日记录与提问中的 table_updated 值不同，请核对复核任务编号和本次补训输出。"
                     trace["reported_value_conflict"] = True
@@ -226,7 +191,7 @@ class OpsAgent:
                 result_status=data.get("status", result["status"]),
                 stop_reason=result.get("meta", {}).get("stop_reason", turn.route["mode"]),
                 summary_source=result.get("meta", {}).get(
-                    "summary_source", "tool" if name else "clarification"
+                    "summary_source", "plan" if data.get("status") == "confirmation_required" else "tool" if name else "clarification"
                 ),
                 cross_id=args.get("cross_id"),
                 batch_id=_trace_batch(data),
@@ -235,6 +200,36 @@ class OpsAgent:
                 pass
             result.setdefault("meta", {})["trace"] = trace
         return result
+
+    def _dispatch(self, body, known, previous, turn):
+        mode = "direct" if known else "confirmed" if turn.confirmed is not None else "plan"
+        turn.route["mode"] = mode
+        with step("route", mode=mode) as event:
+            if known:
+                args = {k: v for k, v in body.items() if k in MERGED_FIELDS and v is not None}
+                if args != tool_arguments(known, args):
+                    return _clarify("该工具不支持全部筛选条件。")
+                if reason := missing_fields(known, args):
+                    return _clarify(reason)
+                event["tool"] = known
+            elif mode == "confirmed":
+                event.update(planner="langchain.create_agent", planned_from=previous.get("query_trace_id"))
+        if known:
+            return self._execute(known, args, turn)
+        if mode == "plan":
+            if not body.get("request_text", "").strip():
+                return _clarify("请说明想查的内容，或直接指定只读工具。")
+            return _Investigation(self, turn).propose(body, previous)
+        with step("approval", planned_from=previous.get("query_trace_id")) as check:
+            try:
+                plan = ops_plan.build(self, turn.confirmed["request"])
+                if plan != turn.confirmed:
+                    raise ValueError("changed")
+            except (KeyError, TypeError, ValueError, OverflowError):
+                check["status"] = "rejected"
+                return _clarify("工具、权限或路口范围已变化，请重新提交查询并确认。")
+            check["goals"] = plan["request"]["goals"]
+        return _Investigation(self, turn).run_plan(plan)
 
     def _execute(self, name, args, turn, *, call_id=None):
         if name not in DIAGNOSTICS:
@@ -250,8 +245,7 @@ class OpsAgent:
                 result = ToolResponse.error("工具执行失败：" + type(error).__name__).to_dict()
                 event["error"] = type(error).__name__
             data = result.get("data") or {}
-            if ((call_id or turn.route.get("mode") == "resume")
-                    and result["status"] == "ok" and _scope_conflict(args, data)):
+            if result["status"] == "ok" and _scope_conflict(args, data):
                 # 工具异常返回了其他批次时，不把错配摘要或定位信息带进本轮及会话。
                 event["error"] = "evidence_scope_mismatch"
                 result = ToolResponse.error("返回的证据与本轮查询范围不一致，请核对归档。").to_dict()
@@ -268,166 +262,9 @@ class OpsAgent:
                 result["meta"]["stop_reason"] = "tool_failed"
             return result
 
-    def _investigate(self, text, args, turn):
-        from .ops_runtime import evidence_agent
-
-        run = _Investigation(self, text, args, turn)
-        if not run.initial:
-            return _clarify("没有符合这些条件的查询，请核对路口、北京时间、批次和 FLOW 接收标识。")
-
-        evidence_agent(tuple(run.descriptions.items())).invoke(
-            {"messages": [{"role": "user", "content": "只读查证"}]},
-            {"recursion_limit": 2 * MAX_TOOL_CALLS + 4}, context=run,
-        )
-        return run.result()
-
-
-def _single_target(part):
-    # 只对可独立识别的请求限定工具。
-    if part and not re.search(r"和|以及|并|，|、|,|然后|再查", part):
-        return diagnostic_intent(part) or (SEND if re.fullmatch(r"(?:查|看|核对)?发送", part) else None)
-
-
-_GOAL_LABELS = {
-    SEND: "本轮发送", WHY: "配时依据", LEARNING: "经验影响", WAVE: "绿波建议",
-    PASSAGES: "过车记录", MEMBER: "当批是否计入", LATEST: "最近上报", SENT: "最近发送", GENERATED: "最近生成",
-}
-
-
-_NEGATED = re.compile(r"不问|不用|无需|不要|不必|别查|不查")
-
-
-def _follow_targets(text):
-    """先判断分句的否定范围，再拆并列工具，避免把“别查经验和绿波”拆成要求查绿波。"""
-    targets = {}
-    for clause in re.split(r"[，,。；;]", text):
-        negative = _NEGATED.search(clause)
-        if negative:
-            clause = clause[negative.end():]
-        for part in re.split(ORDERED_NEXT + r"|以及|并且|并(?=查|看|核)|[、和]", clause):
-            part = part.strip()
-            if not part:
-                continue
-            name = _single_target(part)
-            if not name and PASSAGES in targets and re.search("计入|参与|算进|纳入", part):
-                name = MEMBER
-            if not name and re.fullmatch(r"(?:查|看|核对)?(?:同批)?经验(?:表)?", part):
-                name = LEARNING
-            if negative:
-                targets.pop(name, None)
-            elif name:
-                targets.setdefault(name, part)
-    return targets
-
 
 class _Investigation:
-    """单次查询的宿主上下文。图消息只传动作与执行状态，原始业务证据留在本次查询中。"""
-
-    def __init__(self, host, text, args, turn):
-        self.host, self.text, self.args, self.turn = host, text, args, turn
-        self.deadline = monotonic() + LOOP_SECONDS
-        self.ordered = ordered = ORDERED.search(text)
-        self.first = text[:ordered.end("first")].strip(" ，,。") if ordered else text
-        self.follow = text[ordered.end():].strip(" ，,。") if ordered else ""
-        self.scope = dict(args)
-        self.history = {}
-        self.last = self.selected = self.failed_followup = None
-        self.stop_reason = "clarify"
-        self.descriptions = {s.name: s.description for s in host.registry.all_specs() if s.name in DIAGNOSTICS}
-        latest = r"截至|截止|为止|之前|最近|最后一次|最新|上一次|上一笔"
-        self.cutoff = "kind" in args or bool(re.search(latest, self.first))
-        # 后问的独立时间范围不能改变首问，也不能借用首问的批次代查日更。
-        self.independent = bool(re.search(latest, self.follow) or DAILY_LEARNING.search(self.follow))
-        self.start = _single_target(ordered.group("first").strip(" ，,。")) if ordered else None
-        self.targets = _follow_targets(self.follow)
-        self.round_anchor = None
-        self.initial = self.available()
-
-    def resume(self, names):
-        """用户已指定的同批缺项直接查工具，沿用本轮调用预算及原结果合并逻辑。"""
-        self.targets = dict.fromkeys(names)
-        self.round_anchor = dict(self.scope)
-        self.stop_reason = "resumed"
-        for name in names:
-            if monotonic() >= self.deadline:
-                self.stop_reason = "deadline"
-                break
-            if len(self.history) >= MAX_TOOL_CALLS:
-                self.stop_reason = "tool_limit"
-                break
-            status = self.execute(name, None)
-            if self.failed_followup:
-                self.stop_reason = "tool_failed"
-                break
-            if status in ("ambiguous", "clarify"):
-                self.stop_reason = status
-                break
-        return self.result()
-
-    def next_tool(self, *, after_tool):
-        if monotonic() < self.deadline:
-            name = self.review() if after_tool else self.select()
-            if not name or monotonic() < self.deadline:
-                return name
-        self.stop_reason = "deadline"
-        return None
-
-    def pending(self):
-        return [tool for tool in self.targets if tool not in self.history or tool == self.failed_followup]
-
-    def available(self):
-        history, args, scope = self.history, self.args, self.scope
-        # 首次查询必须保留用户给的筛选条件。续查只能用同轮事实，不拼接两个独立的“最新”。
-        choices = {}
-        requested = self.start
-        if history:
-            pending = self.pending()
-            if not pending and (self.targets or _NEGATED.search(self.follow)):
-                return {}
-            requested = pending[0] if pending else None
-        for name, description in self.descriptions.items():
-            if requested and name != requested:
-                continue
-            if name == LEARNING:
-                # 续查只沿已定位的配时批次核验采用情况，不由模型猜学习来源日。
-                if not history and "time" in args:
-                    continue
-                if history and not self.round_anchor:
-                    continue
-            if name in history or (history and name in (LATEST, GENERATED, SENT)):
-                continue
-            if not history and "time" in args:
-                # “截至 08:00 最近一次”可在更早的批次，不能替代“08:00 这一轮”。
-                if self.cutoff != (name in (LATEST, SENT)):
-                    continue
-            if SENT in history and name not in (WHY, WAVE, LEARNING):
-                continue  # 最近发送只锚定了该批，不能把截止时刻当作过车窗口。
-            params = tool_arguments(name, scope)
-            if not history and args.keys() - params.keys():
-                continue
-            if not missing_fields(name, params):
-                choices[name] = description
-        return choices
-
-    def execute(self, name, call_id):
-        turn = self.turn
-        params = tool_arguments(name, self.scope)
-        if name == LATEST and (kinds := report_kinds(self.first)):
-            params["kind"] = kinds.pop()
-        previous = turn.tool, turn.arguments
-        result = self.host._execute(name, params, turn, call_id=call_id)
-        status = (result.get("data") or {}).get("status", result["status"])
-        self.history[name] = {"status": status, "summary": result["summary"]}
-        if _tool_failed(result) and (self.last is not None or self.turn.route.get("mode") == "resume"):
-            # 会话锚定最后成功查到的证据。失败调用单独记入本轮证据与 Trace。
-            self.failed_followup = name
-            if self.last is None:
-                self.last = result
-            else:
-                turn.tool, turn.arguments = previous
-        else:
-            self.last = result
-        return status
+    """有界循环运行上下文。只执行已认领的步骤，所有工具参数由宿主绑定。"""
 
     def invoke(self, gateway, instructions, payload, event, *, extra_body=None):
         event["prompt_sha256"] = sha256(instructions.encode("utf-8")).hexdigest()
@@ -454,154 +291,202 @@ class _Investigation:
         event["model"] = model_label(raw.get("model") or gateway.model)
         # 返回格式损坏也可能已产生用量，先记录计数再解析模型的选择。
         event["usage"] = reported_usage(raw.get("usage"))
+        if self.host.planning:
+            try:
+                return json.loads(reply.content, object_pairs_hook=unique_keys)
+            except (ValueError, RecursionError):
+                return None
         return _parse_json_response(reply.content)
 
-    def select(self):
-        candidates = [g for g in (self.host.gateway, self.host.backup) if g is not None]
-        for index, gateway in enumerate(candidates):
-            with_backup = index + 1 < len(candidates)
-            try:
-                with step(
-                    "model.select", degradation="try_backup" if with_backup else "clarify",
-                ) as event:
-                    try:
-                        decision = self.invoke(
-                            gateway,
-                            selection(self.ordered),
-                            {"问题": self.first, "已给条件": sorted(self.args), "可用工具": self.initial}, event,
-                        )
-                    except Exception:
-                        # 必须在步骤结束前确定实际降级路径，避免明细把同端点冷却误记为切备。
-                        if (with_backup and (event.get("endpoint_fault") or event.get("skipped"))
-                                and event["endpoint_id"] == endpoint_id(candidates[index + 1])):
-                            event["degradation"] = "clarify"
-                        raise
-                    name = decision.get("tool_name") if isinstance(decision, dict) else None
-                    if name == "clarify" and set(decision) == {"tool_name"}:
-                        event.update(degradation="clarify")
-                        return None
-                    if not isinstance(name, str) or name not in self.initial or set(decision) != {"tool_name"}:
-                        event["action_error"] = (
-                            "invalid_json" if decision is None else
-                            "unexpected_field" if isinstance(decision, dict) and set(decision) - {"tool_name"}
-                            else "unknown_tool"
-                        )
-                        raise ValueError("unknown_or_unclear_tool")
-                    self.selected = gateway
-                    event.update(tool=name, degradation=None)
-                    return name
-            except Exception:
-                if event.get("degradation") == "clarify":
-                    break
+    def __init__(self, host, turn):
+        self.host, self.turn = host, turn
+        self.deadline = monotonic() + LOOP_SECONDS
+        self.descriptions = {s.name: s.description for s in host.registry.all_specs() if s.name in DIAGNOSTICS}
+        self.history = {}
+        self.linked = {}
+        self.stop_reason = None
+        self.last = None
 
-    def review(self):
-        last, history = self.last, self.history
-        name = next(reversed(history))
-        data = last.get("data") or {}
-        if self.failed_followup or _tool_failed(last):
-            self.stop_reason = "tool_failed"
-            return
-        if self.independent:
-            self.stop_reason = "separate_scope"
-            return
-        if len(history) >= MAX_TOOL_CALLS:
-            self.stop_reason = "tool_limit"
-            return
-        if name in (LATEST, GENERATED, MEMBER) or (name in (WAVE, LEARNING) and not self.pending()):
-            # 终点工具直接交付，报文内容、来源路径和原始标识无需发给模型。
-            self.stop_reason = "terminal_tool"
-            return
-        linked = _link_evidence(name, data, self.scope)
-        if linked and name in (SEND, SENT, WHY, WAVE):
-            scope = self.scope
-            self.round_anchor = dict(cross_id=scope["cross_id"], date=scope["date"],
-                                     time=scope.get("send_time", scope["time"]), batch_id=scope["batch_id"])
-        if not linked and name in (WAVE, LEARNING):
-            self.stop_reason = "unlinked_evidence"
-            return
-        choices = self.available() if linked else {}
-        if name == PASSAGES and not linked:
-            self.stop_reason = "flow_not_unique" if data.get("status") == "matched" else data["status"]
-            if data.get("verified"):
-                last["summary"] += "如需核对是否计入，请指定唯一的 FLOW 接收标识或文件行号。"
-            return
-        summary = last["summary"]
-        if name == PASSAGES:
-            summary = "该分钟有唯一可关联的过车记录。"
-        elif name in (WAVE, LEARNING):
-            summary = "已定位同一批次，上一项的查证结果已保留。"
-        pending = self.pending()
-        question = self.targets[pending[0]] if pending else self.follow or self.text
-        sentences = [part + "。" for part in summary.strip("。").split("。") if part]
+    def propose(self, body, previous):
+        gateways = [g for g in (self.host.gateway, self.host.backup) if g]
+        text = body["request_text"]
         try:
-            with step("model.summary", degradation="use_tool_result") as event:
-                setting = ("AITC_OPS_SUMMARY_FORMAT" if self.selected is self.host.gateway
-                           else "AITC_OPS_FALLBACK_SUMMARY_FORMAT")
-                structured = os.getenv(setting) == "json_schema"
-                event["response_format"] = "json_schema" if structured else "prompt"
-                order_size = 0 if name in (PASSAGES, WAVE, LEARNING) else len(sentences)
-                instructions, extra = _summary_contract(
-                    choices, order_size, ordered=bool(pending or (self.ordered and len(history) == 1)), structured=structured,
-                )
-                # 只有同批次、仍待查且本步允许的配时追问才需要领域指引。
-                section = _TIMING_SECTIONS.get(pending[0]) if pending and pending[0] in choices else None
-                if self.round_anchor and section:
+            fields, normalized = ops_plan.literals(body, text)
+        except ops_plan.Ask as error:
+            return _clarify(str(error))
+        for key in ("batch_id", "observation_id", "review_id"):
+            if key in fields:
+                text = text.replace(fields[key], f"<{key}>")
+        payload = ops_plan.context(text, previous, self.turn.pending_plan, self.descriptions)
+        payload["已给条件"] = {k: v for k, v in fields.items() if k in ("date", "time", "cross_id", "kind")}
+        proposal = None
+        for index, gateway in enumerate(gateways):
+            backup = index + 1 < len(gateways)
+            try:
+                with step("model.select", planner="proposal", degradation="try_backup" if backup else "clarify") as event:
+                    prefix = "AITC_OPS_" if gateway is self.host.gateway else "AITC_OPS_FALLBACK_"
+                    fmt = os.getenv(prefix + "PLAN_FORMAT", os.getenv(prefix + "SUMMARY_FORMAT"))
+                    extra = ops_plan.response_format(self.descriptions) if fmt == "json_schema" else None
+                    event["response_format"] = "json_schema" if extra else "prompt"
+                    raw = self.invoke(gateway, prompt("plan"), payload, event, extra_body=extra)
                     try:
-                        instructions = prompt(section, skill=True) + instructions
-                        event.update(skill=TIMING_SKILL, skill_section=section)
-                    except PromptUnavailable:
-                        event["skill_status"] = "unavailable"
-                answer = self.invoke(
-                    self.selected, instructions,
-                    {"已查": {k: v["status"] for k, v in history.items()},
-                     "证据句": sentences, "可续查": choices, "问题": question}, event, extra_body=extra,
-                )
-                action = _summary_action(answer, choices, order_size, event)
-                event["action"] = action
-                if action == "next":
-                    event.update(tool=answer["next"], degradation=None)
-                    return answer["next"]
-                if action == "order":
-                    last["summary"] = "".join(sentences[x] for x in answer["order"])
-                    last["meta"]["summary_source"] = "model_selected_evidence"
-                event.update(source=last["meta"]["summary_source"], degradation=None)
-                self.stop_reason = "answered" if linked else data.get("status", "no_link")
-        except Exception:
-            self.stop_reason = "use_tool_result"  # Trace 记录具体失败，不重跑已完成的查询。
+                        candidate = ops_plan.Proposal.model_validate(raw)
+                        if not set(candidate.goals + candidate.excluded + candidate.conditional) <= self.descriptions.keys():
+                            raise ValueError("unknown_tool")
+                    except ValueError:
+                        event["action_error"] = "invalid_json" if raw is None else "invalid_object"
+                        raise
+                    proposal = candidate
+                    event.update(degradation=None, goals=proposal.goals, reference=proposal.reference)
+                    if proposal.goals:
+                        event["tool"] = proposal.goals[0]
+                break
+            except Exception:
+                if (backup and (event.get("endpoint_fault") or event.get("skipped"))
+                        and event.get("endpoint_id") == endpoint_id(gateways[index + 1])):
+                    break
+        if proposal is None:
+            return _clarify("规划模型不可用或输出无效，未执行查询。请稍后重试或直接选用只读工具。")
+        try:
+            plan = ops_plan.prepare(self.host, proposal, body, body["request_text"], previous, self.turn, fields, normalized)
+        except ops_plan.Ask as error:
+            return _clarify(str(error))
+        except (ValueError, OverflowError):
+            return _clarify("请核对查询条件和时间范围，未执行查询。")
+        if plan["cross_id"]:
+            self.turn.arguments = {"cross_id": plan["cross_id"]}
+        with step("proposal", goals=proposal.goals, cross_id=plan["cross_id"]):
+            return ToolResponse.ok(
+                summary="请确认以下只读调查范围，尚未查询业务数据。",
+                data={"status": "confirmation_required", "plan": plan},
+            ).to_dict()
+
+    def run_plan(self, plan):
+        from .ops_runtime import evidence_agent
+
+        self.plan = plan
+        self.round_anchor = plan["request"].get("round_anchor")
+        self.steps = plan["steps"]
+        evidence_agent(tuple(self.descriptions.items())).invoke(
+            {"messages": [{"role": "user", "content": "执行已确认的只读查询"}]},
+            {"recursion_limit": 2 * MAX_TOOL_CALLS + 4}, context=self,
+        )
+        return self.result()
+
+    def next_tool(self, *, after_tool):
+        if self.stop_reason or len(self.history) == len(self.steps):
+            return None
+        item = self.steps[len(self.history)]
+        if any(name not in self.linked for name in item["depends_on"]):
+            self.stop_reason = "unlinked_evidence"
+            return None
+        if monotonic() >= self.deadline:
+            self.stop_reason = "deadline"
+            return None
+        name = item["tool"]
+        if item["conditional"]:
+            try:
+                choices = {name: self.descriptions[name]}
+                with step("model.summary", degradation="use_tool_result") as event:
+                    instructions = prompt("check", tool=name)
+                    if name in _TIMING_SECTIONS:
+                        instructions = prompt(_TIMING_SECTIONS[name], skill=True) + instructions
+                        event.update(skill=TIMING_SKILL, skill_section=_TIMING_SECTIONS[name])
+                    answer = self.invoke(
+                        self.host.gateway or self.host.backup, instructions,
+                        {"已查": {k: v["status"] for k, v in self.history.items()}, "可续查": choices}, event,
+                    )
+                    action = _summary_action(answer, choices, 0, event)
+                    event.update(degradation=None, action=action)
+                    if action != "next":
+                        self.stop_reason = "conditional_stop"
+                        return None
+            except Exception:
+                self.stop_reason = "use_tool_result"
+                return None
+        if monotonic() >= self.deadline:
+            self.stop_reason = "deadline"
+            return None
+        return name
+
+    def execute(self, name, call_id):
+        item = self.steps[len(self.history)]
+        if name != item["tool"] or name in self.history or self.stop_reason:
+            raise ValueError("未授权的查证步骤")
+        params = dict(item["arguments"])
+        for source in item["depends_on"]:
+            anchor = self.linked[source]
+            if source == PASSAGES:
+                params["observation_id"] = anchor["observation_id"]
+            else:
+                # 最新发送的截止时刻可能和真实发出日期不同。
+                # 不允许后续结果覆盖已展示的明确筛选条件。
+                linked = tool_arguments(name, anchor)
+                if any(linked[k] != params[k] for k in params.keys() & linked.keys()):
+                    self.stop_reason = "evidence_scope_mismatch"
+                    return self.stop_reason
+                params.update(linked)
+        previous = self.turn.tool, self.turn.arguments
+        result = self.host._execute(name, params, self.turn, call_id=call_id)
+        data = result.get("data") or {}
+        status = data.get("status", result["status"])
+        self.history[name] = dict(status=status, summary=result["summary"])
+        if _tool_failed(result):
+            self.stop_reason = "tool_failed"
+            if self.last is not None:
+                self.turn.tool, self.turn.arguments = previous
+                return status
+        elif status in ("ambiguous", "clarify"):
+            self.stop_reason = status
+        else:
+            scope = dict(params)
+            if _link_evidence(name, data, scope):
+                self.linked[name] = scope
+                if name in (SEND, SENT, WHY, WAVE):
+                    self.round_anchor = dict(cross_id=scope["cross_id"], batch_id=scope["batch_id"],
+                                             date=scope["date"], time=scope.get("send_time", scope["time"]))
+        self.last = result
+        return status
 
     def result(self):
-        last, history = self.last, self.history
-        pending = self.pending()
-        if self.failed_followup and self.failed_followup not in pending:
-            pending.insert(0, self.failed_followup)
-        stop_reason = self.stop_reason
-        if last is None:
-            last = _clarify("未能确定要查哪项，请说明要查上报、生成方案、发送、原因还是过车记录。")
-        elif len(history) > 1:
-            # 先前工具的证据也要交付。
-            history[self.turn.tool]["summary"] = last["summary"]
-            last["meta"]["evidence"] = history
-            # 查因也会返回发送记录。同轮重复出现的证据句只展示一次。
-            sentences = dict.fromkeys(
-                part for row in history.values() for part in row["summary"].split("。") if part
-            )
-            last["summary"] = "。".join(sentences) + "。"
-        if self.round_anchor and self.turn.tool in (LEARNING, WAVE):
-            last["meta"]["round_anchor"] = self.round_anchor
-        # 只保存用户已点名、尚未完成的同批目标。独立日期、平台对照值等条件不能静默丢弃。
-        if (pending and self.round_anchor and not self.independent and self.args.keys() <= self.round_anchor.keys()
-                and self.targets.keys() >= set(pending) and stop_reason not in ("ambiguous", "clarify")):
-            self.turn.resume = resume_fields(dict(self.round_anchor, tools=pending))
-        if history and (last["status"] == "ok" or self.turn.resume) and (self.independent or pending):
-            last["meta"]["completion"] = "partial"
-            if pending:
-                last["meta"].update(pending_tool=pending[0], pending_tools=pending)
-            if self.independent:
-                last["summary"] += "后问涉及独立时间范围，请另行指定查询日期或截止时间。"
-            else:
-                missing = "、".join(_GOAL_LABELS[t] for t in pending)
-                last["summary"] += f"{missing}尚未完成查证，以上仅保留已查到的证据和查询状态。"
-                if stop_reason == "answered":
-                    stop_reason = "follow_up_incomplete"
-        last["meta"]["stop_reason"] = stop_reason
+        last = self.last or _clarify("调查未完成，请重新提交问题。")
+        meta = last.setdefault("meta", {})
+        meta["stop_reason"] = self.stop_reason or "completed"
+        if self.round_anchor and self.turn.tool in (WAVE, LEARNING):
+            meta["round_anchor"] = self.round_anchor
+        if len(self.history) > 1:
+            meta["evidence"] = self.history
+            last["summary"] = "\n".join(f"{ops_plan.LABELS[n]}：{v['summary']}" for n, v in self.history.items())
+        completed = len(self.history) - int(self.stop_reason == "tool_failed")
+        pending = self.steps[completed:]
+        if self.stop_reason == "conditional_stop":
+            meta["skipped"] = [item["tool"] for item in pending]
+            last["summary"] += "按条件停止，未查" + "、".join(item["label"] for item in pending) + "。"
+            return last
+        if pending:
+            names = [item["tool"] for item in pending]
+            meta.update(completion="partial", pending_tools=names)
+            last["summary"] += "尚未查证" + "、".join(item["label"] for item in pending) + "。"
+            if self.stop_reason in ("deadline", "use_tool_result", "tool_failed"):
+                self.turn.remaining_plan = self._remaining(pending, names)
         return last
+
+    def _remaining(self, pending, names):
+        """续查只保存可重新确认的同一范围，不能用另一个时间覆盖先前批次。"""
+        args = {}
+        for item in pending:
+            conditions = [item["arguments"]]
+            for dep in item["depends_on"]:
+                if dep in self.linked:
+                    conditions.append(tool_arguments(item["tool"], self.linked[dep]))
+                elif dep not in names:
+                    return None
+            for values in conditions:
+                if any(args[k] != v for k, v in values.items() if k in args):
+                    return None
+                args.update(values)
+        return dict(
+            goals=names, arguments=args, excluded=self.plan["request"]["excluded"],
+            reported_update=self.plan["request"].get("reported_update"),
+            conditional=[item["tool"] for item in pending[1:] if item["conditional"]], remaining=True,
+        )

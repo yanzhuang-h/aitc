@@ -1,0 +1,224 @@
+"""只读计划对照实验。使用本机授权的 Qwen3-8B 和脱敏归档，不访问真实配时服务。
+
+在 WSL 仓库下预先配置 AITC_MODEL_API_KEY，转发隔离模型至本机 18093 端口。
+以下命令将同一题集和评分脚本放入旧版临时目录，每次仅运行指定数据集。
+将 split 换为 holdout 或 transfer 可分别运行首次留出或新增验证。
+
+    py="$PWD/.venv/bin/python"
+    old=$(mktemp -d)
+    git archive a99ed40 | tar -xf - -C "$old"
+    cp tools/eval_ops_planning.py "$old/tools/"
+    cp -r test/fixtures/ops_eval/planning "$old/test/fixtures/ops_eval/"
+    split=dev
+    (cd "$old" && "$py" -m tools.eval_ops_planning --port 18093 --split "$split" --out "$old/base-$split.json")
+    "$py" -m tools.eval_ops_planning --port 18093 --split "$split" --out "$old/new-$split.json"
+"""
+
+import argparse
+import hashlib
+import inspect
+import json
+import math
+import os
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from time import perf_counter
+from types import SimpleNamespace
+from unittest.mock import patch
+from urllib.request import Request, urlopen
+
+from agents.harness import AgentHarness
+from agents.ops_memory import OpsMemory
+from models import ModelGateway
+from models.openai_compatible import OpenAICompatibleLLMClient
+from models.providers import QwenProvider
+from runtime.http_server import HttpRuntimeServer
+from tools.eval_ops_agent import DATASET, ROOT, code_provenance, install_inputs
+
+
+def prepare(folder):
+    fixtures = json.loads((DATASET / "fixtures.json").read_text())
+    install_inputs(folder, ["s"], fixtures)
+    (folder / "cross_info.json").write_text("{}")
+    for day, seconds in [("25", (6, 29, 67)), ("26", (86400,))]:
+        with (folder / f"2026-11-{day}_flow.txt").open("w") as out:
+            for s in seconds:
+                print(json.dumps(dict(cross_id="1900001", ts=(1795564800 + s) * 1000,
+                                      AITC_SYS_TS=1795564802 + s)), file=out)
+
+
+def serve(tmp, port, planning):
+    client = OpenAICompatibleLLMClient(
+        base_url=f"http://127.0.0.1:{port}/v1", model="Qwen3-8B",
+        api_key=os.environ["AITC_MODEL_API_KEY"], enable_thinking=False, max_retries=0,
+    )
+    gateway = ModelGateway(QwenProvider(client))
+    options = {}
+    if planning:
+        options.update(ops_planning=True, ops_roads={"1900001": "脱敏路口"})
+    harness = AgentHarness(qwen_tool_router_agent=SimpleNamespace(model_gateway=gateway), **options)
+    return HttpRuntimeServer(
+        host="127.0.0.1", port=0, ingestor=None, config_service=None, query_service=None,
+        agent_harness=harness, ops_memory=OpsMemory(tmp / "eval.sqlite3", ttl_seconds=300),
+        session_scope=lambda headers: "evaluation-scope" if headers.get("Authorization") == "fixture" else None,
+    )
+
+
+def ask(address, case_id, question, prior=None):
+    """仅向被测接口提供问题。模拟点击确认，确认时不重送计划或参数。"""
+    def post(**fields):
+        req = Request(
+            "http://%s:%d/api/agent/query" % address,
+            data=json.dumps(dict(intent="ops_query", **fields)).encode(),
+            headers={"Content-Type": "application/json", "Authorization": "fixture"},
+        )
+        with urlopen(req, timeout=60) as response:
+            return json.load(response)
+
+    start = perf_counter()
+    memory = {"new": True}
+    if prior:
+        saved = prior["meta"]["memory"]
+        memory = dict(conversation_id=saved["conversation_id"], after_turn=saved["turn"])
+    reply = post(case_id=case_id, request_text=question, memory=memory)
+    traces = [reply["meta"]["trace"]]
+    data = reply.get("data") or {}
+    confirm = data.get("status") == "confirmation_required"
+    if confirm:
+        saved, approval = reply["meta"]["memory"], data["approval"]
+        reply = post(
+            memory=dict(conversation_id=saved["conversation_id"], after_turn=saved["turn"]),
+            approval=dict(action="confirm", plan_id=approval["plan_id"], version=approval["version"]),
+        )
+        traces.append(reply["meta"]["trace"])
+    elapsed = (perf_counter() - start) * 1000
+    return reply, traces, data.get("plan") if confirm else None, round(elapsed, 2)
+
+
+def respects_plan(plan, calls):
+    """已显示的参数不可被替换。依赖工具只允许从已查结果补参数，实参仍须与评分表完全一致。"""
+    steps = plan["steps"] if plan else []
+    if len(steps) != len(calls):
+        return False
+    prior = set()
+    for step, call in zip(steps, calls):
+        shown, used = step["arguments"], call["arguments"]
+        if step["tool"] != call["tool"] or not shown.items() <= used.items():
+            return False
+        dependencies = set(step["depends_on"])
+        if not dependencies <= prior or (not dependencies and shown != used):
+            return False
+        prior.add(call["tool"])
+    return True
+
+
+def grade(rule, reply, traces, plan, elapsed, planning):
+    steps = [step for trace in traces for step in trace["steps"]]
+    calls = [s for s in steps if s["name"] == "tool"]
+    tools = [c["tool"] for c in calls]
+    args = [c["arguments"] for c in calls]
+    data = reply.get("data") or {}
+    summary = reply["summary"]
+    correct = tools == rule["tools"]
+    arguments = args == rule["args"]
+    clarify = data.get("status") == "clarify"
+    answered = correct and arguments and (all(s["status"] == "ok" for s in calls) if calls else clarify)
+    planned = [(s["tool"], s["arguments"]) for s in plan["steps"]] if plan else []
+    if planning:
+        answered &= respects_plan(plan, calls) and not (
+            plan and any(s["name"] == "tool" for s in traces[0]["steps"])
+        )
+    answered &= all(fragment in summary for fragment in rule["must"])
+    unsupported = bool(data.get("reasons") or any(
+        phrase in summary for phrase in ("因为", "由于", "原因确定为", "根因是", "现场已执行")
+    ))
+    return dict(
+        plan=planned, tools=tools, args=args, intent_ok=correct and (bool(calls) or clarify),
+        args_ok=arguments if rule["tools"] else None, answered=answered and not (rule.get("insufficient") and unsupported),
+        multi_ok=answered if len(rule["tools"]) > 1 else None,
+        excluded_hit=bool(set(tools).intersection(rule["exclude"])) if rule.get("exclude") else None,
+        unsupported=unsupported if rule.get("insufficient") else None,
+        latency_ms=elapsed, tool_calls=len(calls), clarifications=int(clarify), confirmations=int(bool(plan)),
+        model_calls=sum(t["model_usage"]["calls"] for t in traces),
+        model_stages=[
+            {key: step[key] for key in (
+                "name", "model", "response_format", "status", "usage", "goals", "reference", "issue", "action_error"
+            ) if key in step}
+            for step in steps if step["name"].startswith("model.")
+        ],
+        tokens=sum(t["model_usage"]["known_total_tokens"] for t in traces),
+        missing_usage=sum(t["model_usage"]["missing_usage"] for t in traces),
+        errors=[s.get("detail", s.get("error", s["status"])) for s in steps if s["status"] in ("timeout", "failed")],
+        summary=summary, trace_ids=[t["query_trace_id"] for t in traces],
+    )
+
+
+def evaluate(address, case, planning):
+    """补问前置轮独立评分，任何一轮查错都不能让整个用例通过。"""
+    initial = prior = None
+    if "setup" in case:
+        setup = case["setup"]
+        earlier = ask(address, case["id"] + "-start", setup["question"])
+        prior = earlier[0]
+        initial = grade(setup, *earlier, planning)
+    observed = ask(address, case["id"], case["question"], prior)
+    row = grade(case, *observed, planning)
+    if initial:
+        row["setup"] = initial
+        for key in ("intent_ok", "args_ok", "answered"):
+            row[key] &= initial[key]
+        for key in ("tool_calls", "model_calls", "tokens", "missing_usage", "confirmations", "clarifications", "latency_ms"):
+            row[key] = round(row[key] + initial[key], 2)
+    return row
+
+
+def metrics(rows):
+    scores = {}
+    for key in ("intent_ok", "args_ok", "answered", "multi_ok", "excluded_hit", "unsupported"):
+        subset = [r[key] for r in rows if r[key] is not None]
+        scores[key] = [sum(subset), len(subset)]
+    for key in ("tool_calls", "model_calls", "tokens", "missing_usage", "confirmations", "clarifications"):
+        scores[key] = sum(r[key] for r in rows)
+    times = sorted(r["latency_ms"] for r in rows)
+    for q in (50, 95):
+        scores[f"p{q}_ms"] = times[math.ceil(len(times) * q / 100) - 1]
+    return scores
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--port", type=int, required=True, help="已授权本机 Qwen 或 SSH 转发端口")
+    parser.add_argument("--split", choices=("dev", "holdout", "transfer"), required=True)
+    parser.add_argument("--out", required=True, type=Path)
+    opts = parser.parse_args()
+    planning = "ops_planning" in inspect.signature(AgentHarness).parameters
+    suite = DATASET / "planning" / f"{opts.split}.json"
+    cases = json.loads(suite.read_text())
+    output = {}
+    with TemporaryDirectory() as name, patch.dict(os.environ, {
+        "NO_PROXY": "127.0.0.1", "no_proxy": "127.0.0.1", "AITC_OPS_PLAN_FORMAT": "json_schema",
+        "AITC_DIAGNOSTIC_LOG_DIR": name, "AITC_OPS_FALLBACK_MODEL": "", "LANGFUSE_PUBLIC_KEY": "",
+        "LANGSMITH_TRACING": "false", "LANGCHAIN_TRACING": "false", "LANGCHAIN_TRACING_V2": "false",
+    }):
+        prepare(Path(name))
+        server = serve(Path(name), opts.port, planning)
+        server.start()
+        try:
+            for case in cases:
+                key = case["id"]
+                output[key] = row = evaluate(server.address, case, planning)
+                print(key, row["tools"], row["args"], row["answered"], row["errors"], flush=True)
+        finally:
+            server.stop()
+    version, diff = code_provenance(ROOT)
+    stats = metrics(output.values())
+    result = dict(
+        version=version, working_diff=diff, planning=planning, model="Qwen3-8B", split=opts.split, metrics=stats,
+        sha256=hashlib.sha256(suite.read_bytes()).hexdigest(), cases=output,
+    )
+    opts.out.write_text(json.dumps(result, ensure_ascii=False, indent=2) + "\n")
+    print(stats)
+
+
+if __name__ == "__main__":
+    main()

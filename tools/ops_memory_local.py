@@ -1,4 +1,4 @@
-"""在独立进程中试用单用户会话。仅开放本机的只读 ops_query。"""
+"""本机只读调查窗口。可显式选择本地或经 SSH 隧道转发的 Qwen，禁止隐式使用云端模型。"""
 
 import argparse
 from contextlib import contextmanager
@@ -57,7 +57,7 @@ class _LocalQueries(HttpRuntimeServer):
 
 
 @contextmanager
-def local_server(*, archive: Path, db: Path, ttl_seconds: int, port: int = 18089):
+def local_server(*, archive: Path, db: Path, ttl_seconds: int, port: int = 18089, qwen_port=None, legacy=False):
     """仅供本机独立进程使用，进程环境绑定一个归档和一个用户。"""
     archive = archive.resolve()
     memory, authorize = local_session(
@@ -73,12 +73,29 @@ def local_server(*, archive: Path, db: Path, ttl_seconds: int, port: int = 18089
         "LANGCHAIN_TRACING_V2": "false",
         "LANGCHAIN_TRACING": "false",
     }
+    from agents.harness import AgentHarness
+
+    gateway = None
+    if qwen_port is not None:
+        from models import ModelGateway
+        from models.openai_compatible import OpenAICompatibleLLMClient
+        from models.providers import QwenProvider
+
+        key = os.environ.get("AITC_OPS_QWEN_TOKEN")
+        if not key or legacy or not 1 <= qwen_port <= 65535:
+            raise ValueError("请指定本机 Qwen 转发端口并单独注入 AITC_OPS_QWEN_TOKEN")
+        settings.update(AITC_OPS_PLAN_FORMAT="json_schema", NO_PROXY="127.0.0.1", no_proxy="127.0.0.1")
+        gateway = ModelGateway(QwenProvider(OpenAICompatibleLLMClient(
+            base_url=f"http://127.0.0.1:{qwen_port}/v1", model="Qwen3-8B",
+            api_key=key, enable_thinking=False, max_retries=0,
+        )))
     previous = {key: os.environ.get(key) for key in settings}
     os.environ.update(settings)
     try:
         server = _LocalQueries(
             host="127.0.0.1", port=port, ingestor=None, config_service=None, query_service=None,
             ops_memory=memory, session_scope=authorize,
+            agent_harness=AgentHarness(ops_planning=not legacy, ops_gateway=gateway),
         )
         try:
             server.start()
@@ -99,6 +116,7 @@ def main():
     parser.add_argument("--db", type=Path, required=True)
     parser.add_argument("--ttl-seconds", type=int, required=True)
     parser.add_argument("--port", type=int, default=18089)
+    parser.add_argument("--qwen-port", type=int, help="Qwen3-8B 本机回环端口，需另设 AITC_OPS_QWEN_TOKEN")
     args = parser.parse_args()
     os.umask(0o077)
     try:
