@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import json
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from agents.qwen_agent import QwenSignalTimingAgent, QwenToolRouterAgent, SymbolicDataAgent
 from agents.harness import AgentHarness
@@ -189,8 +191,8 @@ class SymbolicDataAgentTest(unittest.TestCase):
 
     # ---- 多工具路由（QwenToolRouterAgent + AgentHarness.agent.tools）----
 
-    def test_tool_router_selects_query_tool_without_cross_id_injection(self) -> None:
-        """模型选查询工具（无 cross_id 参数），不得注入 cross_id 导致多参。"""
+    def test_tool_router_keeps_road_scope_for_latest_results(self) -> None:
+        """旧版平面记录也应按路口筛选。"""
         router = QwenToolRouterAgent(
             _RouterLLMClient('{"tool_name":"query_latest_results","arguments":{"limit":3}}'),
             self.data_tools,
@@ -201,18 +203,57 @@ class SymbolicDataAgentTest(unittest.TestCase):
         self.assertEqual(result["data"]["tool_result"]["status"], "ok")
         self.assertIn("已根据需求完成工具调用", result["summary"])
 
-    def test_tool_router_selects_signal_tool_with_cross_id(self) -> None:
-        """模型选信号控制工具（声明了 cross_id），自动注入路口编号。"""
-        router = QwenToolRouterAgent(
-            _RouterLLMClient(
-                '{"tool_name":"generate_single_intersection_signal_timing","arguments":{}}'
-            ),
-            self.data_tools,
-        )
-        result = router.run({"request_text": "生成放行方案", "cross_id": "1300068"})
+    def test_legacy_summary_excludes_full_payload_and_other_roads(self):
+        client = _RouterLLMClient('{"tool_name":"query_latest_results","arguments":{"limit":1,"detail":"full"}}')
+        router = QwenToolRouterAgent(client, self.data_tools)
+        rows = [
+            {"additional": {"tlLogic": {"id": "1300068"}}, "private": "sensitive-sentinel"},
+            {"cross_id": "1300069"}, {"Cross_id": "1300068", "cross_id": "1300069"},
+        ]
+        with patch.object(self.data_tools.query_service, "get_latest_results", return_value=rows):
+            result = router.run({"request_text": "查询最新决策结果", "cross_id": "1300068"})
+        self.assertEqual(result["data"]["tool_result"]["data"], rows[:1])
+        self.assertNotIn("sensitive-sentinel", str(client.calls))
+        self.assertIn("已获取 1 条", str(client.calls[1]))
+        client = _RouterLLMClient('{"tool_name":"query_experience_pool","arguments":{}}')
+        with patch.object(self.data_tools, "invoke") as invoke:
+            result = QwenToolRouterAgent(client, self.data_tools).run({"request_text": "经验", "cross_id": "1300068"})
+            self.assertEqual(result["status"], "error")
+            invoke.assert_not_called()
+
+    def test_tool_router_binds_history_to_explicit_road(self) -> None:
+        client = _RouterLLMClient('{"tool_name":"query_runtime_history","arguments":{"kind":"flow"}}')
+        router = QwenToolRouterAgent(client, self.data_tools)
+        result = router.run({"request_text": "查询车流", "cross_id": "1300068"})
         self.assertEqual(result["status"], "ok")
-        self.assertEqual(result["meta"]["tool_name"], "generate_single_intersection_signal_timing")
-        self.assertEqual(result["data"]["tool_result"]["data"]["signal_timing"], [10, 20])
+        self.assertEqual(result["data"]["tool_result"]["meta"]["intersection_id"], "1300068")
+        schemas = json.loads(client.calls[0][0][0]["content"].split("可用工具：\n")[1])
+        self.assertCountEqual((s["name"] for s in schemas), DataQueryTools.READ_QUERIES)
+
+    def test_legacy_and_autonomous_router_cannot_bypass_confirmation_or_change_road(self):
+        for intent in ("agent.tools", "autonomous", "unknown"):
+            for name, arguments, error in (
+                ("query_latest_plan", {"cross_id": "1300068"}, "unknown_tool"),
+                ("generate_single_intersection_signal_timing", {}, "unknown_tool"),
+                ("query_runtime_history", {"intersection_id": "1700035", "kind": "flow"}, "road_conflict"),
+                ("query_config", {"cross_id": "1700035", "resource": "road_info"}, "road_conflict"),
+            ):
+                with self.subTest(intent=intent, tool=name), patch.object(self.data_tools, "invoke") as invoke:
+                    client = _RouterLLMClient(json.dumps({"tool_name": name, "arguments": arguments}))
+                    harness = AgentHarness(qwen_tool_router_agent=QwenToolRouterAgent(client, self.data_tools))
+                    result = harness.handle(intent, {"request_text": "查一下", "cross_id": "1300068"})["result"]
+                    self.assertEqual(result["status"], "error")
+                    self.assertEqual(result["meta"]["stages"]["selection"]["error"], error)
+                    self.assertEqual(len(client.calls), 1)
+                    invoke.assert_not_called()
+
+    def test_dedicated_timing_route_rejects_other_actions_and_roads(self):
+        for action, road in (("config.get", "1300068"), ("signal.timing.single", "1700035")):
+            with self.subTest(action=action), patch.object(self.data_tools, "invoke") as invoke:
+                client = _RouterLLMClient(json.dumps({"action": action, "arguments": {"cross_id": road}}))
+                agent = QwenSignalTimingAgent(client, self.data_tools)
+                self.assertEqual(agent.run({"request_text": "试算", "cross_id": "1300068"})["status"], "error")
+                invoke.assert_not_called()
 
     def test_tool_router_rejects_unknown_tool(self) -> None:
         router = QwenToolRouterAgent(

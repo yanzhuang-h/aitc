@@ -35,3 +35,23 @@ def read_handler(name, schema, local, backend: OpsReadBackend | None):
         return ToolResponse.ok(summary, data).to_dict()
 
     return read
+
+
+def authorized_diagnostics(service, *, allowed_tools):
+    """供 Core 将宿主授权的只读子集传给 create_mcp_server，不接受客户端工具定义。
+
+    service 应为 Core 在用的查询层，便于读取同一个结果仓。会话鉴权由挂载方负责。
+    """
+    from app.core.tool_registry import ToolRegistry
+    from .ops_routing import DIAGNOSTICS
+    from .tools import DataQueryTools
+
+    allowed = frozenset(allowed_tools)
+    if service is None or not allowed <= DIAGNOSTICS:
+        raise ValueError("需要 Core 查询层和已授权的诊断工具")
+    local = DataQueryTools.register_diagnostics(ToolRegistry(), service)
+    registry = ToolRegistry()
+    for spec in local.all_specs():
+        if spec.name in allowed:
+            registry.register(spec.name, spec.description, spec.parameters, spec.handler)
+    return registry

@@ -73,10 +73,11 @@ class DataQueryTools:
         {
             "name": "query_latest_results",
             "action": "results.latest",
-            "description": "查询当前最新的路口决策结果。",
+            "description": "查询当前最新的路口决策结果，可按路口筛选。",
             "parameters": {
                 "type": "object",
                 "properties": {
+                    "cross_id": {"type": "string", "minLength": 1},
                     **_PAGE,
                 },
             },
@@ -145,17 +146,25 @@ class DataQueryTools:
         },
     ]
 
-    def __init__(self, query_service: MemoryQueryLayer, signal_timing_tool: Any | None = None) -> None:
+    # 主控用 register_diagnostics。旧版查询和 stdio 还支持这六项数据读取。
+    READ_QUERIES = frozenset({
+        "query_recent_runtime_data", "query_runtime_history", "query_latest_results",
+        "query_config", "query_config_pool", "query_experience_pool",
+    })
+
+    def __init__(self, query_service: MemoryQueryLayer, signal_timing_tool: Any | None = None,
+                 *, read_only: bool = False) -> None:
         self.query_service = query_service
         self.signal_timing_tool = signal_timing_tool
         self.registry = ToolRegistry()
-        self._register_tools()
+        self._register_tools(read_only)
 
-    def _register_tools(self) -> None:
-        """把所有工具定义与处理函数注册进统一注册中心。"""
+    def _register_tools(self, read_only: bool) -> None:
+        """只读实例使用正向清单，新增计算工具不能自动对模型开放。"""
         self.register_diagnostics(self.registry, self.query_service)
         for spec in self._TOOL_SCHEMAS:
-            self.registry.register(**spec, handler=getattr(self, spec["name"]))
+            if not read_only or spec["name"] in self.READ_QUERIES:
+                self.registry.register(**spec, handler=getattr(self, spec["name"]))
 
     def actions(self) -> dict[str, str]:
         """返回符号路由动作名到工具名的映射。"""
@@ -258,10 +267,22 @@ class DataQueryTools:
         self,
         limit: int = DEFAULT_LIMIT,
         detail: str = SUMMARY,
+        cross_id: str | None = None,
     ) -> dict[str, Any]:
-        """查询最新决策结果。"""
+        """限定路口后再截取最新结果。兼容入仓帧和旧版平面记录。"""
         try:
-            results = self.query_service.get_latest_results()[-self._limit(limit):]
+            results = self.query_service.get_latest_results()
+            if cross_id is not None:
+                def same_road(row):
+                    frame = (row.get("additional") or {}).get("tlLogic") or {}
+                    roads = {str(value) for value in (
+                        frame.get("id"), row.get("Cross_id"), row.get("CrossId"),
+                        row.get("cross_id"), row.get("intersection_id"),
+                    ) if value is not None}
+                    return roads == {cross_id}
+
+                results = [r for r in results if same_road(r)]
+            results = results[-self._limit(limit):]
             normalized_detail = self._detail(detail)
             return self._success(
                 f"已获取 {len(results)} 条最新决策结果。",

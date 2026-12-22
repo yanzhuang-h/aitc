@@ -6,14 +6,15 @@ import asyncio
 import json
 import sys
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 PYTHON = sys.executable
 
-from agents.mcp_server import build_unified_registry
+from agents.mcp_server import build_unified_registry, create_mcp_server
 
-#: 数据查询工具 + 信号控制工具的全部工具名。
+#: MCP 默认保留已有查询，不注册配时生成或控制策略。
 EXPECTED_TOOLS = [
     "query_latest_report","query_latest_plan","query_latest_send","query_flow_passages","query_flow_membership", "query_learning_evidence",
     "diagnose_round",
@@ -25,6 +26,8 @@ EXPECTED_TOOLS = [
     "query_config",
     "query_config_pool",
     "query_experience_pool",
+]
+NOT_EXPOSED = [
     "generate_single_intersection_signal_timing",
     "generate_intersection_plan",
     "get_timetable_plan",
@@ -41,6 +44,19 @@ class TestBuildUnifiedRegistry(unittest.TestCase):
         for expected in EXPECTED_TOOLS:
             self.assertIn(expected, names)
         self.assertEqual(len(names), len(EXPECTED_TOOLS))
+
+    def test_read_tools_ignore_invalid_model_settings_but_not_invalid_core_settings(self):
+        with patch.dict("os.environ", {"AITC_LLM_TIMEOUT_SECONDS": "bad"}):
+            self.assertCountEqual(build_unified_registry().names(), EXPECTED_TOOLS)
+            with patch.dict("os.environ", {"AITC_TCP_PORT": "0"}):
+                with self.assertRaisesRegex(ValueError, "tcp_port"):
+                    build_unified_registry()
+
+    def test_mixed_registry_rejected_before_publication(self):
+        registry = build_unified_registry()
+        registry.register("green_wave.update", "不允许暴露", {}, self.fail)
+        with self.assertRaisesRegex(ValueError, "只读"):
+            create_mcp_server(registry)
 
     def test_invoke_lightweight_tool(self) -> None:
         """直接调用一个无必填参数的工具。"""
@@ -73,6 +89,9 @@ class TestMcpServerOverStdio(unittest.TestCase):
             async with Client(params) as client:
                 tools = await client.list_tools()
                 self.assertCountEqual([tool.name for tool in tools.tools], EXPECTED_TOOLS)
+                for name in NOT_EXPOSED:
+                    denied = await client.call_tool(name, {})
+                    self.assertTrue(denied.is_error, name)
                 for spec in build_unified_registry().all_specs():
                     exposed = next(t.input_schema for t in tools.tools if t.name == spec.name)
                     for key in ("required", "additionalProperties"):

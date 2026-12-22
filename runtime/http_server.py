@@ -15,6 +15,8 @@ from urllib.parse import parse_qs, urlparse
 from datahub.classifier import DataKind
 from infra.logging import LoggingMixin
 
+_AUTO_HARNESS = object()
+_AGENT_POSTS = {"/api/agent/query", "/api/agent/tools", "/api/agent/signal-timing", "/api/agent/control-process"}
 _USAGE_PATHS = {"/api/agent/usage": False, "/api/agent/usage/details": True}
 
 _PRIVATE_PATHS = {"/ops", "/api/agent/observability", "/api/agent/query", "/api/agent/calls", *_USAGE_PATHS}
@@ -71,7 +73,7 @@ class HttpRuntimeServer(LoggingMixin):
         ops_memory: Any | None = None,
         ops_planning: bool = True,
         session_scope: Callable[[Any], str | None] | None = None,
-        agent_harness: Any | None = None,
+        agent_harness: Any = _AUTO_HARNESS,
         signal_timing_tool: Any | None = None,
         qwen_agent: Any | None = None,
         control_process_agent: Any | None = None,
@@ -86,12 +88,17 @@ class HttpRuntimeServer(LoggingMixin):
         self.query_service = query_service
         self._ops_memory = ops_memory if session_scope is not None else None
         self._session_scope = session_scope
-        from agents.ops_monitor import OpsMonitor
-        self._monitor = OpsMonitor(os.getenv("AITC_OPS_EVAL_DIR")) if session_scope else None
         self.green_wave_service = green_wave_service
         self.logger = logger
-        if agent_harness is None:
-            # 兼容旧调用：未显式提供 harness 时，用旧参数自动装配统一门面
+        self._monitor = None
+        if session_scope is not None:
+            try:
+                from agents.ops_monitor import OpsMonitor
+                self._monitor = OpsMonitor(os.getenv("AITC_OPS_EVAL_DIR"))
+            except Exception as error:
+                self._warning("观测组件不可用: %s", type(error).__name__)
+        if agent_harness is _AUTO_HARNESS:
+            # 仅旧调用方省略参数时装配。Core 明确传 None 表示智能体不可用，禁止再次初始化。
             from agents.harness import AgentHarness
 
             agent_harness = AgentHarness(
@@ -131,7 +138,7 @@ class HttpRuntimeServer(LoggingMixin):
         if self._ops_memory is not None:
             try:
                 self._ops_memory.start()
-            except (OSError, RuntimeError):
+            except Exception:
                 self._ops_memory = None
                 self._warning("会话整理未能启动，需人工确认的调查将暂停")
         self._info("HTTP server started on %s:%s", *self.address)
@@ -144,7 +151,10 @@ class HttpRuntimeServer(LoggingMixin):
             self._server.server_close()
             self._server = self._thread = None
         if self._ops_memory is not None:
-            self._ops_memory.close()
+            try:
+                self._ops_memory.close()
+            except Exception as error:
+                self._warning("会话关闭异常: %s", type(error).__name__)
 
     def _build_handler(self):
         runtime_server = self
@@ -170,6 +180,15 @@ class HttpRuntimeServer(LoggingMixin):
                     self.send_header(header, value)
                 super().end_headers()
 
+            def _agent_unavailable(self, path):
+                if runtime_server.agent_harness is None and (
+                    path in _AGENT_POSTS or path in {"/api/agent/calls", "/api/signal-timing", "/green_wave"}
+                    or path.startswith(("/api/green-wave/", "/green_wave/"))
+                ):
+                    self._send_json(503, {"error": "智能体接口暂不可用"})
+                    return True
+                return False
+
             def do_OPTIONS(self):
                 if self._reject_cross_origin_request():
                     return
@@ -180,6 +199,8 @@ class HttpRuntimeServer(LoggingMixin):
                 if self._reject_cross_origin_request():
                     return
                 path = urlparse(self.path).path
+                if self._agent_unavailable(path):
+                    return
                 if path in ("/ops", "/api/agent/observability"):
                     self._send_json(405, {"error": "观测仅支持 GET"})
                     return
@@ -190,7 +211,8 @@ class HttpRuntimeServer(LoggingMixin):
                 if body is None:
                     return
 
-                if path in {"/api/agent/query", "/api/agent/tools"}:
+                # 所有模型入口共享调查限额，模型等待期间不得占用交通数据接收锁。
+                if path in _AGENT_POSTS:
                     self._post_body(path, body)
                     return
                 with business:
@@ -245,6 +267,8 @@ class HttpRuntimeServer(LoggingMixin):
                 if self._reject_cross_origin_request():
                     return
                 path = urlparse(self.path).path
+                if self._agent_unavailable(path):
+                    return
                 body = self._read_json_body()
                 if body is None:
                     return
@@ -277,6 +301,8 @@ class HttpRuntimeServer(LoggingMixin):
                 if self._reject_cross_origin_request():
                     return
                 parsed = urlparse(self.path)
+                if self._agent_unavailable(parsed.path):
+                    return
                 if parsed.path in ("/ops", "/api/agent/observability"):
                     if not ip_address(self.client_address[0]).is_loopback or not runtime_server._monitor:
                         self._send_json(403, {"error": "仅供已启用本机绑定的开发实例使用"})
@@ -407,10 +433,10 @@ class HttpRuntimeServer(LoggingMixin):
                 self._dispatch_generate(runtime_server._generate_signal_timing, "单路口信号方案", body)
 
             def _handle_qwen_signal_timing(self, body: Any) -> None:
-                self._dispatch_generate(runtime_server._generate_qwen_signal_timing, "Qwen 信号方案", body)
+                self._dispatch_generate(runtime_server._generate_qwen_signal_timing, "Qwen 信号方案", body, query=True)
 
             def _handle_control_process(self, body: Any) -> None:
-                self._dispatch_generate(runtime_server._generate_control_process, "放行控制流程", body)
+                self._dispatch_generate(runtime_server._generate_control_process, "放行控制流程", body, query=True)
 
             def _handle_qwen_tools(self, body: Any) -> None:
                 self._dispatch_generate(runtime_server._generate_qwen_tools, "多工具路由", body, query=True)

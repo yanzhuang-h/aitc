@@ -130,9 +130,9 @@ class QwenSignalTimingAgent:
         if not isinstance(arguments, Mapping):
             arguments = {}
 
-        tool_arguments = dict(arguments)
-        tool_arguments.setdefault("cross_id", cross_id)
-        tool_arguments.setdefault("request_text", request_text)
+        if action != "signal.timing.single" or arguments.get("cross_id", cross_id) != cross_id:
+            return ToolResponse.error("单口试算仅允许查询指定路口的放行方案。").to_dict()
+        tool_arguments = dict(arguments, cross_id=cross_id, request_text=request_text)
 
         tool_result = self.symbolic_agent.run({"action": action, "arguments": tool_arguments})
         answer = self._summarize_answer(request_text, cross_id, action, tool_result)
@@ -209,13 +209,7 @@ class QwenSignalTimingAgent:
 
 
 class QwenToolRouterAgent:
-    """多工具路由：Qwen 从全部注册工具中按自然语言选工具并调用。
-
-    与 ``QwenSignalTimingAgent`` 的区别：不再限制单一动作，而是把
-    统一注册中心（数据查询 + 信号控制）的全部工具 schema 交给模型，
-    由模型返回 ``{"tool_name": ..., "arguments": {...}}`` 后统一调用。
-    ``cross_id`` 为可选上下文：仅当所选工具声明了 ``cross_id`` 参数时才注入。
-    """
+    """旧版自然语言入口仅兼容数据读取。需人工确认的调查统一交给总控。"""
 
     def __init__(self, llm_client, tools: DataQueryTools) -> None:
         self.llm_client = llm_client
@@ -241,18 +235,29 @@ class QwenToolRouterAgent:
         if not isinstance(tool_name, str) or not tool_name.strip():
             return ToolResponse.error("模型未能从工具中选择可用工具",meta={"stages":stages}).to_dict()
         tool_name = tool_name.strip()
-        if tool_name not in self.tools.registry:
+        # 自主路由和未知意图兜底同样经过这里，不能只靠提示词限制模型选项。
+        if tool_name not in DataQueryTools.READ_QUERIES or tool_name not in self.tools.registry:
             stages["selection"].update(status="failed", error="unknown_tool")
-            return ToolResponse.error(f"模型选择了未知工具：{tool_name}",meta={"stages":stages}).to_dict()
+            return ToolResponse.error(
+                "未知工具或超出旧版只读范围。请通过 /api/agent/query 确认调查计划。",
+                meta={"stages": stages},
+            ).to_dict()
         if not isinstance(arguments, Mapping):
             arguments = {}
 
         tool_arguments = dict(arguments)
-        # 仅注入所选工具 schema 声明过的参数，避免向严格签名工具多传参数
         spec = next(s for s in self.tools.registry.all_specs() if s.name == tool_name)
-        properties = spec.parameters.get("properties", {})
-        if cross_id and "cross_id" in properties:
-            tool_arguments.setdefault("cross_id", cross_id)
+        # 配置查询使用 cross_id，运行历史使用 intersection_id。模型不能改写宿主定位。
+        if cross_id:
+            if not {"cross_id", "intersection_id"}.intersection(spec.parameters["properties"]):
+                stages["selection"].update(status="failed", error="unsupported_scope")
+                return ToolResponse.error("该工具无法限定路口，未执行全量查询。", meta={"stages": stages}).to_dict()
+            for field in ("cross_id", "intersection_id"):
+                if field in spec.parameters["properties"]:
+                    if tool_arguments.get(field, cross_id) != cross_id:
+                        stages["selection"].update(status="failed", error="road_conflict")
+                        return ToolResponse.error("模型选择与指定路口冲突，未执行查询。", meta={"stages": stages}).to_dict()
+                    tool_arguments[field] = cross_id
 
         tool_result = self.tools.invoke(tool_name, tool_arguments)
         stages["tool"] = {
@@ -286,7 +291,10 @@ class QwenToolRouterAgent:
 
     @model_stage("model.select")
     def _choose_tool(self, request_text: str, cross_id: str | None, stage: dict) -> dict[str, Any]:
-        schemas = json.dumps(self.tools.tool_schemas(), ensure_ascii=False)
+        schemas = json.dumps(
+            [s for s in self.tools.tool_schemas() if s["name"] in DataQueryTools.READ_QUERIES],
+            ensure_ascii=False,
+        )
         messages = [
             {
                 "role": "system",
@@ -336,7 +344,7 @@ class QwenToolRouterAgent:
                 "content": (
                     f"用户需求：{request_text}\n"
                     f"所选工具：{tool_name}\n"
-                    f"工具结果：{tool_result}"
+                    f"查询摘要：{tool_result.get('summary', '')[:512]}"
                 ),
             },
         ]
