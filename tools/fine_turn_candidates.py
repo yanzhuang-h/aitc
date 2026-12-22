@@ -34,7 +34,8 @@ def propose(paths, min_days):
                 if (road not in PILOT_ROADS or not trace or not row.get("success")
                         or not row.get("batch_id") or not trace.get("source_signature")
                         or trace.get("baseline_version") != "平台" or trace.get("baseline_issue")
-                        or trace.get("input_issue") or not trace.get("experience_revision")
+                        or trace.get("input_issue") or trace.get("cold_start_issue")
+                        or not trace.get("experience_revision")
                         or row["flow_dispatch"].get("missing_approaches")):
                     continue
                 at = datetime.fromisoformat(trace["observed_at"])

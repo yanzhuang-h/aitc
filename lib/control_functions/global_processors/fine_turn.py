@@ -39,7 +39,13 @@ def fine_turn_plan(config, static, permission, vector, evidence, observed, now, 
     extra = {m: base[m] - sum(lows[i] for i in stages) for m, stages in indexes.items()}
 
     evidence = evidence or {}
-    aligned = vector == evidence.get("direction_vector") and not evidence.get("input_issue")
+    input_issue = evidence.get("input_issue")
+    cold_start_issue = None
+    # 上游只为通过质量校验且已选中的新向量提供方向目标。周期不足只阻断冷启动，
+    # 不清空同批已核实的经验，也不改写普通配时和中断恢复共用的原始证据。
+    if input_issue == "insufficient_stable_stage_feedback" and evidence.get("experience_revision"):
+        cold_start_issue, input_issue = input_issue, None
+    aligned = vector == evidence.get("direction_vector") and not input_issue
     flows = evidence.get("movement_flows", {}) if aligned else {}
 
     def current_targets(key):
@@ -101,7 +107,7 @@ def fine_turn_plan(config, static, permission, vector, evidence, observed, now, 
                  "adjustment_basis": "partial_reference", "valid_until": min(permission["valid_until"], *deadlines)}
 
     service = evidence.get("phase_service")
-    if aligned and service and "缺经验守底数" in sources:
+    if aligned and not cold_start_issue and service and "缺经验守底数" in sources:
         # 固定阶段和协调保护在上方已有各自的原因，只对缺经验阶段使用现场反馈。
         active = {frozenset(group) for group, source in zip(groups, sources) if source == "缺经验守底数"}
         names, rows = service.get("phase_names", []), service.get("stages", [])
@@ -129,5 +135,6 @@ def fine_turn_plan(config, static, permission, vector, evidence, observed, now, 
         "experience_revision": evidence.get("experience_revision"), "matched_targets": hits,
         "over_capacity_targets": limited,
         "movement_flows": flows, "missing_approaches": permission["missing_approaches"],
-        "input_issue": evidence.get("input_issue") or (None if aligned else "无匹配的本批车流候选"), "stage_reasons": sources, "phase_candidate": times,
+        "input_issue": input_issue or (None if aligned else "无匹配的本批车流候选"),
+        "cold_start_issue": cold_start_issue, "stage_reasons": sources, "phase_candidate": times,
     }
