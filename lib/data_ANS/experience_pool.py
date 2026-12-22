@@ -1208,7 +1208,7 @@ def run_daily_pool_update(
     selection_method=DEFAULT_POOL_SELECTION_METHOD,
     cluster_fraction=DEFAULT_DENSE_CLUSTER_FRACTION,
     new_point_road_ids=None,
-    *, before_commit=None,
+    *, before_commit=None, active_seeded_point_lane_masks=None,
 ):
     candidate_samples = _load_json(candidate_samples_path)
     if not candidate_samples:
@@ -1239,14 +1239,18 @@ def run_daily_pool_update(
         if state_table is not None and full_pool._state.get("pending_publication", False):
             if full_pool._state.get("authoritative_base_sha256") == _table_digest(current_table):
                 current_table = state_table
-                recovered_publication = current_table != initial_active_table
+                # 只新增真实零的车道也需要恢复清单，此时两个数值表相同。
+                recovered_publication = True
                 effective_old_table_path = f"{full_pool_path}#state.rolling_table"
             elif _table_digest(state_table) == _table_digest(current_table):
                 # 表已写入但版本记录或确认尚未完成，保留发布意图继续收尾。
                 recovered_publication = True
-        if state_table is not None and current_table != state_table:
-            # 外部换表/回滚后不沿用旧的占位车道来源判断。
-            full_pool._state.pop("seeded_point_lane_masks", None)
+        if not recovered_publication:
+            if active_seeded_point_lane_masks is not None:
+                # 同表也可能单独回滚车道掩码。旧版无掩码时仅沿用同表池状态。
+                full_pool._state["seeded_point_lane_masks"] = copy.deepcopy(active_seeded_point_lane_masks)
+            elif current_table != state_table:
+                full_pool._state.pop("seeded_point_lane_masks", None)
     elif state_table is not None:
         current_table = state_table
         effective_old_table_path = f"{full_pool_path}#state.rolling_table"
@@ -1257,6 +1261,8 @@ def run_daily_pool_update(
         current_table = _load_json(old_table_path, default={})
         effective_old_table_path = old_table_path
 
+    lane_masks = full_pool._state.setdefault("seeded_point_lane_masks", {})
+    initial_masks = lane_masks.copy()
     daily_reports = {}
     total_accumulation = Counter()
     total_blend = Counter()
@@ -1324,11 +1330,9 @@ def run_daily_pool_update(
             old_weight=old_weight,
             new_weight=new_weight,
             new_point_road_ids=new_point_road_ids,
-            seeded_point_lane_masks=full_pool._state.get("seeded_point_lane_masks"),
+            seeded_point_lane_masks=lane_masks,
         )
-        full_pool._state.setdefault("seeded_point_lane_masks", {}).update(
-            blend_report["seeded_point_lane_masks"]
-        )
+        lane_masks.update(blend_report["seeded_point_lane_masks"])
         total_blend.update(
             {
                 key: value
@@ -1372,7 +1376,9 @@ def run_daily_pool_update(
     )
     if authoritative_old_table:
         full_pool._state["authoritative_base_sha256"] = _table_digest(initial_active_table)
-        full_pool._state["pending_publication"] = recovered_publication or current_table != initial_active_table
+        full_pool._state["pending_publication"] = (
+            recovered_publication or current_table != initial_active_table or lane_masks != initial_masks
+        )
     write_options = {"before_replace": before_commit} if before_commit is not None else {}
     _write_json_atomic(full_pool_path, full_pool.build_full_pool(), **write_options)
     _write_json_atomic(output_path, current_table)
@@ -1398,6 +1404,8 @@ def run_daily_pool_update(
         ),
         "authoritative_old_table": bool(authoritative_old_table),
         "publication_recovery_required": bool(recovered_publication),
+        "seeded_point_lane_masks": lane_masks,
+        "lane_masks_changed": lane_masks != initial_masks,
         "accumulation": dict(total_accumulation),
         "blend": dict(total_blend),
         "days": daily_reports,

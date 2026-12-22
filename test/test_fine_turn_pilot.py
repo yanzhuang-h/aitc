@@ -5,7 +5,8 @@ from unittest import TestCase
 from unittest.mock import patch
 
 from lib.control_functions.global_processors.flow_control import process_flow_intersection
-from lib.fine_turn_reference import PILOT_ROADS, approved_slot
+from lib.fine_turn_reference import PILOT_ROADS, approved_slot, uses_fine_turn
+from lib.road_groups import TONGZHOU
 from tools.fine_turn_candidates import propose
 from phase_check import select_flow_frame
 from lib.platform_flow_coverage import sensor_layout_digest
@@ -32,6 +33,73 @@ class FineTurnPilotTests(TestCase):
                                          lambda road, program: program, lambda _: {},
                                          flow_evidence=evidence, observed_until=observed, allow_phase_adjustment=allow_phase_adjustment,
                                          decision_timestamp=self.now, resolved_timetable=({"3": self.config}, self.slot))
+
+    def _partial_capacity_candidate(self, *, split):
+        from lib.data_ANS.flow_allocator_shadow import select_pilot_schedule
+
+        road = "1700125"
+        layout = {"phase": {"1": "LR", "2": "UD", "3": "L", "4": "R"}, "Cycle": [[1, 2], [3, 4, 2]],
+                  "LaneNo": {"L": {"1": "1B"}, "R": {"1": "1B", "2": "1B"},
+                             "U": {"1": "1B"}, "D": {"1": "1B"}}}
+        states = {"7": {"phase": ["L", "R", "UD"], "min_pass_time": [20]*3, "max_pass_time": [120]*3},
+                  "8": {"phase": ["LR", "UD"], "min_pass_time": [20]*2, "max_pass_time": [120]*2}}
+        tables = {"L": {"52": [0, 30], "101": [0, 90]}, "R": {"52": [0, 20, 0]},
+                  "U": {"48": [0, 30]}, "D": {"40": [0, 30]}}
+        flow = {self.now-100: {"pass": {d: [0, 12] for d in tables}}}
+        cycle = [3]*40 + [4]*40 + [2]*40 if split else [1]*60 + [2]*40
+        extend = {t: [{"CrossId": road, "curStageNo": cycle[i % len(cycle)]}]
+                  for i, t in enumerate(range(int(self.now)-599, int(self.now)+1))}
+        folder = self.enterContext(TemporaryDirectory())
+        config, table, programs = (Path(folder)/name for name in ("cross.json", "table.json", "road.json"))
+        config.write_text(json.dumps({road: layout}))
+        table.write_text(json.dumps({road: tables}))
+        programs.write_text(json.dumps({road: states}))
+        self.enterContext(patch("lib.data_ANS.flow_time_allocator.ROAD_INFO_PATH", programs))
+        self.enterContext(patch.dict(
+            "os.environ", AITC_FLOW_ALLOCATOR_PILOT_MODE="new", AITC_FLOW_ALLOCATOR_PILOT_ROADS=road,
+            AITC_FLOW_ALLOCATOR_SHADOW_ENABLED="1", AITC_FLOW_ALLOCATOR_SHADOW_TABLE=str(table),
+            AITC_FLOW_ALLOCATOR_SHADOW_LOG_DIR=folder, AITC_FLOW_ALLOCATOR_SHADOW_CROSS_INFO=str(config),
+        ))
+        context = {}
+        vector = select_pilot_schedule(road, [0]*10, flow, extend, coordinate_set=context)
+
+        def decide(program, scope="pilot"):
+            slot = {"program": program, "start": "00:00", "end": "24:00",
+                    "phase_times": [60, 40] if program == "8" else [50, 30, 40],
+                    "stage_numbers": ["1", "2"] if program == "8" else ["3", "4", "2"]}
+            with patch.dict("os.environ", AITC_FINE_TURN_SCOPE=scope):
+                return process_flow_intersection(
+                    road, vector, states, 14, lambda _, program: program, lambda _: {},
+                    flow_evidence=context["platform_flow_evidence"], decision_timestamp=self.now,
+                    cold_start_phase_plan=context.get("cold_start_phase_plan"),
+                    observed_until={m: self.now+60 for m in tables}, resolved_timetable=(states, slot),
+                )
+
+        return vector, context, decide
+
+    def test_partial_capacity_never_turns_unrelated_longest_time_into_stage_demand(self):
+        vector, context, decide = self._partial_capacity_candidate(split=False)
+        self.assertEqual(context["platform_flow_evidence"]["unverified_capacity_movements"], ["R"])
+        self.assertEqual(vector[3], 101)
+        for scope in ("pilot", "tongzhou"):
+            with self.subTest(scope=scope):
+                plan, report = decide("8", scope)
+                self.assertEqual(plan[:2], [60, 48])
+                if scope == "pilot":
+                    self.assertEqual(report["unverified_capacity_reference"], {"R": 60})
+                else:
+                    self.assertEqual(report["fine_turn"]["unverified_capacity_movements"], ["R"])
+
+    def test_program_switch_cannot_restore_unverified_borrowed_time_after_cold_start(self):
+        vector, context, decide = self._partial_capacity_candidate(split=True)
+        self.assertEqual(context["cold_start_phase_plan"]["base_direction_times"]["R"], 101)
+        self.assertEqual(vector[3], 40)
+        matched, same_report = decide("7")
+        self.assertEqual(matched[:3], [52, 40, 48])
+        self.assertNotIn("unverified_capacity_reference", same_report)
+        switched, switch_report = decide("8")
+        self.assertEqual(switched[:2], [60, 48])
+        self.assertEqual(switch_report["unverified_capacity_reference"], {"R": 60})
 
     def test_budget_varies_and_no_evidence_keeps_asymmetric_split(self):
         self.assertEqual(len(PILOT_ROADS), 6)
@@ -198,12 +266,12 @@ class FineTurnPilotTests(TestCase):
                 resolved_timetable=(states, slot),
             )
 
-        # 扩围仅在此测试进程内模拟；同一份证据仍应触发普通策略的分时回退。
-        with patch("lib.fine_turn_reference.LIVE_PILOT_ROADS", {road}):
+        # 用真实开关切换，回退后同一份证据仍应触发普通策略的分时回退。
+        with patch.dict("os.environ", AITC_FINE_TURN_SCOPE="tongzhou"):
             plan, report = decide()
             self.assertEqual((plan[:4], plan[-1]), ([50, 38, 72, 47], 10))
             self.assertEqual(report["flow_dispatch"]["mode"], "phase_service")
-        with patch("lib.fine_turn_reference.LIVE_PILOT_ROADS", set()):
+        with patch.dict("os.environ", AITC_FINE_TURN_SCOPE="pilot"):
             plan, report = decide()
             self.assertEqual(plan[:4], slot["phase_times"])
             self.assertEqual(report["timing_source"], "controller_period")
@@ -266,6 +334,12 @@ class FineTurnPilotTests(TestCase):
             proposal = propose([log, log], min_days=2)
             self.assertEqual(propose([log], min_days=3)["roads"], {})
             self.assertEqual(proposal["malformed_records"], 2)
+            expanded = Path(temp) / "expanded.log"
+            expanded.write_text("\n".join(row.replace(self.road, "1700035") for row in records))
+            with patch.dict("os.environ", AITC_FINE_TURN_SCOPE="pilot"):
+                self.assertEqual(propose([expanded], min_days=2)["roads"], {})
+            with patch.dict("os.environ", AITC_FINE_TURN_SCOPE="tongzhou"):
+                self.assertEqual(propose([expanded], min_days=2)["roads"]["1700035"], proposal["roads"][self.road])
             item = proposal["roads"][self.road]["config-v1"]["14:30"]
             self.assertEqual(item["phase_times"], [56,35])
             self.assertEqual(item["days_per_stage"], {"0":2})
@@ -330,8 +404,25 @@ class FineTurnPilotTests(TestCase):
                               state={"_skip_first_stage": True})
         self.assertEqual(plan[:3], [0,80,35])
 
-    def test_offline_road_has_no_live_pilot(self):
-        from lib import fine_turn_reference as pilots
-        self.assertFalse(pilots.uses_fine_turn("2702794"))
-        with patch.object(pilots, "LIVE_PILOT_ROADS", pilots.PILOT_ROADS):
-            self.assertTrue(pilots.uses_fine_turn("2702794"))
+    def test_scope_opt_in_and_replay_only_road(self):
+        for scope, selected in (("", PILOT_ROADS), ("pilot", PILOT_ROADS),
+                                ("invalid", PILOT_ROADS), ("tongzhou", TONGZHOU)):
+            with self.subTest(scope=scope), patch.dict("os.environ", AITC_FINE_TURN_SCOPE=scope,
+                    AITC_FLOW_ALLOCATOR_PILOT_MODE="new", AITC_FLOW_ALLOCATOR_SHADOW_ENABLED="1",
+                    AITC_FLOW_ALLOCATOR_PILOT_ROADS="", AITC_FLOW_ALLOCATOR_SHADOW_ROADS=""):
+                self.assertEqual(set(filter(uses_fine_turn, TONGZHOU)), selected - {"2702794"})
+                with patch("lib.fine_turn_reference.REPLAY_ONLY_ROADS", frozenset()):
+                    self.assertEqual(set(filter(uses_fine_turn, TONGZHOU)), selected)
+                self.assertFalse(uses_fine_turn("2702794"))
+
+    def test_scope_still_respects_allocator_and_district(self):
+        with patch.dict("os.environ", AITC_FINE_TURN_SCOPE="tongzhou", AITC_FLOW_ALLOCATOR_PILOT_MODE="new",
+                        AITC_FLOW_ALLOCATOR_PILOT_ROADS="1700035,1300035,2702794", AITC_FLOW_ALLOCATOR_SHADOW_ENABLED="1"):
+            self.assertTrue(uses_fine_turn("1700035"))
+            self.assertFalse(uses_fine_turn("1300035"))
+            self.assertFalse(uses_fine_turn("1700344"))
+            self.assertFalse(uses_fine_turn("2702794"))
+            with patch.dict("os.environ", AITC_FLOW_ALLOCATOR_PILOT_MODE="legacy"):
+                self.assertFalse(uses_fine_turn("1700035"))
+            with patch.dict("os.environ", AITC_FLOW_ALLOCATOR_SHADOW_ENABLED="0"):
+                self.assertFalse(uses_fine_turn("1700035"))

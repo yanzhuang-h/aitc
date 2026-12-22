@@ -42,6 +42,7 @@ except ModuleNotFoundError:  # Supports direct execution from this directory.
 
 
 from lib.intersection_strategy import supports_online_experience_growth
+from lib.road_groups import TONGZHOU
 from lib.platform_timetable import observation_patterns, timetable_periods
 
 DIRECTIONS = ("U", "D", "L", "R", "UTL", "DTL", "LTL", "RTL")
@@ -188,6 +189,23 @@ def _flow_directions(flow_vectors, cross_config, directions_seen):
     return active
 
 
+def _capacity_points(road_id, movement, points, lanes, masks):
+    """同一档必须能和受控车道的总需求比较。旧表无覆盖记录时，零槽不能证明已采样。"""
+    result = []
+    for seconds, vector in points:
+        if not any(vector[i] > 0 for i in lanes):
+            continue
+        if road_id in TONGZHOU:
+            key = f"{road_id}/{movement}/{seconds}"
+            if key in masks:
+                if not all(i in masks[key] for i in lanes):
+                    continue
+            elif not all(vector[i] > 0 for i in lanes):
+                continue
+        result.append((seconds, vector))
+    return result
+
+
 def _fallback_green_time(
     road_table,
     direction,
@@ -195,6 +213,8 @@ def _fallback_green_time(
     max_green_time,
     safe_fallback_green_time,
     *,
+    road_id,
+    masks,
     capacity_config=None,
 ):
     """Find a bounded non-zero fallback when a direction has no table points."""
@@ -204,7 +224,7 @@ def _fallback_green_time(
             return [time for time, _ in points]
         # 借用时按出借方向本身的受控车道核验，直行和专左不能共用车道索引。
         lanes = configured_movement_lane_policy(capacity_config, movement)["eligible"]
-        return [time for time, vector in points if any(vector[i] for i in lanes)]
+        return [time for time, _ in _capacity_points(road_id, movement, points, lanes, masks)]
 
     related = direction[0] if direction.endswith("TL") else direction + "TL"
     related_times = available_times(related)
@@ -229,6 +249,7 @@ def allocate_green_times(
     cross_info,
     *,
     active_directions=None,
+    seeded_point_lane_masks=None,
     saturation_ratio=DEFAULT_SATURATION_RATIO,
     left_turn_extra_seconds=0,
     safe_fallback_green_time=DEFAULT_SAFE_FALLBACK_GREEN_TIME,
@@ -273,6 +294,7 @@ def allocate_green_times(
     active.update(_flow_directions(flow_vectors, road_config, directions_seen))
     times = {direction: 0 for direction in DIRECTIONS}
     decisions = {}
+    masks = seeded_point_lane_masks or {}
 
     for direction in DIRECTIONS:
         selection = configured_movement_lane_policy(
@@ -324,10 +346,13 @@ def allocate_green_times(
         )
         decision["experience_point_count"] = len(points)
         capacities = [sum(vector[i] for i in lane_indexes) for _, vector in points]
+        # 保护共放阶段与决定是否冷启动，都只看能用于本方向的正容量档。
+        usable = _capacity_points(road_id, direction, points, lane_indexes, masks)
         decision["experience_profile"] = {
             "minimum_green_time": points[0][0] if points else None,
             "maximum_green_time": points[-1][0] if points else None,
-            "positive_capacity_points": sum(value > 0 for value in capacities),
+            "positive_capacity_points": len(usable),
+            "unverified_lane_points": sum(value > 0 for value in capacities) - len(usable),
             "maximum_capacity": max(capacities, default=0),
             "capacity_drop_count": sum(b < a for a, b in zip(capacities, capacities[1:])),
         }
@@ -356,7 +381,7 @@ def allocate_green_times(
         # 包括超出经验上限和借用其他方向时，避免沿用旧车道留下的最长秒数。
         require_capacity = online_road and requested_flow > 0
         if require_capacity:
-            points = [point for point, capacity in zip(points, capacities) if capacity > 0]
+            points = usable
         if not points:
             fallback_time, fallback_source = _fallback_green_time(
                 road_table,
@@ -364,6 +389,8 @@ def allocate_green_times(
                 min_green_time,
                 max_green_time,
                 safe_fallback_green_time,
+                road_id=road_id,
+                masks=masks,
                 capacity_config=road_config if require_capacity else None,
             )
             extra = int(left_turn_extra_seconds) if direction.endswith("TL") else 0
@@ -770,6 +797,7 @@ def allocate_from_runtime_data(
     extend_map_single_intersection,
     *,
     experience_table=None,
+    seeded_point_lane_masks=None,
     cross_info=None,
     road_info=None,
     saturation_ratio=DEFAULT_SATURATION_RATIO,
@@ -794,7 +822,9 @@ def allocate_from_runtime_data(
     """
     road_id = str(road_id)
     if experience_table is None:
+        seeded_point_lane_masks = {}
         experience_table = load_experience_table(
+            lane_masks_out=seeded_point_lane_masks,
             online_path=runtime_experience_path(DEFAULT_EXPERIENCE_PATH), road_id=road_id,
         )
     if cross_info is None:
@@ -883,6 +913,7 @@ def allocate_from_runtime_data(
         experience_table,
         cross_info,
         active_directions=extend_directions | flow_directions,
+        seeded_point_lane_masks=seeded_point_lane_masks,
         saturation_ratio=saturation_ratio,
         left_turn_extra_seconds=left_turn_extra_seconds,
         safe_fallback_green_time=safe_fallback_green_time,

@@ -22,15 +22,15 @@ def matching_phase_offsets(configured, observed):
 
 
 def project_observed_green(phase_plan, selected_phases):
-    """只累计当前方案也有的放行阶段，无法对应的方向沿用观测前估算。"""
+    """仅返回能投影到当前方案的实测方向，未对应的方向由调用方选取参考。"""
     observed = [frozenset(PHASE_DIRECTION_MAP[name]) for name in phase_plan["phase_names"]]
     selected = [frozenset(PHASE_DIRECTION_MAP[name]) for name in selected_phases]
     repeats, remainder = divmod(len(observed), len(selected))
     if repeats <= 1 or remainder or not matching_phase_offsets(selected_phases * repeats, phase_plan["phase_names"]):
         repeats = 1
     common = {group for group in selected if selected.count(group) * repeats == observed.count(group)}
-    times = dict(phase_plan["base_direction_times"])
-    for direction in times:
+    times = {}
+    for direction in phase_plan["base_direction_times"]:
         required = {group for group in selected if direction in group}
         if required and required <= common:
             total = sum(seconds for group, seconds in zip(observed, phase_plan["observed_phase_times"])

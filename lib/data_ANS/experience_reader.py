@@ -5,7 +5,11 @@ import os
 from pathlib import Path
 import threading
 
+from app.config import ExperienceReleaseSettings
 from app.paths import EXPERIENCE_POOL_DIR
+from lib.data_ANS.experience_release import _canonical_hash
+from lib.data_ANS.lane_policy import LANE_COUNT
+from lib.road_groups import TONGZHOU
 from lib.intersection_strategy import uses_platform_phase_timing
 
 DEFAULT_EXPERIENCE_PATH = EXPERIENCE_POOL_DIR / "online_experience.json"
@@ -45,7 +49,28 @@ def _optional_table(path, *, missing_ok=True):
         return {}
 
 
-def load_experience_table(*, offline_path=None, online_path=None, road_id=None, include_online=True):
+def published_lane_masks(path, online):
+    """表和清单可能先后替换。只接受与本次取到的表一致的发布记录。"""
+    try:
+        manifest = load_json_cached(ExperienceReleaseSettings().active_manifest_path)
+    except (OSError, ValueError, TypeError):
+        return {}
+    masks = manifest.get("seeded_point_lane_masks")
+    if not masks or not isinstance(masks, dict):
+        return {}
+    with _CACHE_LOCK:
+        entry = _JSON_CACHE.get(Path(path).resolve())
+        if not entry or entry["data"] is not online:
+            return {}
+        if "sha256" not in entry:
+            entry["sha256"] = _canonical_hash(online)
+        if entry["sha256"] != manifest.get("active_sha256"):
+            return {}
+    return masks
+
+
+def load_experience_table(*, offline_path=None, online_path=None, road_id=None,
+                          include_online=True, lane_masks_out=None):
     """只读发布运行表；零是有效值，整条车道向量覆盖，不按非零猜测来源。
 
     在线候选和经验池样本不是发布表，禁止从它们即时拼接配时数据。
@@ -53,10 +78,23 @@ def load_experience_table(*, offline_path=None, online_path=None, road_id=None, 
     include_online=False 保留旧算法回退路径，不提前切换全部历史路口。
     """
     road_id = None if road_id is None else str(road_id)
+    online_path = online_path if online_path is not None else runtime_experience_path()
     online = (_optional_table(
-        online_path if online_path is not None else runtime_experience_path(),
+        online_path,
         missing_ok=offline_path is not None or (road_id is not None and uses_platform_phase_timing(road_id)),
     ) if include_online else {})
+    if lane_masks_out is not None:
+        lane_masks_out.clear()
+        if road_id in TONGZHOU and road_id in online:
+            masks = published_lane_masks(online_path, online)
+            for direction, points in online[road_id].items():
+                for seconds in points:
+                    key = f"{road_id}/{direction}/{seconds}"
+                    if key in masks:
+                        lanes = masks[key]
+                        if (isinstance(lanes, list)
+                                and all(type(i) is int and 0 <= i < LANE_COUNT for i in lanes)):
+                            lane_masks_out[key] = list(lanes)
     # 单路口平台请求不访问离线文件，空表也可正常进入既有冷启动兜底。
     offline = (_optional_table(offline_path) if offline_path is not None
                and (road_id is None or not uses_platform_phase_timing(road_id)) else {})

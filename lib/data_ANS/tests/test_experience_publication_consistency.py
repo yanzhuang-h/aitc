@@ -31,10 +31,10 @@ class ExperiencePublicationConsistencyTests(unittest.TestCase):
         self.second = {"1700240": {"U": {"60": [0, 80] + [0] * 8}}}
         self.activate(self.first)
 
-    def activate(self, table):
+    def activate(self, table, masks=None):
         return release.activate_validated_experience_table(
             table, str(self.active), str(self.cross), str(self.versions),
-            str(self.manifest), require_manifest=True,
+            str(self.manifest), require_manifest=True, seeded_point_lane_masks=masks,
         )
 
     def interrupt_manifest_write(self, operation):
@@ -66,6 +66,42 @@ class ExperiencePublicationConsistencyTests(unittest.TestCase):
         return release.rollback_experience_table(
             str(self.active), str(self.manifest), str(self.cross),
         )
+
+    def test_new_measured_zero_publishes_and_rolls_back_masks_with_same_table(self):
+        self.cross.write_text(json.dumps({"1700240": {"LaneNo": {"U": {"1": "1B", "2": "1B"}}}}))
+        partial = {"1700240/U/60": [1]}
+        full = {"1700240/U/60": [1, 2]}
+        before = self.activate(self.first, partial)["manifest"]
+        self.interrupt_manifest_write(lambda: self.activate(self.first, full))
+        resumed = self.activate(self.first, full)
+        self.assertTrue(resumed["unchanged"])
+        after = resumed["manifest"]
+        self.assertEqual(before["active_sha256"], after["active_sha256"])
+        self.assertNotEqual(before["release_id"], after["release_id"])
+        self.assertEqual(after["seeded_point_lane_masks"], full)
+        self.assertEqual(after["rollback_seeded_point_lane_masks"], partial)
+        self.rollback()
+        restored = json.loads(self.manifest.read_text())
+        self.assertEqual(restored["seeded_point_lane_masks"], partial)
+        self.assertEqual(restored["release_id"], before["release_id"])
+        self.assertEqual(json.loads(self.active.read_text()), self.first)
+
+    def test_rejects_masks_for_unknown_point_or_invalid_lane_before_publication(self):
+        before = self.active.read_bytes(), self.manifest.read_bytes()
+        for masks in ({"1700240/U/91": [1]}, {"1700240/U/60": [10]}, {"1700240/U/60": [True]}):
+            with self.subTest(masks=masks), self.assertRaisesRegex(release.ExperienceReleaseError, "mask"):
+                self.activate(self.second, masks)
+            self.assertEqual((self.active.read_bytes(), self.manifest.read_bytes()), before)
+
+    def test_manual_merge_keeps_only_unmodified_direction_masks(self):
+        self.cross.write_text(json.dumps({"1700240": {"LaneNo": {"U": {"1": "1B"}, "D": {"1": "1B"}}}}))
+        table = {"1700240": {**self.first["1700240"], "D": {"30": [0, 10] + [0] * 8}}}
+        masks = {"1700240/U/60": [1], "1700240/D/30": [1]}
+        self.activate(table, masks)
+        merged = self._manual_release(activate=True)
+        self.assertEqual(merged["manifest"]["seeded_point_lane_masks"], {"1700240/D/30": [1]})
+        self.rollback()
+        self.assertEqual(json.loads(self.manifest.read_text())["seeded_point_lane_masks"], masks)
 
     def test_rollback_removes_new_road_from_online_cache_and_restores_provenance(self):
         from lib.data_ANS.experience_reader import load_experience_table

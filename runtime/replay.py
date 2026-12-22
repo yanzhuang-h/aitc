@@ -202,6 +202,17 @@ def _configuration_at_start(settings):
             missing.append(name)
         except OSError:
             raise ReplayError(f'Cannot fingerprint replay configuration: {name}') from None
+    # 旧版及无覆盖信息的表不引入额外对照项，覆盖变化单独留指纹。
+    from lib.data_ANS.experience_reader import published_lane_masks, load_json_cached
+    from lib.data_ANS.experience_release import _canonical_hash
+    path = runtime_experience_path()
+    if 'lib/experience_pool/online_experience.json' in digests:
+        try:
+            masks = published_lane_masks(path, load_json_cached(path))
+        except (ValueError, TypeError, OSError):
+            masks = {}
+        if masks:
+            digests['lib/experience_pool/seeded_point_lane_masks'] = _canonical_hash(masks)
     return digests, missing
 
 
@@ -267,7 +278,7 @@ def run_worker(options, mode):
         with ExitStack() as stack:
             # 回放在独立进程中运行，包含暂缓上线的离线试点。
             from lib import fine_turn_reference
-            stack.enter_context(patch.object(fine_turn_reference, 'LIVE_PILOT_ROADS', fine_turn_reference.PILOT_ROADS))
+            stack.enter_context(patch.object(fine_turn_reference, 'REPLAY_ONLY_ROADS', frozenset()))
             stack.enter_context(patch('time.time', side_effect=lambda: now[0]))
             stack.enter_context(patch('time.localtime', side_effect=lambda stamp=None: real_localtime(now[0] if stamp is None else stamp)))
             for target in ('lib.AITC_tool.date', 'lib.DQN_Select.date', 'lib.floating_value.date'):

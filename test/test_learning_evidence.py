@@ -196,11 +196,13 @@ class LearningEvidenceTest(unittest.TestCase):
         self.run.update(status="completed_table_updated", table_updated=True)
         for folder in ("before", "candidate"):
             self.pool(self.root / folder)
-        review = dict(mode="prepare", result=0, table_changed=False, files=self.fingerprints("before", "candidate"))
+        review = dict(mode="prepare", result=0, table_changed=False, lane_masks_changed=True,
+                      files=self.fingerprints("before", "candidate"))
         write(self.root / "review.json", review)
         result = self.query()
         self.assertTrue(result["table_updated"])
         self.assertFalse(result["review_table_changed"])
+        self.assertIn("车道覆盖记录有更新", result["summary"])
         self.assertTrue(result["day_record_matches_before"])
         self.assertIn("与补训前一致", result["summary"])
         self.assertIn("此次补训前后全池表未变化", result["summary"])
@@ -302,6 +304,18 @@ class LearningEvidenceTest(unittest.TestCase):
         with patch.object(Path, "read_bytes", side_effect=AssertionError("读了外部文件")):
             self.assertEqual(self.query()["status"], "error")
 
+    def test_lane_gaps_come_only_from_this_batch(self):
+        self.pool(self.root)
+        self.candidate["decisions"]["D"] = {
+            "status": "fallback_missing_experience_points", "requested_flow": 15,
+            "experience_profile": {"unverified_lane_points": 3},
+        }
+        write(self.root / SHADOW, self.candidate)
+        write(self.root / "server.log", "INFO " + json.dumps(self.decision))
+        result = self.query(batch_id="test")
+        self.assertEqual(result["batch"]["unverified_lane_points"], {"D": 3})
+        self.assertIn("车道覆盖未证实，已排除D方向3档", result["summary"])
+
     def test_only_same_revision_and_same_targets_preserved_at_publication_count(self):
         self.pool(self.root)
         self.decision.update(trace_id="decision-1",
@@ -319,6 +333,9 @@ class LearningEvidenceTest(unittest.TestCase):
 
         issue = "insufficient_stable_stage_feedback"
         self.assertIsNone(check(input_issue=issue)["batch"]["final_green_changed"])
+        mismatch = check(experience_lane_masks_sha256="0"*64)
+        self.assertIsNone(mismatch["batch"]["final_green_changed"])
+        self.assertIn("与候选一致的车道覆盖版本", mismatch["missing"])
         self.assertTrue(check(cold_start_issue=issue)["batch"]["final_green_changed"])
         result = check()
         self.assertEqual(result["decision_trace_id"], "decision-1")

@@ -90,6 +90,7 @@ class ExperienceReviewTest(TestCase):
         self.assertIn(f"通州{len(TONGZHOU)}个", self.stdout.getvalue())
         report = review._read(work / review.REPORT)
         self.assertEqual(report["commit"], "a" * 40)
+        self.assertIs(type(report["lane_masks_changed"]), bool)
         self.assertFalse(list(work.glob("*.tar.gz")))
         target = review._target(self.version, self.shared)
         self.assertEqual(target, work / "candidate")

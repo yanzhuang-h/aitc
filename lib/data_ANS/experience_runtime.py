@@ -619,8 +619,13 @@ def _run_experience_pool_day_unlocked(
                 except OSError:
                     shutil.copyfile(path, Path(saved) / path.name)
         try:
+            release_settings = release_settings or ExperienceReleaseSettings()
+            manifest = _load_json(str(release_settings.active_manifest_path), default={})
+            active_masks = (manifest.get("seeded_point_lane_masks")
+                            if manifest.get("active_sha256") == _canonical_hash(active_table) else None)
             updated_table, pool_report = run_daily_pool_update(
                 before_commit=verify_inputs,
+                active_seeded_point_lane_masks=active_masks,
                 candidate_samples_path=str(paths["candidates"]),
                 full_pool_path=str(paths["full_pool"]),
                 old_table_path=str(runtime_path),
@@ -638,10 +643,11 @@ def _run_experience_pool_day_unlocked(
             )
             verify_inputs()
             release_result = None
-            if changed_lanes > 0 or pool_report.get("publication_recovery_required"):
-                release_settings = release_settings or ExperienceReleaseSettings()
+            masks = pool_report.pop("seeded_point_lane_masks", None)
+            if changed_lanes > 0 or pool_report.get("lane_masks_changed") or pool_report.get("publication_recovery_required"):
                 release_result = activate_validated_experience_table(
                     before_activate=verify_inputs,
+                    seeded_point_lane_masks=masks,
                     table=updated_table,
                     runtime_path=str(runtime_path),
                     cross_info_path=str(cross_info_path),

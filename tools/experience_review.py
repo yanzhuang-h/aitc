@@ -250,8 +250,10 @@ def prepare(version, shared, live, *, collect_only=False):
     report.update(mode="prepare", result=code)
     report["files"]["backfill.log"] = _sha(log)
     report["files"].update({"candidate/" + k: v for k, v in _fingerprints(candidate).items()})
-    report["table_changed"] = (_read(before / MANIFEST)["active_sha256"]
-                               != _read(candidate / MANIFEST)["active_sha256"])
+    original, updated = _read(before / MANIFEST), _read(candidate / MANIFEST)
+    report["table_changed"] = original["active_sha256"] != updated["active_sha256"]
+    report["lane_masks_changed"] = (original.get("seeded_point_lane_masks", {})
+                                    != updated.get("seeded_point_lane_masks", {}))
     _save(work / REPORT, report)
     if not code:
         check(version, shared, work)

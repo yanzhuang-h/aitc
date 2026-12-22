@@ -424,7 +424,7 @@ def merge_experience_tables(active_table, candidate_table, replace_road_ids=None
 
 
 def _release_id(table):
-    timestamp = dt.datetime.now(dt.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    timestamp = dt.datetime.now(dt.timezone.utc).strftime("%Y%m%dT%H%M%S.%fZ")
     return f"experience_{timestamp}_{_canonical_hash(table)[:12]}"
 
 
@@ -433,6 +433,19 @@ def _runtime_table(path):
     if not isinstance(table, dict):
         raise ExperienceReleaseError("runtime table must be a JSON object")
     return table
+
+
+def _validated_masks(table, masks):
+    """只发布表中已有的点。车道值为零时，仍由掩码区分观测值与占位。"""
+    if not isinstance(masks, dict):
+        raise ExperienceReleaseError("invalid seeded lane masks")
+    for point, lanes in masks.items():
+        parts = point.split("/") if isinstance(point, str) else []
+        if (len(parts) != 3 or parts[2] not in table.get(parts[0], {}).get(parts[1], {})
+                or not isinstance(lanes, list) or not lanes
+                or any(type(lane) is not int or not 0 <= lane < LANE_COUNT for lane in lanes)):
+            raise ExperienceReleaseError(f"invalid seeded lane mask: {point}")
+    return copy.deepcopy(masks)
 
 
 def _rollback_metadata(active_table, active_hash, previous_manifest):
@@ -454,6 +467,9 @@ def _rollback_metadata(active_table, active_hash, previous_manifest):
     return {
         "previous_release_id": previous.get("release_id"),
         "previous_sha256": active_hash,
+        "rollback_seeded_point_lane_masks": _validated_masks(
+            active_table, previous.get("seeded_point_lane_masks", {}),
+        ),
         "rollback_policy_source": source,
         "rollback_validation_options": {
             "required_road_ids": sorted(active_table),
@@ -474,7 +490,7 @@ def activate_validated_experience_table(
     required_road_ids=None,
     allow_legacy_records=False,
     require_manifest=False,
-    *, before_activate=None,
+    *, before_activate=None, seeded_point_lane_masks=None,
 ):
     """Validate, version, and atomically activate a complete runtime table.
 
@@ -500,9 +516,13 @@ def activate_validated_experience_table(
     previous_manifest = _load_json(manifest_path, default={})
     table_hash = _canonical_hash(table)
     active_hash = _canonical_hash(active_table) if active_table else None
-    if active_hash == table_hash:
-        if require_manifest and previous_manifest.get("active_sha256") != table_hash:
-            raise ExperienceReleaseError("runtime table matches candidate but version manifest is missing or stale")
+    masks = _validated_masks(table, {} if seeded_point_lane_masks is None else seeded_point_lane_masks)
+    if active_hash == table_hash and require_manifest and previous_manifest.get("active_sha256") != table_hash:
+        raise ExperienceReleaseError("runtime table matches candidate but version manifest is missing or stale")
+    # 首次学到真实零时，数值表不变，车道覆盖仍需独立发布、可回滚。
+    if active_hash == table_hash and (
+        seeded_point_lane_masks is None or masks == previous_manifest.get("seeded_point_lane_masks", {})
+    ):
         return {
             "activated": False,
             "unchanged": True,
@@ -521,6 +541,7 @@ def activate_validated_experience_table(
         "version_path": os.path.abspath(version_path),
         "rollback_version_path": os.path.abspath(rollback_path),
         "active_sha256": table_hash,
+        "seeded_point_lane_masks": masks,
         **_rollback_metadata(active_table, active_hash, previous_manifest),
         "release_kind": str(release_kind),
         "source_metadata": copy.deepcopy(source_metadata or {}),
@@ -577,6 +598,7 @@ def release_experience_table(
         errors = table_validation["errors"] + evidence_validation["errors"]
         raise ExperienceReleaseError("; ".join(errors))
 
+    replace_road_ids = {str(item) for item in (replace_road_ids or [])}
     merged_table, updated_roads = merge_experience_tables(
         active_table,
         candidate_table,
@@ -594,6 +616,12 @@ def release_experience_table(
     rollback = _rollback_metadata(
         active_table, _canonical_hash(active_table) if active_table else None, previous_manifest,
     )
+    # 手工替换的方向没有样本来源证明，只继承未被替换的方向。
+    retained_masks = {}
+    for key, lanes in rollback["rollback_seeded_point_lane_masks"].items():
+        road, direction, _ = key.split("/")
+        if road not in candidate_table or (road not in replace_road_ids and direction not in candidate_table[road]):
+            retained_masks[key] = lanes
     # 候选本身严格校验。完整合并版可保留旧版明确允许的历史记录。
     options = {"required_road_ids": sorted(merged_table),
                "allow_legacy_records": rollback["rollback_validation_options"]["allow_legacy_records"]}
@@ -613,8 +641,9 @@ def release_experience_table(
         "candidate_path": os.path.abspath(candidate_path),
         "candidate_sha256": _canonical_hash(candidate_table),
         "active_sha256": _canonical_hash(merged_table),
+        "seeded_point_lane_masks": retained_masks,
         "updated_road_ids": updated_roads,
-        "replace_road_ids": sorted(str(item) for item in (replace_road_ids or [])),
+        "replace_road_ids": sorted(replace_road_ids),
         "release_mode": "replace_roads" if replace_road_ids else "merge_directions",
         "selection_report_path": os.path.abspath(selection_report_path),
         "completion_report_path": os.path.abspath(completion_report_path),
@@ -718,6 +747,7 @@ def rollback_experience_table(runtime_path, manifest_path, cross_info_path):
         "rollback_version_path": manifest["version_path"],
         "previous_release_id": manifest["release_id"],
         "active_sha256": previous_hash,
+        "seeded_point_lane_masks": _validated_masks(table, manifest.get("rollback_seeded_point_lane_masks", {})),
         "previous_sha256": _canonical_hash(active),
         "release_kind": "rollback",
         "validation_options": options,
