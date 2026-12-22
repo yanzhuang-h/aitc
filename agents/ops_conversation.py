@@ -48,13 +48,18 @@ def _record(result, previous, turn: QueryTurn):
         record.update({k: args[k] for k in ("cross_id", "date", "batch_id", "review_id") if k in args})
         return record
     record["cross_id"] = data.get("cross_id") or args.get("cross_id")
+    # “截至 10:00 最近一次”可能命中前一天的记录。截止点不能被命中时刻替换。
+    if name in (LATEST, SENT) and args.get("date") and args.get("time"):
+        record["cutoff"] = {k: args[k] for k in ("date", "time")}
     if name in (SEND, WHY, WAVE, MEMBER, PASSAGES):
         record.update(date=args.get("date"), time=args.get("time"))
     if name in (SEND, SENT):
         record["source"] = "send"
         if status == "sent":
             first = (data.get("sent") or [data])[0]
-            at = first["at"]
+            at = first.get("at")
+            if not at:
+                return record
             batch = linked_send_batch(data) if name == SEND else first.get("batch_id")
             record.update(date=at[:10], time=at[11:19], batch_id=batch)
             record["time_field"] = data.get("time_field") or (

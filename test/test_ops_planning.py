@@ -9,7 +9,7 @@ import unittest
 from unittest.mock import patch
 
 from agents.harness import AgentHarness
-from agents.observation_queries import BJ, LEARNING, MEMBER, PASSAGES, SENT
+from agents.observation_queries import BJ, LATEST, LEARNING, MEMBER, PASSAGES, SENT
 from agents.ops_agent import SEND, WHY, WAVE
 from agents.ops_memory import OpsMemory
 from app.core.models import ToolResponse
@@ -370,3 +370,23 @@ class PlanningTests(unittest.TestCase):
         for tail in ("还是上午三点半", "或者 03:30", "四点才对"):
             self.script.clear()
             self.assertEqual(self.ask(at + tail, [SENT])["data"]["status"], "clarify")
+
+    def test_cutoff_and_matched_batch_have_separate_clocks(self):
+        def latest():
+            return self.reply(self.ask(f"{ROAD} 截至 {DAY} 08:03 最近发送", [SENT]))
+
+        first = latest()
+        actual = first["data"]["at"][11:19]
+        self.assertNotEqual(actual, "08:03:00")
+        same = self.ask("相同截止点查最近上报", [LATEST], first, reference="cutoff", kind="flow")
+        args = same["data"]["plan"]["steps"][0]["arguments"]
+        self.assertEqual(args, dict(cross_id=ROAD, date=DAY, time="08:03", kind="flow"))
+        follow = self.ask("到那时为止的最后一次发送", [SENT], self.reply(same), reference="cutoff")
+        self.assertEqual(self.reply(follow)["data"]["at"], first["data"]["at"])
+        batch = self.ask("那轮的原因", [WHY], latest(), reference="round")
+        self.assertEqual(batch["data"]["plan"]["steps"][0]["arguments"]["time"], actual)
+        for text, goals, ref in (("还是这个截止点", [LATEST], "road"), ("那时有多少车", [PASSAGES], "cutoff"),
+                                 ("改成 09:05", [SENT], "cutoff"), ("1900002 查报文", [LATEST], "cutoff")):
+            with self.subTest(text=text):
+                self.assertEqual(self.ask(text, goals, latest(), reference=ref)["data"]["status"], "clarify")
+        self.assertEqual(self.ask("同一截止时间", [SENT], reference="cutoff")["data"]["status"], "clarify")

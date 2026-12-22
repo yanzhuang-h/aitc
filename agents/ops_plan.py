@@ -40,7 +40,7 @@ class Proposal(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, str_max_length=96)
     goals: list[str] = Field(max_length=MAX_TOOL_CALLS)
     excluded: list[str] = Field(default_factory=list, max_length=len(DIAGNOSTICS))
-    reference: Literal["new", "road", "window", "round", "choice", "pending", "continue"] = "new"
+    reference: Literal["new", "road", "window", "cutoff", "round", "choice", "pending", "continue"] = "new"
     choice: int = Field(default=0, ge=0, le=12)
     cross_id: str = ""
     cross_name: str = ""
@@ -90,12 +90,15 @@ def roads_for(host):
         raise Ask("无法核验路口目录，请检查当前归档的 cross_info.json。") from None
 
 
-def context(text, previous, draft, descriptions):
+def context(text, previous, draft, descriptions, explicit):
     # 内部批次和观测标识只由宿主保管。指代消解仅需要可选轮次和定位条件。
     view = {k: previous[k] for k in ("tool", "status", "cross_id", "date", "time", "kind") if k in previous}
     refs = ["new"]
     if previous.get("cross_id"):
         refs.append("road")
+    if previous.get("cutoff") and not explicit.keys() & {"date", "time"}:
+        refs.append("cutoff")
+        view["cutoff"] = previous["cutoff"]
     if _previous_window(previous):
         refs.append("window")
     if verified_round(previous):
@@ -183,9 +186,18 @@ def _inherit(proposal, previous, draft, explicit):
         return dict(draft["arguments"])
     if ref == "new":
         return {}
+    latest = {LATEST, SENT}
+    if ref == "cutoff":
+        if not previous.get("cutoff") or not previous.get("cross_id") or not set(proposal.goals) <= latest:
+            raise Ask("没有可沿用的截止时间，或当前目标需要独立的时间窗口。")
+        return dict(cross_id=previous["cross_id"], **previous["cutoff"])
     if ref == "road" and previous.get("cross_id"):
+        if previous.get("cutoff") and set(proposal.goals) & latest and "time" not in explicit:
+            raise Ask("请说明要沿用上次的截止时间，还是另给新的日期和时间。")
         return {"cross_id": previous["cross_id"]}
     if ref == "window":
+        if set(proposal.goals) & latest:
+            raise Ask("过车分钟不能作为截止时间，请指定要查到的具体时刻。")
         window = _previous_window(previous)
         if not window:
             raise Ask("没有可沿用的单口过车窗口，请明确路口和时间。")

@@ -76,3 +76,7 @@ goals 按指定顺序列出所有要查的工具，每项一次，最多4项。e
 ```prompt pending
 当前上轮有未补齐的查询。如果本次只补充路口名、编号或时间等定位条件，使用 {"reference":"pending","goals":[]}，不新建调查。若改变目标则重新规划。
 ```
+
+```prompt cutoff
+沿用上次截止点时只能查最近记录。例「到那时最后发了什么」给 {"reference":"cutoff","goals":["query_latest_send"]}。查同一截止点的最新报文用 cutoff 和 query_latest_report。截止点和发送时刻不能混用。
+```

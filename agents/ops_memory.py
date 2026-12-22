@@ -147,6 +147,12 @@ def _record(raw, head):
                        and clean.get("decision_trace_id"))
         if not linked_wave and clean.get("status") not in {"sent", "located", "published", "included", "excluded"}:
             clean.pop("batch_id", None)
+    cutoff = raw.get("cutoff")
+    if (clean.get("tool") in ("query_latest_report", "query_latest_send") and clean.get("cross_id")
+            and clean.get("status") in ("latest", "sent", "no_match")
+            and isinstance(cutoff, dict) and cutoff.keys() == {"date", "time"}
+            and all(isinstance(v, str) and re.fullmatch(_FIELDS[k], v) for k, v in cutoff.items())):
+        clean["cutoff"] = cutoff
     anchor = raw.get("round_anchor")
     if (isinstance(anchor, dict) and anchor.keys() == {"cross_id", "date", "time", "batch_id"}
             and all(isinstance(v, str) and re.fullmatch(_FIELDS[k], v) for k, v in anchor.items())
@@ -189,6 +195,7 @@ def _summarize(topics, rows):
             continue  # 确认操作不能形成已核实的查询主题。
         item.pop("alternatives", None)
         item.pop("resume", None)
+        item.pop("cutoff", None)
         item.pop("round_anchor", None)  # 仅供当前会话续查，不随主题跨会话召回。
         item.pop("pending", None)  # 待补条件只供紧接着的一轮使用，不作为已核实的事实。
         item["turn"] = number

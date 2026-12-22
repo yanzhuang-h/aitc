@@ -128,10 +128,13 @@ def _trace_batch(data):
     return None
 
 
-def _scope_conflict(name, args, data):
+def _scope_conflict(name, args, data, *, confirmed):
     # 本轮发送只能落在指定日期。最近发送按截止时刻搜索，允许命中更早日期。
-    if name == SEND and any(str(row.get("at"))[:10] != args["date"] for row in data.get("sent", [])):
-        return True
+    if name == SEND:
+        for row in data.get("sent", []):
+            # 旧直查接口只返回批次的摘要没有时间。确认式调查不能用这种摘要跨步关联。
+            if (confirmed or row.get("at")) and str(row.get("at"))[:10] != args["date"]:
+                return True
     if args.get("cross_id") and data.get("cross_id") and str(data["cross_id"]) != str(args["cross_id"]):
         return True
     batch = args.get("batch_id")
@@ -260,7 +263,7 @@ class OpsAgent:
                 result = ToolResponse.error("工具执行失败：" + type(error).__name__).to_dict()
                 event["error"] = type(error).__name__
             data = result.get("data") or {}
-            if result["status"] == "ok" and _scope_conflict(name, args, data):
+            if result["status"] == "ok" and _scope_conflict(name, args, data, confirmed=turn.confirmed is not None):
                 # 工具异常返回了其他批次时，不把错配摘要或定位信息带进本轮及会话。
                 event["error"] = "evidence_scope_mismatch"
                 result = ToolResponse.error("返回的证据与本轮查询范围不一致，请核对归档。").to_dict()
@@ -332,7 +335,7 @@ class _Investigation:
         for key in ("batch_id", "observation_id", "review_id"):
             if key in fields:
                 text = text.replace(fields[key], f"<{key}>")
-        payload = ops_plan.context(text, previous, self.turn.pending_plan, self.descriptions)
+        payload = ops_plan.context(text, previous, self.turn.pending_plan, self.descriptions, fields)
         payload["已给条件"] = {k: v for k, v in fields.items() if k in ("date", "time", "cross_id", "kind")}
         proposal = None
         for index, gateway in enumerate(gateways):
@@ -346,6 +349,8 @@ class _Investigation:
                     instructions = prompt("plan")
                     if "pending" in payload["上次"]:
                         instructions += "\n" + prompt("pending")
+                    if "cutoff" in payload["上次"]:
+                        instructions += "\n" + prompt("cutoff")
                     raw = self.invoke(gateway, instructions, payload, event, extra_body=extra)
                     try:
                         candidate = ops_plan.Proposal.model_validate(raw)
