@@ -317,6 +317,9 @@ class LearningEvidenceTest(unittest.TestCase):
             write(self.root / "server.log", log + "\nINFO " + json.dumps(self.decision))
             return self.query(batch_id="test")
 
+        issue = "insufficient_stable_stage_feedback"
+        self.assertIsNone(check(input_issue=issue)["batch"]["final_green_changed"])
+        self.assertTrue(check(cold_start_issue=issue)["batch"]["final_green_changed"])
         result = check()
         self.assertEqual(result["decision_trace_id"], "decision-1")
         self.assertEqual(result["decision_batch_id"], "test")
