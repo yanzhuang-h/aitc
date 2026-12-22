@@ -24,6 +24,7 @@ from models.schemas import ModelResponse
 from models.usage import model_label
 from tools import eval_ops_agent as frozen
 from tools import eval_ops_planning as planning
+from tools import ops_investigations as extra
 from tools.ops_eval_catalog import LEGACY, SUITES, catalog, fingerprint
 
 
@@ -209,7 +210,7 @@ def _markdown(report, rows):
 def _provenance(suites, live, model, revision):
     code, diff = frozen.code_provenance(frozen.ROOT)
     registry = DataQueryTools.register_diagnostics(ToolRegistry())
-    hashes = {name: fingerprint(name) for name in suites}
+    hashes = {name: extra.fingerprint(name) if name in extra.SCENES else fingerprint(name) for name in suites}
     if not live and set(suites) - set(LEGACY):
         hashes["replayed_proposals"] = sha256((frozen.DATASET / "catalog/replies.json").read_bytes()).hexdigest()
     return dict(
@@ -230,9 +231,14 @@ def _provenance(suites, live, model, revision):
     )
 
 
-def run(output, *, suite="all", port=None, model="Qwen3-8B", revision=None, previous=None):
+def run(output, *, suite="all", port=None, model="Qwen3-8B", revision=None, previous=None, first_use=False):
     suites = GROUPS.get(suite, (suite,))
     live = port is not None
+    investigation = suite in extra.SCENES
+    if first_use and not investigation:
+        raise ValueError("旧题均已见，不能再标记为首测")
+    if investigation and not live:
+        raise ValueError("独立调查题需要显式指定已授权的本地模型端口")
     if live and (not 1 <= port <= 65535 or set(suites) & set(LEGACY)
                  or model_label(model) == "unknown" or not os.getenv("AITC_MODEL_API_KEY")):
         raise ValueError("真实评测只连接显式回环端口，请指定 planning 或其分组、模型名和授权密钥")
@@ -246,7 +252,15 @@ def run(output, *, suite="all", port=None, model="Qwen3-8B", revision=None, prev
     run_id = started.strftime("%Y%m%dT%H%M%SZ-") + uuid4().hex[:10]
     report = _provenance(suites, live, model, revision)
     baseline = json.loads(previous.read_bytes()) if previous else None
-    data = catalog()
+    if investigation:
+        report["grading"]["investigation"] = _hash([getsource(extra.check_turn), getsource(extra.score)])
+        data = extra.catalog(suite)
+        report["exposure"] = "first" if first_use else "repeat"
+        if first_use:
+            for item in data.values():
+                item.update(seen=False, split="blind")
+    else:
+        data = catalog()
     if baseline is not None:
         # 先检查可比性，避免消耗模型预算后才发现基线不匹配。
         ids = {v["id"] for (name, _), v in data.items() if name in suites}
@@ -266,11 +280,13 @@ def run(output, *, suite="all", port=None, model="Qwen3-8B", revision=None, prev
                 raw = frozen.run(raw_dir, loop=name == "loop", multi=name == "multi")
                 original[name] = raw["dataset_sha256"]
             else:
-                raw = planning.run(name, port, model=model, scripted=None if live else _stub)
+                raw = planning.run(name, port, model=model, scripted=None if live else _stub, investigation=investigation)
                 _save(raw_dir / (name+".json"), raw)
                 original[name] = raw["sha256"]
             for old, result in raw["cases"].items():
-                rows.append(_case(data[name, old], result, live))
+                case = data[name, old]
+                row = _case(case, result, live)
+                rows.append(extra.score(case, result, row) if investigation else row)
     if len(rows) != sum(k[0] in suites for k in data):
         raise ValueError("执行结果缺题")
     groups = {}
@@ -296,14 +312,15 @@ def run(output, *, suite="all", port=None, model="Qwen3-8B", revision=None, prev
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, default=Path.home()/".cache/aitc/ops-experiments")
-    parser.add_argument("--suite", choices=(*GROUPS, *SUITES), default="all")
+    parser.add_argument("--suite", choices=(*GROUPS, *SUITES, *extra.SCENES), default="all")
+    parser.add_argument("--first-use", action="store_true", help="仅独立新题首次封闭运行时声明，需和存档核对")
     parser.add_argument("--compare", type=Path, help="指定同评测集的 report.json")
     parser.add_argument("--qwen-port", type=int, help="显式使用已授权的本机转发端口，限规划题")
     parser.add_argument("--model", default="Qwen3-8B")
     parser.add_argument("--model-revision", help="可核验的服务权重版本，可选")
     args = parser.parse_args()
     directory, report = run(args.output, suite=args.suite, port=args.qwen_port, model=args.model,
-                            revision=args.model_revision, previous=args.compare)
+                            revision=args.model_revision, previous=args.compare, first_use=args.first_use)
     print(f'{sum(report["outcomes"].values())}/{report["cases"]}，结果目录 {directory}')
     return int(not all(report["outcomes"].values()))
 

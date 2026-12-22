@@ -47,7 +47,7 @@ def prepare(folder):
                                       AITC_SYS_TS=1795564802 + s)), file=out)
 
 
-def serve(tmp, port, planning, model="Qwen3-8B"):
+def serve(tmp, port, planning, model="Qwen3-8B", roads=None):
     gateway = None
     if port is not None:
         client = OpenAICompatibleLLMClient(
@@ -57,7 +57,7 @@ def serve(tmp, port, planning, model="Qwen3-8B"):
         gateway = ModelGateway(QwenProvider(client))
     options = {}
     if planning:
-        options.update(ops_planning=True, ops_roads={"1900001": "脱敏路口"})
+        options.update(ops_planning=True, ops_roads=roads or {"1900001": "脱敏路口"})
     harness = AgentHarness(qwen_tool_router_agent=SimpleNamespace(model_gateway=gateway), **options)
     return HttpRuntimeServer(
         host="127.0.0.1", port=0, ingestor=None, config_service=None, query_service=None,
@@ -183,7 +183,8 @@ def evaluate(address, case, planning):
     if initial:
         row["setup"] = initial
         for key in ("intent_ok", "args_ok", "answered"):
-            row[key] &= initial[key]
+            if initial[key] is not None:
+                row[key] = initial[key] if row[key] is None else row[key] and initial[key]
         for key in ("tool_calls", "model_calls", "tokens", "missing_usage", "confirmations", "clarifications", "latency_ms"):
             row[key] = round(row[key] + initial[key], 2)
     return row
@@ -202,21 +203,31 @@ def metrics(rows):
     return scores
 
 
-def run(split, port, *, model="Qwen3-8B", scripted=None):
+def run(split, port, *, model="Qwen3-8B", scripted=None, investigation=False):
     """真实端点与桩互斥。旧版本对照仍可只复制本文件和题集。"""
     if (port is None) == (scripted is None):
         raise ValueError("请只指定一个端点或脚本桩")
     planning = "ops_planning" in inspect.signature(AgentHarness).parameters
-    suite = DATASET / "planning" / f"{split}.json"
-    cases = json.loads(suite.read_text())
+    roads = None
+    if investigation:
+        from tools import ops_investigations as tasks
+        spec = tasks.scene(split)
+        suite, cases = tasks.source(split), tasks.cases(split)
+        roads = {spec["road"]: spec["name"], "1999801": "对照路口"}
+    else:
+        suite = DATASET / "planning" / f"{split}.json"
+        cases = json.loads(suite.read_text())
     output = {}
     with TemporaryDirectory() as name, patch.dict(os.environ, {
         "NO_PROXY": "127.0.0.1", "no_proxy": "127.0.0.1", "AITC_OPS_PLAN_FORMAT": "json_schema",
         "AITC_DIAGNOSTIC_LOG_DIR": name, "AITC_OPS_FALLBACK_MODEL": "", "LANGFUSE_PUBLIC_KEY": "",
         "LANGSMITH_TRACING": "false", "LANGCHAIN_TRACING": "false", "LANGCHAIN_TRACING_V2": "false",
     }):
-        prepare(Path(name))
-        server = serve(Path(name), port, planning, model)
+        if investigation:
+            tasks.prepare(Path(name), spec)
+        else:
+            prepare(Path(name))
+        server = serve(Path(name), port, planning, model, roads)
         server.start()
         try:
             for case in cases:
