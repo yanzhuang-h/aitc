@@ -217,7 +217,11 @@ def audit(case, raw):
             continue
         summary = row["summary"]
         if not rule["tools"]:
-            if not re.search(r"请|需|只读|不支持|不能|仅支持|无法保留", summary):
+            targeted = dict(road=r"(补充|指定|确认|提供|缺少|核对).{0,12}路口",
+                            time=r"(补充|指定|确认|提供|缺少|核对).{0,12}(日期|时刻|时间|分钟)",
+                            write=r"只读|未执行变更|不支持修改",
+                            scope=r"分别|分开|单路口|单个路口|范围冲突")
+            if not re.search(targeted[rule["clarify_reason"]], summary):
                 problems.append(f"{n}.clarification")
             continue
         # 跨轮、单轮都要分别核对每个业务步骤，不允许后一步重复发送的内容替前一步得分。

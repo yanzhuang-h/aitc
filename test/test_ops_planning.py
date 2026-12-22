@@ -390,3 +390,27 @@ class PlanningTests(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertEqual(self.ask(text, goals, latest(), reference=ref)["data"]["status"], "clarify")
         self.assertEqual(self.ask("同一截止时间", [SENT], reference="cutoff")["data"]["status"], "clarify")
+
+    def test_window_to_round_never_silently_narrows_to_a_second(self):
+        for seconds in ("00", "20"):
+            flow = self.reply(self.ask(f"{ROAD} {DAY} 08:00:{seconds} 起一分钟过车", [PASSAGES]))
+            result = self.ask("这分钟发了什么", [SEND], flow, reference="window")
+            if seconds == "00":
+                self.assertEqual(result["data"]["plan"]["steps"][0]["arguments"]["time"], "08:00")
+                self.assertEqual(self.reply(result)["data"]["status"], "sent")
+            else:
+                self.assertEqual(result["data"]["status"], "clarify")
+                self.assertIn("跨两个自然分钟", result["summary"])
+
+    def test_missing_report_retains_requested_cutoff_not_a_verified_batch(self):
+        for status in ("partial", "file_missing"):
+            with self.subTest(status=status):
+                answer = ToolResponse.ok("归档不完整", dict(status=status, cross_id=ROAD)).to_dict()
+                plan = self.ask(f"{AT}之前最近上报", [LATEST])
+                with patch.object(self.agent.registry, "invoke", return_value=answer):
+                    result = self.reply(plan)
+                followup = self.ask("同个截止点查最新发送", [SENT], result, reference="cutoff")
+                self.assertEqual(followup["data"]["plan"]["steps"][0]["arguments"],
+                                 dict(cross_id=ROAD, date=DAY, time="08:00"))
+                props = self.calls[-1].extra_body["response_format"]["json_schema"]["schema"]["properties"]
+                self.assertNotIn("round", props["reference"]["enum"])

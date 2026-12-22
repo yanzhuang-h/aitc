@@ -149,7 +149,9 @@ def _record(raw, head):
             clean.pop("batch_id", None)
     cutoff = raw.get("cutoff")
     if (clean.get("tool") in ("query_latest_report", "query_latest_send") and clean.get("cross_id")
-            and clean.get("status") in ("latest", "sent", "no_match")
+            # 部分缺档仍有已确认的请求范围。只有上面核实的成功记录才可携带批次。
+            and clean.get("status") in ("latest", "sent", "no_match", "partial", "file_missing",
+                                        "missing_evidence", "read_failed", "parse_failed")
             and isinstance(cutoff, dict) and cutoff.keys() == {"date", "time"}
             and all(isinstance(v, str) and re.fullmatch(_FIELDS[k], v) for k, v in cutoff.items())):
         clean["cutoff"] = cutoff

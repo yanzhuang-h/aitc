@@ -201,6 +201,11 @@ def _inherit(proposal, previous, draft, explicit):
         window = _previous_window(previous)
         if not window:
             raise Ask("没有可沿用的单口过车窗口，请明确路口和时间。")
+        # 轮次工具 HH:MM:SS 精确查一秒，只有对齐整分钟的过车窗口可无损转换。
+        if set(proposal.goals) & _ROUND and len(window["time"]) == 8:
+            if not window["time"].endswith(":00"):
+                raise Ask("过车窗口跨两个自然分钟，请指定要查的配时分钟或具体秒。")
+            window["time"] = window["time"][:5]
         return window
     if ref == "choice":
         options = previous.get("alternatives", [])

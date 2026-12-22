@@ -104,6 +104,9 @@ class InvestigationTests(unittest.TestCase):
         self.assertTrue(result["scores"]["passed"], result["failures"])
         self.assertEqual((result["clarifications"], result["tool_calls"]), (1, 1))
         self.assertFalse(row["setup"]["calls"])
+        generic = deepcopy(row)
+        generic["setup"]["summary"] = "请按单路口、单时间范围分别调查。"
+        self.assertIn("1.clarification", tasks.audit(case, generic))
         row["setup"]["errors"] = ["timeout"]
         self.assertIn("1.clarified", self.score(case, row)["failures"])
 
