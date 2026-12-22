@@ -104,6 +104,22 @@ class ApprovalTests(unittest.TestCase):
         self.assertEqual(self.post(confirm)["meta"]["memory"]["state"], "conflict")
         self.assertFalse(self.harness.executed)
 
+    def test_claim_renews_session_before_slow_tool(self):
+        self.server._ops_memory._ttl = 300
+        first = self.post({"request_text": "只查发送"})
+        self.now += 299
+        execute = self.harness.handle_query
+
+        def slow(*args, **kwargs):
+            self.now += 3
+            return execute(*args, **kwargs)
+
+        with patch.object(self.harness, "handle_query", side_effect=slow):
+            ret = self.post(self.reply(first))
+        self.assertEqual(ret["data"]["status"], "ok")
+        self.assertEqual(ret["meta"]["memory"]["turn"], 2)
+        self.assertEqual(len(self.harness.executed), 1)
+
     def test_expiry_and_changed_server_plan(self):
         plan = self.post({"request_text": "只查发送"})
         confirm = self.reply(plan)

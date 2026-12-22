@@ -98,6 +98,31 @@ class PlanningTests(unittest.TestCase):
         flow = self.reply(self.ask(AT + "这六十秒内通过的车有几台", [PASSAGES]))
         self.assertEqual(flow["data"]["total"], 1)
 
+    def test_diagnose_then_send_keeps_original_minute_and_same_batch(self):
+        result = self.reply(self.ask(AT + "先看原因再看发送", [WHY, SEND]))
+        self.assertEqual([s["tool"] for s in self.tools(result)], [WHY, SEND])
+        self.assertEqual(self.tools(result)[1]["arguments"], dict(
+            cross_id=ROAD, date=DAY, time="08:00", batch_id="B1"))
+        self.assertEqual(result["data"]["sent"][0]["greens"], [21, 42])
+
+    def test_only_positive_verified_filters_are_executable(self):
+        for text, goals, proposal in (
+            (f"{DAY} 08:00 批次 {ROAD} 发了什么", [SEND], dict(cross_id=ROAD)),
+            (f"{DAY} 08:00 不要查全部路口，查一分钟过车", [PASSAGES], dict(all_roads=True)),
+            (f"{ROAD} 别查 FLOW，查最近上报", ["query_latest_report"], {}),
+            (AT + "查最新 FLOW 和发送", ["query_latest_report", SEND], dict(kind="queue")),
+        ):
+            with self.subTest(text=text):
+                result = self.ask(text, goals, **proposal)
+                self.assertEqual(result["data"]["status"], "clarify")
+                self.assertNotIn("approval", result["data"])
+
+    def test_one_minute_window_can_end_next_day(self):
+        result = self.ask(f"{ROAD} {DAY} 23:59 到 00:00 查过车", [PASSAGES])
+        window = result["data"]["plan"]["steps"][0]["time_label"]
+        self.assertEqual(window, "[2026-11-25 23:59:00, 2026-11-26 00:00:00)")
+        self.assertEqual(self.tools(self.reply(result))[0]["arguments"]["time"], "23:59")
+
     def test_independent_flow_and_required_order(self):
         for names in ([SEND, PASSAGES], [PASSAGES, SEND]):
             result = self.reply(self.ask(AT + "实际发了什么，顺便查一下这分钟有多少车经过", names))

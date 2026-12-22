@@ -421,7 +421,7 @@ class _Investigation:
             else:
                 # 最新发送的截止时刻可能和真实发出日期不同。
                 # 不允许后续结果覆盖已展示的明确筛选条件。
-                linked = tool_arguments(name, anchor)
+                linked = tool_arguments(name, anchor, fixed_time="time" in params)
                 if any(linked[k] != params[k] for k in params.keys() & linked.keys()):
                     self.stop_reason = "evidence_scope_mismatch"
                     return self.stop_reason
@@ -478,7 +478,9 @@ class _Investigation:
             conditions = [item["arguments"]]
             for dep in item["depends_on"]:
                 if dep in self.linked:
-                    conditions.append(tool_arguments(item["tool"], self.linked[dep]))
+                    conditions.append(tool_arguments(
+                        item["tool"], self.linked[dep], fixed_time="time" in item["arguments"],
+                    ))
                 elif dep not in names:
                     return None
             for values in conditions:

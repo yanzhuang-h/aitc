@@ -322,6 +322,10 @@ class OpsMemory:
         # 在 BEGIN IMMEDIATE 内校验并消费，只在事务提交后才运行工具。崩溃后也不能再兑换。
         db.execute("DELETE FROM investigations WHERE scope=? AND id=?", key)
         if approval["action"] == "confirm":
+            # 有效确认算一次会话活动。工具计算不应消耗人工等待剩余的最后几秒。
+            now = self._clock()
+            db.execute("UPDATE conversations SET last_active=?,expires_at=? WHERE scope=? AND id=?",
+                       (now, now + self._ttl, *key))
             session.confirmed = json.loads(plan)
 
     @contextmanager

@@ -100,7 +100,7 @@ def literals(body, text):
         for word, offset in _DAYS.items():
             normalized = normalized.replace(word, " " + str(now + timedelta(days=offset)) + " ")
         # 仅提取显式标识、日期和时刻，不调用旧的意图或后问选择器。
-        fields, error = _fields(body, normalized, PASSAGES, {})
+        fields, error = _fields(body, normalized, PASSAGES, {}, planning=True)
     except (ValueError, OverflowError):
         raise Ask("请核对北京时间的日期和时刻。") from None
     if error:
@@ -123,10 +123,7 @@ def _resolve_road(host, proposal, args, text):
             raise Missing("请指定唯一的路口编号。" + choices)
         else:
             args["cross_id"] = matches[0]
-    if (not args.get("cross_id") and proposal.cross_id in roads
-            and re.fullmatch(r"\d{6,16}", proposal.cross_id)
-            and re.search(r"(?<![\w-])" + proposal.cross_id + r"(?![\w-])", text, re.ASCII)):
-        args["cross_id"] = proposal.cross_id
+    # 只核对已剔除批次、复核任务和观测标识后的字面值。
     if proposal.cross_id and proposal.cross_id != args.get("cross_id"):
         raise Ask("路口编号无依据或有冲突，请补充准确编号。")
     if args.get("cross_id") and args["cross_id"] not in roads:
@@ -167,6 +164,12 @@ def reported_update(text):
     return claim[1].lower() == "true" if claim else None
 
 
+def _excluded_literal(text, match):
+    """协议只支持正向过滤。带排除限定的范围要补问，不能当作授权。"""
+    return (re.search(r"(?:不|别|没|排除|去掉|除去|除了)[^，。；,;！？\n]{0,12}$", text[:match.start()])
+            or re.match(r"\s*(?:以外|除外|之外)", text[match.end():]))
+
+
 def prepare(host, proposal, body, text, previous, turn, fields, normalized):
     draft, turn.pending_plan = turn.pending_plan, None
     issues = {"unclear": "请说明要查询的业务目标。", "conflict": "条件冲突，请明确唯一的路口、时刻和批次。",
@@ -182,13 +185,18 @@ def prepare(host, proposal, body, text, previous, turn, fields, normalized):
             and set(proposal.goals) <= {LEARNING, MEMBER}):
         args.pop("time", None)
     args.update(explicit)
-    if proposal.goals == [LATEST]:
-        # 只约束协议中的原样类型，不再从关键词猜测工具。
-        kinds = {k for k in KINDS if re.search(r"\b" + k + r"\b", text, re.I | re.ASCII)}
-        if len(kinds) > 1 or (kinds and args.get("kind", next(iter(kinds))) not in kinds):
-            raise Ask("请指定唯一的报文类型。")
+    if LATEST in proposal.goals:
+        # 类型全名是协议字段。排除式条件无法用单个 kind 表达。
+        words = list(re.finditer(r"\b(?:" + "|".join(KINDS) + r")\b", text, re.I | re.ASCII))
+        kinds = {m[0].lower() for m in words}
+        if len(kinds) > 1 or any(_excluded_literal(text, m) for m in words):
+            raise Ask("请明确指定要查的唯一报文类型。")
         if kinds:
-            args["kind"] = kinds.pop()
+            kind = kinds.pop()
+            if args.get("kind", kind) != kind or (proposal.kind and proposal.kind != kind):
+                raise Ask("报文类型不一致，请核对。")
+            if proposal.goals == [LATEST] or proposal.kind:
+                args["kind"] = kind
     if proposal.kind:
         if args.get("kind", proposal.kind) != proposal.kind:
             raise Ask("请核对报文类型。")
@@ -197,6 +205,9 @@ def prepare(host, proposal, body, text, previous, turn, fields, normalized):
         candidate = getattr(proposal, key)
         if candidate and candidate != args.get(key):
             raise Ask("请明确给出唯一的北京时间日期和时刻。")
+    if (proposal.all_roads or args.get("all_roads")) and any(
+            _excluded_literal(text, m) for m in _ARCHIVE.finditer(text)):
+        raise Ask("全量查询范围存在排除条件，请指定单个路口。")
     if proposal.all_roads and not args.get("all_roads"):
         if "all_roads" in body or not _ARCHIVE.search(text):
             raise Ask("未授权全量查询，请指定路口编号。")

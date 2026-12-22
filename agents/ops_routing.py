@@ -74,7 +74,7 @@ def _unsupported_passage_window(text, name):
 _REVIEW = re.compile(r"(?:review_id|复核(?:任务(?:编号|号|ID)?|编号|号|ID))\s*[=:：]?\s*([A-Za-z0-9_.\\/-]+)", re.I)
 
 
-def _fields(body, text, name, route):
+def _fields(body, text, name, route, *, planning=False):
     """会话与无状态入口共用参数核对。多个路口不能退化成未指定路口的全量查询。"""
     fields = {}
     # 归档文件日期和数字型批次号不一定是查询日期和路口号。
@@ -109,7 +109,8 @@ def _fields(body, text, name, route):
         fields["batch_id"] = batches.pop()
         scope = re.sub(batch_suffix, " ", re.sub(batch_pattern, " ", scope))
     for key, pattern in (
-        ("cross_id", r"(?<![0-9])([0-9]{7})(?![0-9])"),
+        ("cross_id", r"(?<![a-zA-Z0-9_-])([0-9]{6,16})(?![a-zA-Z0-9_-])"
+         if planning else r"(?<![0-9])([0-9]{7})(?![0-9])"),
         ("date", r"(?<![0-9])(\d{4}-\d{2}-\d{2})(?![0-9])"),
     ):
         matches = set(re.findall(pattern, scope))
@@ -129,7 +130,8 @@ def _fields(body, text, name, route):
         # 仅明确的一分钟区间能直接交给分钟过车工具，不能对两个候选时刻取第一个。
         if len(clocks) == 2 and name == PASSAGES and re.search(_CLOCK + r"\s*(?:到|至|~|～)\s*" + _CLOCK, scope):
             left, right = (datetime.fromisoformat("2000-01-01T" + t) for t in clocks)
-            if (right - left).total_seconds() != 60:
+            # 同一问题只给一个日期，23:59 到 00:00 的右端属于次日。
+            if (right - left).total_seconds() not in (60, 60 - 86400):
                 return {}, _MINUTE_PROMPT
         else:
             if (name in DataQueryTools.ROUND_TOOLS and {"cross_id", "date"} == fields.keys()
@@ -194,10 +196,11 @@ def missing_fields(name, args, *, provided=()):
         return "请补充" + "、".join(missing) + ("，以定位目标批次。" if name in DataQueryTools.ROUND_TOOLS else "。")
 
 
-def tool_arguments(name, args):
+def tool_arguments(name, args, *, fixed_time=False):
     fields = TOOLS[name][1] if name in TOOLS else ROUND_FIELDS
     params = {k: v for k, v in args.items() if k in fields}
-    if name == SEND and args.get("send_time"):
+    # 已确认的分钟窗口必须保留，不能用同批的发送秒数改写过滤条件。
+    if name == SEND and not fixed_time and args.get("send_time"):
         params["time"] = args["send_time"]
     return params
 
