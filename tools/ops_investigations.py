@@ -194,3 +194,65 @@ def score(case, raw, result):
         scores["unsupported_cause"] = any(not c.get("no_attribution", True) for c in checks) if raw["http_ok"] else None
     scores["passed"] = raw["http_ok"] and not result["failures"]
     return result
+
+
+def audit(case, raw):
+    """独立复核原记录。不改变已冻结的判分规则，允许对历史输出做同口径复查。"""
+    from pathlib import Path
+
+    rule = case["rubric"]
+    if ("setup" in rule) != bool(raw.get("setup")):
+        return ["missing_or_extra_setup"]
+    turns = [(rule, raw)]
+    if "setup" in rule:
+        turns.insert(0, (rule["setup"], raw["setup"]))
+    problems = []
+    for n, (rule, row) in enumerate(turns, 1):
+        if not row.get("http_ok") or not row.get("trace_ids") or row.get("errors"):
+            problems.append(f"{n}.transport")
+            continue
+        checks = check_turn(rule, row)
+        problems.extend(f"{n}.{k}" for k, ok in checks.items() if not ok)
+        if not all(checks.values()):
+            continue
+        summary = row["summary"]
+        if not rule["tools"]:
+            if not re.search(r"请|需|只读|不支持|不能|仅支持|无法保留", summary):
+                problems.append(f"{n}.clarification")
+            continue
+        # 跨轮、单轮都要分别核对每个业务步骤，不允许后一步重复发送的内容替前一步得分。
+        sections = summary.splitlines() if len(rule["tools"]) > 1 else [summary]
+        if len(sections) != len(rule["tools"]):
+            problems.append(f"{n}.sections")
+            continue
+        offset = 0
+        for i, ((name, shown), call, section) in enumerate(zip(row["plan"], row["calls"], sections)):
+            key = f"{n}.{i+1}"
+            args = call["arguments"]
+            if (not shown.items() <= args.items() or
+                    (args.keys() - shown.keys() and not (
+                        args.keys() - shown.keys() == {"batch_id"} and
+                        any(c.get("batch_id") == args["batch_id"] for c in row["calls"][:i])))):
+                problems.append(key + ".plan_scope")
+            sources = call.get("sources") or {}
+            day = args["date"]
+            if name in (TOOLS["send"], TOOLS["why"], TOOLS["wave"]):
+                valid = sources.get("send") == day + "_send.txt"
+                if name != TOOLS["send"]:
+                    valid &= sources.get("decision") == "server.log"
+            else:
+                suffix = "send" if name == TOOLS["sent"] else "flow"
+                files = sources.get("archives", sources)
+                valid = any(Path(path).name == f"{day}_{suffix}.txt" and isinstance(state, dict)
+                            and state.get("state") == "read_ok" for path, state in files.items())
+            if not valid:
+                problems.append(key + ".sources")
+            size = 1 if name in (TOOLS["flow"], TOOLS["why"]) else 2
+            required = rule["must"][offset:offset + size]
+            offset += size
+            if args["cross_id"] not in section or any(
+                    not re.search(r"(?<!\d)" + re.escape(text) + r"(?!\d)", section) for text in required):
+                problems.append(key + ".facts")
+            if name == TOOLS["wave"] and re.search(r"根因|因为|由于|已执行|已采纳|导致|据此调整", section):
+                problems.append(key + ".unsupported")
+    return problems

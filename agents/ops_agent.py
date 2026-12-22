@@ -14,6 +14,7 @@ from models import ModelRequest, as_model_gateway
 from .observation_queries import SENT, PASSAGES, LEARNING
 from .ops_routing import (
     DIAGNOSTICS, MERGED_FIELDS, SEND, WHY, WAVE, QueryTurn, linked_send_batch, missing_fields, tool_arguments, validate_request,
+    verified_round,
 )
 from models.usage import model_label, reported_usage
 from .ops_prompts import TIMING_SKILL, prompt
@@ -103,6 +104,18 @@ def _link_evidence(name, data, scope):
     return False
 
 
+def _same_round_scope(anchor, args, *, passages=False):
+    """过车不接收批次，只允许保留同一路口、同一时段内已核实的独立轮次。"""
+    if not anchor or not all(args.get(k) and args[k] == anchor.get(k) for k in ("cross_id", "date")):
+        return False
+    if not passages and args.get("batch_id") != anchor["batch_id"]:
+        return False
+    clock = args.get("time")
+    if not clock:
+        return not passages
+    return clock == anchor["time"] or (len(clock) == 5 and clock == anchor["time"][:5])
+
+
 def _trace_batch(data):
     """请求条件只记录在工具参数中。前 12 组发送可能都是同一批重发。"""
     status = data.get("status")
@@ -115,8 +128,10 @@ def _trace_batch(data):
     return None
 
 
-def _scope_conflict(args, data):
-    # 截至时间查询可能命中更早的记录。只有已绑定批次才要求配时日与返回记录相同。
+def _scope_conflict(name, args, data):
+    # 本轮发送只能落在指定日期。最近发送按截止时刻搜索，允许命中更早日期。
+    if name == SEND and any(str(row.get("at"))[:10] != args["date"] for row in data.get("sent", [])):
+        return True
     if args.get("cross_id") and data.get("cross_id") and str(data["cross_id"]) != str(args["cross_id"]):
         return True
     batch = args.get("batch_id")
@@ -245,7 +260,7 @@ class OpsAgent:
                 result = ToolResponse.error("工具执行失败：" + type(error).__name__).to_dict()
                 event["error"] = type(error).__name__
             data = result.get("data") or {}
-            if result["status"] == "ok" and _scope_conflict(args, data):
+            if result["status"] == "ok" and _scope_conflict(name, args, data):
                 # 工具异常返回了其他批次时，不把错配摘要或定位信息带进本轮及会话。
                 event["error"] = "evidence_scope_mismatch"
                 result = ToolResponse.error("返回的证据与本轮查询范围不一致，请核对归档。").to_dict()
@@ -326,9 +341,12 @@ class _Investigation:
                 with step("model.select", planner="proposal", degradation="try_backup" if backup else "clarify") as event:
                     prefix = "AITC_OPS_" if gateway is self.host.gateway else "AITC_OPS_FALLBACK_"
                     fmt = os.getenv(prefix + "PLAN_FORMAT", os.getenv(prefix + "SUMMARY_FORMAT"))
-                    extra = ops_plan.response_format(self.descriptions) if fmt == "json_schema" else None
+                    extra = ops_plan.response_format(self.descriptions, payload["上次"]) if fmt == "json_schema" else None
                     event["response_format"] = "json_schema" if extra else "prompt"
-                    raw = self.invoke(gateway, prompt("plan"), payload, event, extra_body=extra)
+                    instructions = prompt("plan")
+                    if "pending" in payload["上次"]:
+                        instructions += "\n" + prompt("pending")
+                    raw = self.invoke(gateway, instructions, payload, event, extra_body=extra)
                     try:
                         candidate = ops_plan.Proposal.model_validate(raw)
                         if not set(candidate.goals + candidate.excluded + candidate.conditional) <= self.descriptions.keys():
@@ -337,7 +355,8 @@ class _Investigation:
                         event["action_error"] = "invalid_json" if raw is None else "invalid_object"
                         raise
                     proposal = candidate
-                    event.update(degradation=None, goals=proposal.goals, reference=proposal.reference)
+                    event.update(degradation=None, goals=proposal.goals, reference=proposal.reference,
+                                 excluded=proposal.excluded, issue=proposal.issue)
                     if proposal.goals:
                         event["tool"] = proposal.goals[0]
                 break
@@ -353,6 +372,11 @@ class _Investigation:
             return _clarify(str(error))
         except (ValueError, OverflowError):
             return _clarify("请核对查询条件和时间范围，未执行查询。")
+        if proposal.reference == "continue" and LEARNING in proposal.goals:
+            # 经验工具没有 time 参数。只有已证实批次与待补查范围一致，才单独保留其时刻。
+            anchor = verified_round(previous)
+            if _same_round_scope(anchor, plan["request"]["arguments"]):
+                plan["request"]["round_anchor"] = anchor
         if plan["cross_id"]:
             self.turn.arguments = {"cross_id": plan["cross_id"]}
         with step("proposal", goals=proposal.goals, cross_id=plan["cross_id"]):
@@ -460,7 +484,11 @@ class _Investigation:
         last = self.last or _clarify("调查未完成，请重新提交问题。")
         meta = last.setdefault("meta", {})
         meta["stop_reason"] = self.stop_reason or "completed"
-        if self.round_anchor and self.turn.tool in (WAVE, LEARNING):
+        if (self.turn.tool == PASSAGES and self.linked.keys() & {SEND, WHY, WAVE}
+                and self.history[PASSAGES]["status"] in ("matched", "no_match", "partial")
+                and _same_round_scope(self.round_anchor, self.turn.arguments, passages=True)):
+            meta["round_anchor"] = self.round_anchor
+        elif self.round_anchor and self.turn.tool in (WAVE, LEARNING):
             meta["round_anchor"] = self.round_anchor
         if len(self.history) > 1:
             meta["evidence"] = self.history

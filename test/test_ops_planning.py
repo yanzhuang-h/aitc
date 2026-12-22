@@ -325,3 +325,48 @@ class PlanningTests(unittest.TestCase):
         self.script.clear()
         self.assertEqual(self.ask(AT, [], issue="write")["data"]["status"], "clarify")
         self.assertEqual(self.ask(AT, [SEND, WHY, WAVE], conditional=[WHY])["data"]["status"], "clarify")
+
+    def test_registered_name_without_model_copy_and_conflicting_locations(self):
+        plan = self.ask("新华东街东口 " + DAY + " 08:00 的过车", [PASSAGES])
+        self.assertEqual(plan["data"]["plan"]["cross_id"], ROAD)
+        schema = self.calls[-1].extra_body["response_format"]["json_schema"]["schema"]
+        self.assertTrue({"time", "date", "cross_id", "choice"}.isdisjoint(schema["properties"]))
+        self.assertEqual(schema["properties"]["reference"]["enum"], ["new"])
+        for text in ("新华东街西口", "新华东街东口和新华东街西口", "不要查新华东街东口"):
+            with self.subTest(text=text):
+                self.assertEqual(self.ask(AT + text, [SEND])["data"]["status"], "clarify")
+        self.agent.roads["1900003"] = "新华东街东口"
+        answer = self.ask("新华东街东口 " + DAY + " 08:00 的过车", [PASSAGES])
+        self.assertIn("1900003", answer["summary"])
+
+    def test_minute_is_not_batch_and_each_followup_needs_confirmation(self):
+        flow = self.reply(self.ask(AT + "过车", [PASSAGES]))
+        plan = self.ask("这分钟下发和依据", [SEND, WHY], flow, reference="window")
+        self.assertEqual(plan["data"]["status"], "confirmation_required")
+        refs = self.calls[-1].extra_body["response_format"]["json_schema"]["schema"]["properties"]["reference"]
+        self.assertIn("window", refs["enum"])
+        self.assertNotIn("round", refs["enum"])
+        send, why = self.tools(self.reply(plan))
+        self.assertNotIn("batch_id", send["arguments"])
+        self.assertEqual(why["arguments"]["batch_id"], "B1")
+        for text, ref in (("同一批", "round"), ("另一分钟 09:00", "window"), ("1900002", "window")):
+            flow = self.reply(self.ask(AT + "过车", [PASSAGES]))
+            conflict = self.ask(text, [SEND], flow, reference=ref)
+            self.assertEqual(conflict["data"]["status"], "clarify")
+
+    def test_pending_rejects_exclusion_and_reissue_cannot_become_history(self):
+        first = self.ask(DAY + " 08:00 发的是什么", [SEND])
+        result = self.ask(ROAD + "，不要发送记录", [], first, reference="pending", excluded=[SEND])
+        self.assertEqual(result["data"]["status"], "clarify")
+        for question in ("请重新下发", "请帮我原样再下发一次", "帮我重发一次"):
+            result = self.ask(AT + question, [SEND])
+            self.assertIn("只读", result["summary"])
+            self.assertNotIn("approval", result["data"])
+
+    def test_repeated_spoken_time_keeps_period_but_conflicting_times_need_clarification(self):
+        at = ROAD + " " + DAY + " 下午三点半。"
+        result = self.ask(at + "查截至三点半的最近发送", [SENT])
+        self.assertEqual(result["data"]["plan"]["steps"][0]["arguments"]["time"], "15:30")
+        for tail in ("还是上午三点半", "或者 03:30", "四点才对"):
+            self.script.clear()
+            self.assertEqual(self.ask(at + tail, [SENT])["data"]["status"], "clarify")

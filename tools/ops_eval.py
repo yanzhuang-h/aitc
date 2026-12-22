@@ -286,7 +286,10 @@ def run(output, *, suite="all", port=None, model="Qwen3-8B", revision=None, prev
             for old, result in raw["cases"].items():
                 case = data[name, old]
                 row = _case(case, result, live)
-                rows.append(extra.score(case, result, row) if investigation else row)
+                if investigation:
+                    extra.score(case, result, row)
+                    row["audit_failures"] = extra.audit(case, result)
+                rows.append(row)
     if len(rows) != sum(k[0] in suites for k in data):
         raise ValueError("执行结果缺题")
     groups = {}
@@ -304,8 +307,15 @@ def run(output, *, suite="all", port=None, model="Qwen3-8B", revision=None, prev
             print(_json(dict(run_id=run_id, **row)), file=f)
     if baseline is not None:
         report["comparison"] = compare(baseline, report)
+    if investigation:
+        report["audit"] = dict(sha256=_hash(getsource(extra.audit)),
+                               passed=sum(not r["audit_failures"] for r in rows), total=len(rows),
+                               failures={r["id"]: r["audit_failures"] for r in rows if r["audit_failures"]})
     _save(directory / "report.json", report)
-    (directory / "report.md").write_text(_markdown(report, rows), encoding="utf-8")
+    markdown = _markdown(report, rows)
+    if investigation:
+        markdown += f"\n逐步独立复核通过 {report['audit']['passed']}/{len(rows)}，明细见 audit_failures。\n"
+    (directory / "report.md").write_text(markdown, encoding="utf-8")
     return directory, report
 
 
@@ -322,7 +332,7 @@ def main():
     directory, report = run(args.output, suite=args.suite, port=args.qwen_port, model=args.model,
                             revision=args.model_revision, previous=args.compare, first_use=args.first_use)
     print(f'{sum(report["outcomes"].values())}/{report["cases"]}，结果目录 {directory}')
-    return int(not all(report["outcomes"].values()))
+    return int(not all(report["outcomes"].values()) or bool(report.get("audit", {}).get("failures")))
 
 
 if __name__ == "__main__":

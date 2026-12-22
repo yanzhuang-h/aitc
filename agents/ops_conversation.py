@@ -35,8 +35,10 @@ def _record(result, previous, turn: QueryTurn):
     if not anchor and name in (LEARNING, WAVE) and (turn.route.get("choice_index")
                                                   or "batch_id" in turn.route.get("inherited", ())):
         anchor = verified_round(previous, turn.route.get("choice_index"))
-    if (name in (LEARNING, WAVE) and status not in ("ambiguous", "clarify") and isinstance(anchor, dict)
-            and all(args.get(k) and args[k] == anchor.get(k) for k in ("cross_id", "date", "batch_id"))):
+    # 过车本身无批次字段。独立保留同一时间窗口的已核实轮次，不将过车视为该批输入。
+    keys = ("cross_id", "date") if name == PASSAGES else ("cross_id", "date", "batch_id")
+    if (name in (LEARNING, WAVE, PASSAGES) and status not in ("ambiguous", "clarify") and isinstance(anchor, dict)
+            and all(args.get(k) and args[k] == anchor.get(k) for k in keys)):
         record["round_anchor"] = anchor
     if name == LEARNING:
         # 只沿用请求的筛选条件，不能把表中首条结果当成该路口或该批的唯一记录。

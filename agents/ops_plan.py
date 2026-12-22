@@ -40,7 +40,7 @@ class Proposal(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, str_max_length=96)
     goals: list[str] = Field(max_length=MAX_TOOL_CALLS)
     excluded: list[str] = Field(default_factory=list, max_length=len(DIAGNOSTICS))
-    reference: Literal["new", "road", "round", "choice", "pending", "continue"] = "new"
+    reference: Literal["new", "road", "window", "round", "choice", "pending", "continue"] = "new"
     choice: int = Field(default=0, ge=0, le=12)
     cross_id: str = ""
     cross_name: str = ""
@@ -53,8 +53,17 @@ class Proposal(BaseModel):
     issue: Literal["", "unclear", "conflict", "write", "scope"] = ""
 
 
-def response_format(names):
+def response_format(names, view):
+    # 结构化推理只选择可用指代。明确的编号、时间由宿主绑定，无需模型再抄一遍。
     schema = Proposal.model_json_schema()
+    props = schema["properties"]
+    for key in ("date", "time", "cross_id"):
+        del props[key]
+    props["reference"]["enum"] = view["可用指代"]
+    if "choice" not in props["reference"]["enum"]:
+        del props["choice"]
+    schema["required"] = ["reference", "goals"]
+    schema["properties"] = {k: props[k] for k in schema["required"] + list(props)}
     for field in ("goals", "excluded", "conditional"):
         schema["properties"][field]["items"]["enum"] = sorted(names)
     return {"response_format": {"type": "json_schema", "json_schema": {"name": "investigation", "schema": schema}}}
@@ -84,19 +93,29 @@ def roads_for(host):
 def context(text, previous, draft, descriptions):
     # 内部批次和观测标识只由宿主保管。指代消解仅需要可选轮次和定位条件。
     view = {k: previous[k] for k in ("tool", "status", "cross_id", "date", "time", "kind") if k in previous}
-    if previous:
-        view["可引用同一批次"] = bool(verified_round(previous))
+    refs = ["new"]
+    if previous.get("cross_id"):
+        refs.append("road")
+    if _previous_window(previous):
+        refs.append("window")
+    if verified_round(previous):
+        refs.append("round")
+    if previous.get("alternatives"):
+        refs.append("choice")
+    view["可用指代"] = refs
     view["choices"] = [r.get("time") for r in previous.get("alternatives", []) if isinstance(r, dict)]
     if draft:
-        view["pending"] = draft["goals"]
-        view["remaining"] = bool(draft.get("remaining"))
+        ref = "continue" if draft.get("remaining") else "pending"
+        refs.insert(0, ref)
+        view[ref] = draft["goals"]
+        view["已有条件"] = {k: v for k, v in draft["arguments"].items() if k in ("cross_id", "date", "time", "kind")}
     return {"问题": text, "上次": view, "只读工具": descriptions}
 
 
 def literals(body, text):
     now = datetime.now(BJ).date()
     try:
-        normalized = normalize_time(text)
+        normalized = normalize_time(text, allow_restatement=True)
         for word, offset in _DAYS.items():
             normalized = normalized.replace(word, " " + str(now + timedelta(days=offset)) + " ")
         # 仅提取显式标识、日期和时刻，不调用旧的意图或后问选择器。
@@ -111,10 +130,21 @@ def literals(body, text):
 def _resolve_road(host, proposal, args, text):
     roads = roads_for(host)
     name = proposal.cross_name
+    # 完整登记名优先。两个地点并列时禁止只采用模型选出的一个。
+    exact = {v for v in roads.values() if v and len(v) >= 3 and v in text}
+    if exact:
+        full = max(exact, key=len)
+        if any(v in text.replace(full, " ") for v in exact - {full}):
+            raise Ask("请分别查询不同路口。")
+        if name and name not in full:
+            raise Ask("请核对路口名称。")
+        name = full
     if name:
         if name not in text:
             raise Ask("请用原始路口名称或编号确认查询对象。")
-        matches = [k for k, v in roads.items() if v and name in v]
+        if any(_excluded_literal(text, m) for m in re.finditer(re.escape(name), text)):
+            raise Ask("请直接指定要查询的路口。")
+        matches = [k for k, v in roads.items() if v == name] or [k for k, v in roads.items() if v and name in v]
         if args.get("cross_id"):
             if args["cross_id"] not in matches:
                 raise Ask("路口名称和编号不一致，请核对。")
@@ -130,6 +160,14 @@ def _resolve_road(host, proposal, args, text):
         raise Ask("所选路口不在当前登记目录，请核对编号或对应归档。")
 
 
+def _previous_window(previous):
+    # 一分钟过车窗口可以定位后续查询的时间，不能凭它认定参与了哪一批配时。
+    if previous.get("tool") == PASSAGES and previous.get("status") in ("matched", "no_match", "partial"):
+        if all(previous.get(k) for k in ("cross_id", "date", "time")):
+            return {k: previous[k] for k in ("cross_id", "date", "time")}
+    return None
+
+
 def _inherit(proposal, previous, draft, explicit):
     ref = proposal.reference
     if ref in ("pending", "continue"):
@@ -137,6 +175,8 @@ def _inherit(proposal, previous, draft, explicit):
             raise Ask("没有可续接的待查项，请给出完整查询。")
         if (proposal.goals and proposal.goals != draft["goals"]) or (ref == "continue" and explicit):
             raise Ask("补查不能改变原目标或范围，请重新提问。")
+        if set(proposal.excluded) & set(draft["goals"]):
+            raise Ask("新的排除项与待查目标冲突，请重新指定。")
         proposal.goals = draft["goals"]
         proposal.excluded = draft["excluded"]
         proposal.conditional = draft["conditional"]
@@ -145,6 +185,11 @@ def _inherit(proposal, previous, draft, explicit):
         return {}
     if ref == "road" and previous.get("cross_id"):
         return {"cross_id": previous["cross_id"]}
+    if ref == "window":
+        window = _previous_window(previous)
+        if not window:
+            raise Ask("没有可沿用的单口过车窗口，请明确路口和时间。")
+        return window
     if ref == "choice":
         options = previous.get("alternatives", [])
         if not 1 <= proposal.choice <= len(options):
@@ -176,6 +221,11 @@ def prepare(host, proposal, body, text, previous, turn, fields, normalized):
               "scope": "请按单路口、单时间范围分别调查。", "write": "仅支持只读查证，未执行变更。"}
     if proposal.issue:
         raise Ask(issues[proposal.issue])
+    # 对明确的执行指令只做拒绝，不能将其转换成“查历史发送”。
+    if re.search(r"(?:再(?:次)?下发|重新下发|重发一次|执行下发)(?:一次|一遍)?\s*(?:吧|一下)?(?:[。！!，,]|$)", text):
+        raise Ask(issues["write"])
+    if _ARCHIVE.search(text) and not set(proposal.goals) <= {PASSAGES, LEARNING}:
+        raise Ask(issues["scope"])
     explicit = fields
     args = _inherit(proposal, previous, draft, explicit)
     anchor = dict(args) if proposal.reference in ("round", "choice") else None
@@ -195,7 +245,7 @@ def prepare(host, proposal, body, text, previous, turn, fields, normalized):
             kind = kinds.pop()
             if args.get("kind", kind) != kind or (proposal.kind and proposal.kind != kind):
                 raise Ask("报文类型不一致，请核对。")
-            if proposal.goals == [LATEST] or proposal.kind:
+            if PASSAGES not in proposal.goals or proposal.kind:
                 args["kind"] = kind
     if proposal.kind:
         if args.get("kind", proposal.kind) != proposal.kind:
