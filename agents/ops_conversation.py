@@ -35,8 +35,10 @@ def _record(result, previous, turn: QueryTurn):
     if not anchor and name in (LEARNING, WAVE) and (turn.route.get("choice_index")
                                                   or "batch_id" in turn.route.get("inherited", ())):
         anchor = verified_round(previous, turn.route.get("choice_index"))
-    if (name in (LEARNING, WAVE) and status not in ("ambiguous", "clarify") and isinstance(anchor, dict)
-            and all(args.get(k) and args[k] == anchor.get(k) for k in ("cross_id", "date", "batch_id"))):
+    # 过车本身无批次字段。独立保留同一时间窗口的已核实轮次，不将过车视为该批输入。
+    keys = ("cross_id", "date") if name == PASSAGES else ("cross_id", "date", "batch_id")
+    if (name in (LEARNING, WAVE, PASSAGES) and status not in ("ambiguous", "clarify") and isinstance(anchor, dict)
+            and all(args.get(k) and args[k] == anchor.get(k) for k in keys)):
         record["round_anchor"] = anchor
     if name == LEARNING:
         # 只沿用请求的筛选条件，不能把表中首条结果当成该路口或该批的唯一记录。
@@ -46,13 +48,18 @@ def _record(result, previous, turn: QueryTurn):
         record.update({k: args[k] for k in ("cross_id", "date", "batch_id", "review_id") if k in args})
         return record
     record["cross_id"] = data.get("cross_id") or args.get("cross_id")
+    # “截至 10:00 最近一次”可能命中前一天的记录。截止点不能被命中时刻替换。
+    if name in (LATEST, SENT) and args.get("date") and args.get("time"):
+        record["cutoff"] = {k: args[k] for k in ("date", "time")}
     if name in (SEND, WHY, WAVE, MEMBER, PASSAGES):
         record.update(date=args.get("date"), time=args.get("time"))
     if name in (SEND, SENT):
         record["source"] = "send"
         if status == "sent":
             first = (data.get("sent") or [data])[0]
-            at = first["at"]
+            at = first.get("at")
+            if not at:
+                return record
             batch = linked_send_batch(data) if name == SEND else first.get("batch_id")
             record.update(date=at[:10], time=at[11:19], batch_id=batch)
             record["time_field"] = data.get("time_field") or (

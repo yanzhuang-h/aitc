@@ -9,7 +9,7 @@ import unittest
 from unittest.mock import patch
 
 from agents.harness import AgentHarness
-from agents.observation_queries import BJ, LEARNING, MEMBER, PASSAGES, SENT
+from agents.observation_queries import BJ, LATEST, LEARNING, MEMBER, PASSAGES, SENT
 from agents.ops_agent import SEND, WHY, WAVE
 from agents.ops_memory import OpsMemory
 from app.core.models import ToolResponse
@@ -325,3 +325,92 @@ class PlanningTests(unittest.TestCase):
         self.script.clear()
         self.assertEqual(self.ask(AT, [], issue="write")["data"]["status"], "clarify")
         self.assertEqual(self.ask(AT, [SEND, WHY, WAVE], conditional=[WHY])["data"]["status"], "clarify")
+
+    def test_registered_name_without_model_copy_and_conflicting_locations(self):
+        plan = self.ask("新华东街东口 " + DAY + " 08:00 的过车", [PASSAGES])
+        self.assertEqual(plan["data"]["plan"]["cross_id"], ROAD)
+        schema = self.calls[-1].extra_body["response_format"]["json_schema"]["schema"]
+        self.assertTrue({"time", "date", "cross_id", "choice"}.isdisjoint(schema["properties"]))
+        self.assertEqual(schema["properties"]["reference"]["enum"], ["new"])
+        for text in ("新华东街西口", "新华东街东口和新华东街西口", "不要查新华东街东口"):
+            with self.subTest(text=text):
+                self.assertEqual(self.ask(AT + text, [SEND])["data"]["status"], "clarify")
+        self.agent.roads["1900003"] = "新华东街东口"
+        answer = self.ask("新华东街东口 " + DAY + " 08:00 的过车", [PASSAGES])
+        self.assertIn("1900003", answer["summary"])
+
+    def test_minute_is_not_batch_and_each_followup_needs_confirmation(self):
+        flow = self.reply(self.ask(AT + "过车", [PASSAGES]))
+        plan = self.ask("这分钟下发和依据", [SEND, WHY], flow, reference="window")
+        self.assertEqual(plan["data"]["status"], "confirmation_required")
+        refs = self.calls[-1].extra_body["response_format"]["json_schema"]["schema"]["properties"]["reference"]
+        self.assertIn("window", refs["enum"])
+        self.assertNotIn("round", refs["enum"])
+        send, why = self.tools(self.reply(plan))
+        self.assertNotIn("batch_id", send["arguments"])
+        self.assertEqual(why["arguments"]["batch_id"], "B1")
+        for text, ref in (("同一批", "round"), ("另一分钟 09:00", "window"), ("1900002", "window")):
+            flow = self.reply(self.ask(AT + "过车", [PASSAGES]))
+            conflict = self.ask(text, [SEND], flow, reference=ref)
+            self.assertEqual(conflict["data"]["status"], "clarify")
+
+    def test_pending_rejects_exclusion_and_reissue_cannot_become_history(self):
+        first = self.ask(DAY + " 08:00 发的是什么", [SEND])
+        result = self.ask(ROAD + "，不要发送记录", [], first, reference="pending", excluded=[SEND])
+        self.assertEqual(result["data"]["status"], "clarify")
+        for question in ("请重新下发", "请帮我原样再下发一次", "帮我重发一次"):
+            result = self.ask(AT + question, [SEND])
+            self.assertIn("只读", result["summary"])
+            self.assertNotIn("approval", result["data"])
+
+    def test_repeated_spoken_time_keeps_period_but_conflicting_times_need_clarification(self):
+        at = ROAD + " " + DAY + " 下午三点半。"
+        result = self.ask(at + "查截至三点半的最近发送", [SENT])
+        self.assertEqual(result["data"]["plan"]["steps"][0]["arguments"]["time"], "15:30")
+        for tail in ("还是上午三点半", "或者 03:30", "四点才对"):
+            self.script.clear()
+            self.assertEqual(self.ask(at + tail, [SENT])["data"]["status"], "clarify")
+
+    def test_cutoff_and_matched_batch_have_separate_clocks(self):
+        def latest():
+            return self.reply(self.ask(f"{ROAD} 截至 {DAY} 08:03 最近发送", [SENT]))
+
+        first = latest()
+        actual = first["data"]["at"][11:19]
+        self.assertNotEqual(actual, "08:03:00")
+        same = self.ask("相同截止点查最近上报", [LATEST], first, reference="cutoff", kind="flow")
+        args = same["data"]["plan"]["steps"][0]["arguments"]
+        self.assertEqual(args, dict(cross_id=ROAD, date=DAY, time="08:03", kind="flow"))
+        follow = self.ask("到那时为止的最后一次发送", [SENT], self.reply(same), reference="cutoff")
+        self.assertEqual(self.reply(follow)["data"]["at"], first["data"]["at"])
+        batch = self.ask("那轮的原因", [WHY], latest(), reference="round")
+        self.assertEqual(batch["data"]["plan"]["steps"][0]["arguments"]["time"], actual)
+        for text, goals, ref in (("还是这个截止点", [LATEST], "road"), ("那时有多少车", [PASSAGES], "cutoff"),
+                                 ("改成 09:05", [SENT], "cutoff"), ("1900002 查报文", [LATEST], "cutoff")):
+            with self.subTest(text=text):
+                self.assertEqual(self.ask(text, goals, latest(), reference=ref)["data"]["status"], "clarify")
+        self.assertEqual(self.ask("同一截止时间", [SENT], reference="cutoff")["data"]["status"], "clarify")
+
+    def test_window_to_round_never_silently_narrows_to_a_second(self):
+        for seconds in ("00", "20"):
+            flow = self.reply(self.ask(f"{ROAD} {DAY} 08:00:{seconds} 起一分钟过车", [PASSAGES]))
+            result = self.ask("这分钟发了什么", [SEND], flow, reference="window")
+            if seconds == "00":
+                self.assertEqual(result["data"]["plan"]["steps"][0]["arguments"]["time"], "08:00")
+                self.assertEqual(self.reply(result)["data"]["status"], "sent")
+            else:
+                self.assertEqual(result["data"]["status"], "clarify")
+                self.assertIn("跨两个自然分钟", result["summary"])
+
+    def test_missing_report_retains_requested_cutoff_not_a_verified_batch(self):
+        for status in ("partial", "file_missing"):
+            with self.subTest(status=status):
+                answer = ToolResponse.ok("归档不完整", dict(status=status, cross_id=ROAD)).to_dict()
+                plan = self.ask(f"{AT}之前最近上报", [LATEST])
+                with patch.object(self.agent.registry, "invoke", return_value=answer):
+                    result = self.reply(plan)
+                followup = self.ask("同个截止点查最新发送", [SENT], result, reference="cutoff")
+                self.assertEqual(followup["data"]["plan"]["steps"][0]["arguments"],
+                                 dict(cross_id=ROAD, date=DAY, time="08:00"))
+                props = self.calls[-1].extra_body["response_format"]["json_schema"]["schema"]["properties"]
+                self.assertNotIn("round", props["reference"]["enum"])

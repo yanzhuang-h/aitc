@@ -72,9 +72,25 @@ def _clock(match: re.Match) -> str:
     return f" {stamp.isoformat(timespec='seconds' if second else 'minutes')} "
 
 
-def normalize_time(text: str) -> str:
+def normalize_time(text: str, *, allow_restatement=False) -> str:
     """返回带空格分隔的 YYYY-MM-DD、HH:MM[:SS]。无效日期或时刻抛出 ValueError。"""
     text = _NUMERIC_DAY.sub(_day, text.translate(_WIDTH))
     text = _DAY.sub(_day, text)
-    text = _CLOCK.sub(_clock, text)
+
+    def resolve(match):
+        nonlocal prior
+        stamp = _clock(match)
+        # 允许在后一句复述同一中文时刻。新时段、数字钟面及“或/到”仍是独立限定。
+        if allow_restatement and prior and not match["period"] and not match["mm"]:
+            phrase, value, end = prior
+            between = text[end:match.start()]
+            if match[0] == phrase and re.search(r"[。！？]", between) and not re.search(r"或|还是|改成|换成", between):
+                return value
+        prior = None
+        if match["period"] and not match["mm"]:
+            prior = match[0][len(match["period"]):].strip(), stamp, match.end()
+        return stamp
+
+    prior = None
+    text = _CLOCK.sub(resolve, text)
     return " ".join(text.split())

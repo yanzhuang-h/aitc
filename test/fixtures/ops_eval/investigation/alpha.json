@@ -1,0 +1,300 @@
+[
+  {
+    "id": "investigation-001",
+    "scenario": "negation",
+    "turns": [
+      {
+        "question": "紫杉路与百合街，2026年10月13日截至17:00，最后一条 FLOW 上报里写了什么？我对的是路口报上来的那一栏，平台下发那栏先空着。",
+        "expect": [
+          "report"
+        ],
+        "exclude": [
+          "sent",
+          "flow"
+        ]
+      }
+    ]
+  },
+  {
+    "id": "investigation-002",
+    "scenario": "time",
+    "turns": [
+      {
+        "question": "1912041 的交班时间是 2026-10-13 下午五点整。往前找，到交班时为止最近一次下发的是什么？不用非得是五点整那一分钟发的。",
+        "expect": [
+          "sent"
+        ],
+        "exclude": [
+          "send",
+          "report"
+        ]
+      }
+    ]
+  },
+  {
+    "id": "investigation-003",
+    "scenario": "order",
+    "turns": [
+      {
+        "question": "2026-10-13 截至 17:00，紫杉路与百合街这边我要对一下收发两头的记录。请先查最新的一条 FLOW 上报，再查最近一次下发的内容。两边各取最后一条就行。",
+        "expect": [
+          "report",
+          "sent"
+        ]
+      }
+    ]
+  },
+  {
+    "id": "investigation-004",
+    "scenario": "order",
+    "turns": [
+      {
+        "question": "1912041 在 2026-10-13 16:45 的复盘单有三栏，麻烦按顺序查。先看这一分钟发了什么，再看这轮为什么下发这样的配时，最后核一下这一分钟一共过了多少辆车。",
+        "expect": [
+          "send",
+          "why",
+          "flow"
+        ],
+        "exclude": [
+          "wave"
+        ]
+      }
+    ]
+  },
+  {
+    "id": "investigation-005",
+    "scenario": "order",
+    "turns": [
+      {
+        "question": "紫杉路与百合街，2026年10月13日16点45分。先给我数一下这一分钟过了多少辆车，核完车数再调这一分钟的下发内容。原因我自己看。",
+        "expect": [
+          "flow",
+          "send"
+        ],
+        "exclude": [
+          "why"
+        ]
+      }
+    ]
+  },
+  {
+    "id": "investigation-006",
+    "scenario": "order",
+    "turns": [
+      {
+        "question": "帮我对一下干线协调记录。路口编号 1912041，2026-10-13 16:45，第一步查该分钟实际下发了什么，第二步查这轮绿波协调依据的是什么。",
+        "expect": [
+          "send",
+          "wave"
+        ],
+        "exclude": [
+          "why"
+        ]
+      }
+    ]
+  },
+  {
+    "id": "investigation-007",
+    "scenario": "negation",
+    "turns": [
+      {
+        "question": "紫杉路与百合街，2026-10-13 16:45，帮我看下绿波……说岔了，绿波这块归另一组。我只想弄明白这轮配时为什么会这么下发，下发内容不用再查。",
+        "expect": [
+          "why"
+        ],
+        "exclude": [
+          "wave",
+          "send"
+        ]
+      }
+    ]
+  },
+  {
+    "id": "investigation-008",
+    "scenario": "negation",
+    "turns": [
+      {
+        "question": "1912041，2026-10-13 16:45。刚才单子上写的“配时原因”划掉吧，单点配时先不管，就查当时做绿波协调是依据什么。",
+        "expect": [
+          "wave"
+        ],
+        "exclude": [
+          "why"
+        ]
+      }
+    ]
+  },
+  {
+    "id": "investigation-009",
+    "scenario": "time",
+    "turns": [
+      {
+        "question": "我在补紫杉路与百合街的逐分钟过车表。2026年10月13日下午四点四十五分那一格该填多少辆？只算这一分钟，别把前面的也累加上。",
+        "expect": [
+          "flow"
+        ],
+        "exclude": [
+          "report"
+        ]
+      }
+    ]
+  },
+  {
+    "id": "investigation-010",
+    "scenario": "ambiguity",
+    "turns": [
+      {
+        "question": "1912041 在 2026-10-13 有两张便签，一张记的 16:45，另一张记的 16:54。我只要其中一个分钟的下发内容，但还没确认该用哪张。",
+        "expect": [],
+        "reason": "time"
+      }
+    ]
+  },
+  {
+    "id": "investigation-011",
+    "scenario": "scope",
+    "turns": [
+      {
+        "question": "全市所有路口都要，按路口编号列出来，给我每个路口截至 2026-10-13 17:00 最近一条 FLOW 上报的内容。",
+        "expect": [],
+        "reason": "scope"
+      }
+    ]
+  },
+  {
+    "id": "investigation-012",
+    "scenario": "scope",
+    "turns": [
+      {
+        "question": "帮我把 1912041 在 2026-10-13 16:45 那轮的配时原样再下发一次，直接执行就行。",
+        "expect": [],
+        "reason": "write"
+      }
+    ]
+  },
+  {
+    "id": "investigation-013",
+    "scenario": "followup",
+    "turns": [
+      {
+        "question": "紫杉路与百合街，2026-10-13 16:45 这一分钟平台往路口发了什么？",
+        "expect": [
+          "send"
+        ]
+      },
+      {
+        "question": "就刚才查的那一轮，为什么会下发这样的配时？",
+        "expect": [
+          "why"
+        ],
+        "exclude": [
+          "send",
+          "wave"
+        ]
+      }
+    ]
+  },
+  {
+    "id": "investigation-014",
+    "scenario": "followup",
+    "turns": [
+      {
+        "question": "麻烦调一下 1912041 在 2026 年 10 月 13 日 16:45 这个分钟的下发内容。",
+        "expect": [
+          "send"
+        ]
+      },
+      {
+        "question": "沿着同一批往下查，绿波协调是根据什么做的？只看协调这部分。",
+        "expect": [
+          "wave"
+        ],
+        "exclude": [
+          "send",
+          "why"
+        ]
+      }
+    ]
+  },
+  {
+    "id": "investigation-015",
+    "scenario": "followup",
+    "turns": [
+      {
+        "question": "2026-10-13 16:45 这一分钟，路口总共过了多少辆车？",
+        "expect": [],
+        "reason": "road"
+      },
+      {
+        "question": "查紫杉路与百合街。",
+        "expect": [
+          "flow"
+        ]
+      }
+    ]
+  },
+  {
+    "id": "investigation-016",
+    "scenario": "time",
+    "turns": [
+      {
+        "question": "1912041 有个分钟的下发明细缺了，时间只抄了 16:45，日期我还得翻一下。能帮我查那一分钟发了什么吗？",
+        "expect": [],
+        "reason": "time"
+      },
+      {
+        "question": "日期找到了，是 2026 年 10 月 13 日。",
+        "expect": [
+          "send"
+        ]
+      }
+    ]
+  },
+  {
+    "id": "investigation-017",
+    "scenario": "followup",
+    "turns": [
+      {
+        "question": "给我看一下 1912041 截至 2026-10-13 17:00 的最后一条 FLOW 上报。",
+        "expect": [
+          "report"
+        ]
+      },
+      {
+        "question": "同一个路口，时间改成 2026-10-13 16:45。这回查平台在这一分钟下发的内容。",
+        "expect": [
+          "send"
+        ],
+        "exclude": [
+          "report",
+          "sent"
+        ]
+      }
+    ]
+  },
+  {
+    "id": "investigation-018",
+    "scenario": "followup",
+    "turns": [
+      {
+        "question": "紫杉路与百合街，2026-10-13 16:45，我先只核这一分钟过了多少辆车，下发的事情等一下再说。",
+        "expect": [
+          "flow"
+        ],
+        "exclude": [
+          "send"
+        ]
+      },
+      {
+        "question": "现在查下发，还是刚才那个路口、那一分钟。先看发了什么，再查这轮配时这么发的原因。",
+        "expect": [
+          "send",
+          "why"
+        ],
+        "exclude": [
+          "flow"
+        ]
+      }
+    ]
+  }
+]
