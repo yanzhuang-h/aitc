@@ -629,6 +629,41 @@ class ExperiencePoolTests(unittest.TestCase):
             state = json.loads(pool.read_text())["state"]
             self.assertEqual(state["seeded_point_lane_masks"]["1700240/U/61"], [1, 2])
 
+    def test_mask_only_update_retains_older_points_and_respects_explicit_rollback(self):
+        from lib.data_ANS.experience_pool import acknowledge_pool_publication
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            candidate, pool, old, output = [root / name for name in
+                                            ["candidate.json", "pool.json", "old.json", "output.json"]]
+            points = {"60": [0, 30] + [0] * 8, "61": [0, 40] + [0] * 8}
+            table = {"1700240": {"U": points}}
+            old.write_text(json.dumps(table))
+            sample = {"date": "2026-12-12", "window_start": 0, "flow": [0] * 10,
+                      "metadata": {"capacity_lane_indexes": [2]}}
+            candidate.write_text(json.dumps({"roads": {"1700240": {"directions": {"U": {"60": [sample]}}}}}))
+            before = {"1700240/U/60": [1], "1700240/U/61": [1]}
+            expected = {**before, "1700240/U/60": [1, 2]}
+
+            def update():
+                return run_daily_pool_update(
+                    str(candidate), str(pool), str(old), str(output), min_sample_count=1,
+                    new_point_road_ids={"1700240"}, authoritative_old_table=True,
+                    active_seeded_point_lane_masks=before,
+                )
+
+            updated, first = update()
+            self.assertEqual(updated, table)
+            self.assertTrue(first["lane_masks_changed"])
+            self.assertEqual(first["seeded_point_lane_masks"], expected)
+            _, retry = update()
+            self.assertTrue(retry["publication_recovery_required"])
+            self.assertEqual(retry["seeded_point_lane_masks"], expected)
+            acknowledge_pool_publication(str(pool), updated)
+            _, rollback = update()
+            self.assertFalse(rollback["publication_recovery_required"])
+            self.assertEqual(rollback["seeded_point_lane_masks"], before)
+
     def test_eligible_blend_does_not_create_missing_time_point(self):
         old = {"1": {"U": {"60": [0, 20] + [0] * 8}}}
         table2 = {"1": {"U": {"61": [0, 40] + [0] * 8}}}

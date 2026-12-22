@@ -412,6 +412,8 @@ class ExperienceRuntimeTests(unittest.TestCase):
                         for green, value in points.items():
                             self.assertEqual(updated[road][direction][green], value)
                     self.assertEqual(report["pool_summary"]["blend"]["new_experience_points_seeded"], 1)
+                    self.assertEqual(report["release"]["seeded_point_lane_masks"][f"{road}/U/10"], [1])
+                    self.assertEqual(report["release"]["active_sha256"], RUNTIME._canonical_hash(updated))
 
     def test_existing_historical_road_keeps_point_expansion_disabled(self):
         for road_id in ["1", "1300069"]:

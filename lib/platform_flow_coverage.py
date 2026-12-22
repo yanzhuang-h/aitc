@@ -88,7 +88,7 @@ def recent_flow_experience(road, context, permission, period, evidence, observed
             or period.get("mode") == "reference" or permission.get("mode") not in ("observed_flow", "reference")):
         return {}
     key = [str(road), permission["program"], permission["phases"], permission.get("platform_schedule"),
-           period, layout, revision, window]
+           period, layout, revision, evidence.get("experience_lane_masks_sha256"), window]
     entries = {}
     if isinstance(previous, dict) and previous.get("key") == key and previous["as_of"] <= now:
         entries = {m: point for m, point in previous["movements"].items() if now < point["valid_until"]}

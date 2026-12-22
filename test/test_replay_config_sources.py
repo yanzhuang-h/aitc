@@ -59,6 +59,24 @@ class ReplaySourcesTest(unittest.TestCase):
         self.assertNotEqual(_conditions(dict(summary, configuration_files_at_start=absent)),
                             _conditions(dict(summary, configuration_files_at_start=present)))
 
+    def test_same_table_different_published_lane_coverage_is_not_the_same_input(self):
+        from lib.data_ANS.experience_release import _canonical_hash
+        table = {"1700036": {"D": {"50": [0, 0, 60]+[0]*7}}}
+        self.published.write_text(json.dumps(table))
+        manifest = self.root / "manifest.json"
+        os.environ["AITC_EXPERIENCE_MANIFEST"] = str(manifest)
+        def snapshot(digest, lanes):
+            manifest.write_text(json.dumps({"active_sha256": digest,
+                                            "seeded_point_lane_masks": {"1700036/D/50": lanes}}))
+            return _configuration_at_start(self.settings)[0]
+
+        unknown = snapshot("stale", [1, 2])
+        partial = snapshot(_canonical_hash(table), [2])
+        complete = snapshot(_canonical_hash(table), [1, 2])
+        self.assertEqual(unknown[self.experience], complete[self.experience])
+        self.assertNotEqual(partial, unknown)
+        self.assertNotEqual(partial, complete)
+
     def test_unreadable_input_reports_only_logical_name(self):
         self.schedule.mkdir()
         with self.assertRaises(ReplayError) as failure:

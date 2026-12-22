@@ -245,10 +245,11 @@ def record_shadow_comparison(
     platform_timing = uses_platform_phase_timing(road_id)
 
     try:
+        masks = {}
         if experience_table is None:
             experience_path = runtime_experience_path(DEFAULT_EXPERIENCE_PATH)
             experience_table = load_experience_table(
-                online_path=experience_path, road_id=road_id,
+                online_path=experience_path, road_id=road_id, lane_masks_out=masks,
             )
             record["experience_table"] = str(experience_path)
         else:
@@ -269,6 +270,7 @@ def record_shadow_comparison(
             flow_map_single_intersection,
             extend_map_single_intersection,
             experience_table=experience_table,
+            seeded_point_lane_masks=masks,
             cross_info=cross_info,
             road_info=road_info,
             zero_demand_fallback=platform_timing,
@@ -295,6 +297,10 @@ def record_shadow_comparison(
             record["experience_road_sha256"] = hashlib.sha256(json.dumps(
                 road_table, sort_keys=True, separators=(",", ":"),
             ).encode("utf-8")).hexdigest()
+            if masks:
+                record["experience_lane_masks_sha256"] = hashlib.sha256(json.dumps(
+                    masks, sort_keys=True, separators=(",", ":"),
+                ).encode("utf-8")).hexdigest()
             record["raw_experience_point_counts"] = {
                 direction: len(points) for direction, points in road_table.items()
                 if isinstance(points, dict)
@@ -443,6 +449,8 @@ def select_pilot_schedule(
             }
             evidence = coordinate_set["platform_flow_evidence"]
             evidence["experience_revision"] = record.get("experience_road_sha256")
+            if "experience_lane_masks_sha256" in record:
+                evidence["experience_lane_masks_sha256"] = record["experience_lane_masks_sha256"]
             cold_status = record["cold_start"]["status"]
             if cold_status in ("no_matching_program_bounds", "conflicting_matching_program_bounds"):
                 evidence["cold_start_issue"] = cold_status
@@ -459,6 +467,15 @@ def select_pilot_schedule(
                 }
                 if limited:
                     evidence["over_capacity_green_times"] = limited
+                # 冷启动反馈在换方案后可能无法投影，交由阶段分配器核对放行组。
+                unverified = [
+                    direction for direction, row in record["decisions"].items()
+                    if row.get("status") in ("fallback_missing_experience_points", "cold_start_observed_cycle")
+                    and row.get("requested_flow", 0) > 0
+                    and row.get("experience_profile", {}).get("unverified_lane_points")
+                ]
+                if unverified:
+                    evidence["unverified_capacity_movements"] = sorted(unverified)
             if "phase_service" in record:
                 evidence["phase_service"] = record["phase_service"]
         if record.get("selected_schedule_source") != "new":

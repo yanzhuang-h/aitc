@@ -125,7 +125,7 @@ def _process_legacy_flow_intersection(cross_id, current_plan, road_config, hour,
 
 
 def _controller_timing(config, current_plan, evidence, phase_plan, timestamp, report, *,
-                       coverage_known, schedule, static):
+                       coverage_known, schedule, static, demand, unresolved):
     phases, lows, highs = phase_bounds(config)
     period = None
     if timestamp is not None:
@@ -152,7 +152,23 @@ def _controller_timing(config, current_plan, evidence, phase_plan, timestamp, re
         if not reason and config.get("_skip_first_stage"):
             reason = evidence.get("cold_start_issue")
         if not reason and not (phase_plan or {}).get("flow_weights"):
-            return None
+            # 普通路径可能借全口最长档。若本方向仅有残缺档，改用同方案对应阶段的底数。
+            # 多次放行不能从一个方向总秒数还原原分段，直接保留整套时段参考。
+            if unresolved and period and period.get("phase_times"):
+                replacements = {}
+                for movement in sorted(unresolved):
+                    stages = [i for i, name in enumerate(phases)
+                              if highs[i] > 0 and movement in PHASE_DIRECTION_MAP[name]]
+                    if len(stages) > 1:
+                        reason = "unverified_repeated_phase_capacity"
+                        break
+                    if stages:
+                        replacements[movement] = period["phase_times"][stages[0]]
+                if replacements and not reason:
+                    demand.update(replacements)
+                    report["unverified_capacity_reference"] = replacements
+            if not reason:
+                return None
     else:
         return None
     if period is None or "phase_times" not in period:
@@ -239,18 +255,23 @@ def _process_platform_intersection(cross_id, current_plan, road_config, hour,
         directions = ("U", "D", "L", "R", "UTL", "DTL", "LTL", "RTL")
         demand = dict(zip(directions, current_plan[:8]))
         phase_plan = None
+        unresolved = set((flow_evidence or {}).get("unverified_capacity_movements", ()))
         if cold_start_phase_plan and current_plan == cold_start_phase_plan["direction_vector"]:
             observed = cold_start_phase_plan
             phases, _, _ = phase_bounds(road_config[state])
             if state in observed["program_ids"] and matching_phase_offsets(phases, observed["phase_names"]):
                 phase_plan = observed
+                unresolved.difference_update(observed.get("base_direction_times", {}))
             elif "base_direction_times" in observed:
-                demand.update(project_observed_green(observed, phases))
+                projected = project_observed_green(observed, phases)
+                demand.update(observed["base_direction_times"])
+                demand.update(projected)
+                unresolved.difference_update(projected)
                 report.update(timing_source="selected_program_stage_projection",
                               cold_start_programs=observed["program_ids"])
         reference = _controller_timing(road_config[state], current_plan, flow_evidence, phase_plan,
                                        decision_timestamp, report, coverage_known=observed_until is not None,
-                                       schedule=schedule, static=static)
+                                       schedule=schedule, static=static, demand=demand, unresolved=unresolved)
         if reference is not None:
             times, audit = reference
         elif not any(current_plan[:8]):

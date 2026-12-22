@@ -125,7 +125,8 @@ def _pool(root, day, review_id, out):
         return None
     review, _ = _read(path, root, out)
     out.update(review_id=review_id if direct else work.name, review_result=_number(review.get("result")),
-               review_table_changed=_boolean(review.get("table_changed")))
+               review_table_changed=_boolean(review.get("table_changed")),
+               review_lane_masks_changed=_boolean(review.get("lane_masks_changed")))
     selected = current == work.name
     before = review.get("mode") == "collect" or (
         "mode" not in review and not _safe(work / "candidate").is_dir() and _safe(work / "before").is_dir()
@@ -333,6 +334,9 @@ def _adjustments(out, controls, candidate, decision, revision, matched, final):
             or control.get("timing_source", "fine_turn") != "fine_turn"):
         return []
     fine = control.get("fine_turn") or {}
+    if fine.get("experience_lane_masks_sha256") != candidate.get("experience_lane_masks_sha256"):
+        out["missing"].append("与候选一致的车道覆盖版本")
+        return []
     stamp = _stamp(fine.get("observed_at"))
     phases = control.get("phase_names") or []
     dispatch = decision["flow_dispatch"]
@@ -433,6 +437,17 @@ def _batch(root, out, active, table, modes):
         retained_adjustments=changes,
     )
     notes = [{True: "本批读到非空经验行", False: "本批经验行为空", None: "本批读取的经验行未知"}[read_nonempty]]
+    unverified = {}
+    for direction, item in (candidate.get("decisions") or {}).items():
+        if direction not in ("L", "R", "U", "D", "LTL", "RTL", "UTL", "DTL") or not isinstance(item, dict):
+            continue
+        profile = item.get("experience_profile")
+        count = profile.get("unverified_lane_points") if isinstance(profile, dict) else None
+        if type(count) is int and count > 0 and _number(item.get("requested_flow")):
+            unverified[direction] = count
+    if unverified:
+        out["batch"]["unverified_lane_points"] = unverified
+        notes.append("车道覆盖未证实，已排除" + "、".join(f"{k}方向{v}档" for k, v in sorted(unverified.items())))
     if row_match is not None:
         notes.append("与清单对应的路口行一致" if row_match else "与清单对应的路口行不一致")
     if matched:
@@ -530,6 +545,8 @@ def learning_evidence(root: Path, *, road: str | None, day: str, batch_id: str |
         if scope == "candidate":
             if result.get("review_table_changed") is not None:
                 notes.append("此次补训前后全池表有变化" if result["review_table_changed"] else "此次补训前后全池表未变化")
+            if result.get("review_lane_masks_changed"):
+                notes.append("车道覆盖记录有更新")
             if result.get("review_result"):
                 notes.append("补训未通过")
             notes.append("候选池的更新不能证明已上线")

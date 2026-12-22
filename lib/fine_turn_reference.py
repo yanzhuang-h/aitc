@@ -5,14 +5,22 @@ import os
 
 from lib.controller_timetable import validate_fixed_reference
 from lib.data_ANS.experience_reader import load_json_cached
+from lib.road_groups import TONGZHOU
 
 PILOT_ROADS = frozenset({"1700344", "2706137", "1700036", "2704935", "1700452", "2702794"})
 
-LIVE_PILOT_ROADS = PILOT_ROADS - {"2702794"}
+REPLAY_ONLY_ROADS = frozenset({"2702794"})
+
+
+def fine_turn_roads():
+    """仅显式选择 tongzhou 才扩围。未设置、pilot 或拼写错误均保留原试点。"""
+    if os.getenv("AITC_FINE_TURN_SCOPE", "").strip().lower() == "tongzhou":
+        return TONGZHOU
+    return PILOT_ROADS
 
 
 def uses_fine_turn(road):
-    if road not in LIVE_PILOT_ROADS:
+    if road in REPLAY_ONLY_ROADS or road not in fine_turn_roads():
         return False
     # 分配器读取运行配置时也会用到时段表，延迟导入避免模块初始化循环。
     from lib.data_ANS.flow_allocator_shadow import uses_live_flow_allocator

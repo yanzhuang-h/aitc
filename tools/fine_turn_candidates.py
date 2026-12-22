@@ -1,4 +1,4 @@
-"""从试点批次日志生成待回放的底数候选；仅输出到 stdout。"""
+"""从所选范围内的批次日志生成待回放的底数候选；仅输出到 stdout。"""
 import argparse
 from collections import defaultdict
 from datetime import datetime
@@ -10,12 +10,13 @@ import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from lib.control_functions.global_processors.phase_adapter import MINIMUM_TOTAL_GREEN_SECONDS
 from lib.data_ANS.phase_definitions import PHASE_DIRECTION_MAP
-from lib.fine_turn_reference import PILOT_ROADS, reference_signature
+from lib.fine_turn_reference import fine_turn_roads, reference_signature
 
 
 def propose(paths, min_days):
     if min_days < 2:
         raise ValueError("长期底数需要跨日观测")
+    selected = fine_turn_roads()
     groups = {}
     malformed = 0
     for path in paths:
@@ -31,7 +32,7 @@ def propose(paths, min_days):
                     continue
                 trace = row.get("fine_turn")
                 road = row.get("cross_id")
-                if (road not in PILOT_ROADS or not trace or not row.get("success")
+                if (road not in selected or not trace or not row.get("success")
                         or not row.get("batch_id") or not trace.get("source_signature")
                         or trace.get("baseline_version") != "平台" or trace.get("baseline_issue")
                         or trace.get("input_issue") or trace.get("cold_start_issue")
