@@ -45,6 +45,36 @@ class RegionReplayEvidenceTests(TestCase):
         self.assertEqual(result["link_evidence"]["reason"], "link_evidence_conflicting")
         self.assertNotIn("roads", result)
 
+    def test_embedded_booleans_do_not_match_integer_evidence(self):
+        for field, value in (("queue_vehicles", False), ("upstream_vehicles_per_hour", True),
+                             ("upstream_stage_no", True)):
+            with self.subTest(field=field):
+                self.link[field] = int(value)
+                self.batch["region_link"] = {**self.link, field: value}
+                result = self.replay()
+                self.assertEqual(result["status"], "skipped")
+                self.assertEqual(result["link_evidence"], {
+                    "status": "unverified", "reason": "link_evidence_invalid",
+                    "invalid_source": "snapshot", "invalid_fields": [field],
+                })
+                self.assertNotIn("roads", result)
+
+    def test_supplied_boolean_and_float_fields_are_rejected(self):
+        for value in (False, 0.0):
+            with self.subTest(value=value):
+                self.link["queue_vehicles"] = value
+                result = self.replay()
+                self.assertEqual(result["status"], "skipped")
+                self.assertEqual(result["link_evidence"], {
+                    "status": "unverified", "reason": "link_evidence_invalid",
+                    "invalid_source": "evidence", "invalid_fields": ["queue_vehicles"],
+                })
+
+    def test_attached_metadata_is_compared_without_coercion(self):
+        self.link["metadata"] = {"record_count": 1}
+        self.batch["region_link"] = {**self.link, "metadata": {"record_count": True}}
+        self.assertEqual(self.replay()["link_evidence"]["reason"], "link_evidence_conflicting")
+
     def test_expired_capacity_conflict_and_ambiguous_movement_remain_explicit(self):
         self.assertEqual(self.replay(elapsed_ms=5000)["reason"], "link_inputs_expired")
         self.link["capacity_vehicles"] = 30

@@ -11,6 +11,13 @@ from tools.compare_green_wave import load_batches
 
 
 SOURCE_FIELDS = ("topology", "stages", "queue", "capacity", "service_rates")
+LINK_FIELD_TYPES = {
+    **dict.fromkeys(("upstream", "downstream", "upstream_program", "downstream_program",
+                     "upstream_movement", "downstream_movement"), (str,)),
+    **dict.fromkeys(("upstream_stage_no", "downstream_stage_no"), (str, int)),
+    **dict.fromkeys(("queue_vehicles", "capacity_vehicles", "upstream_vehicles_per_hour",
+                     "downstream_vehicles_per_hour", "observed_at_ms", "valid_until_ms"), (int,)),
+}
 
 
 def synthetic_cases():
@@ -40,6 +47,7 @@ def _evidence_for_batch(batch, scope, evidence):
         return None, {"status": "unverified", "reason": "link_evidence_missing"}
     if (not isinstance(evidence, dict) or evidence.get("region_id") != scope.region_id
             or evidence.get("config_version") != scope.config_version
+            or type(evidence.get("captured_at_ms")) is not int
             or evidence.get("captured_at_ms") != batch["captured_at_ms"]):
         return None, {"status": "unverified", "reason": "link_evidence_mismatch"}
     references = evidence.get("sources")
@@ -50,8 +58,22 @@ def _evidence_for_batch(batch, scope, evidence):
     link = evidence.get("region_link")
     if not isinstance(link, dict):
         return None, {"status": "unverified", "reason": "link_evidence_missing"}
-    if "region_link" in batch and batch["region_link"] != link:
-        return None, {"status": "unverified", "reason": "link_evidence_conflicting"}
+    inputs = {"evidence": link}
+    if "region_link" in batch:
+        embedded = batch["region_link"]
+        if not isinstance(embedded, dict):
+            return None, {"status": "unverified", "reason": "link_evidence_invalid",
+                          "invalid_source": "snapshot"}
+        inputs["snapshot"] = embedded
+    for source, record in inputs.items():
+        invalid = [key for key, types in LINK_FIELD_TYPES.items() if type(record.get(key)) not in types]
+        if invalid:
+            return None, {"status": "unverified", "reason": "link_evidence_invalid",
+                          "invalid_source": source, "invalid_fields": invalid}
+    if "region_link" in batch:
+        # 包括附加字段也按 JSON 类型比较，防止布尔值、整数和浮点数被 Python 判成相等。
+        if json.dumps(embedded, sort_keys=True) != json.dumps(link, sort_keys=True):
+            return None, {"status": "unverified", "reason": "link_evidence_conflicting"}
     return link, {"status": "supplied", "source_fields": list(SOURCE_FIELDS)}
 
 
