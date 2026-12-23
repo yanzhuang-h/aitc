@@ -21,12 +21,13 @@ def load_batches(paths):
         yield from ([data] if "batch_id" in data else data.values())
 
 
-def _execution_start(candidate, execution, road, captured_at_ms, max_age_seconds):
+def _execution_start(entry, execution, road, captured_at_ms, max_age_seconds):
     if not isinstance(execution, dict):
         raise ValueError("device_execution_missing")
     source = execution.get("source")
     if not isinstance(source, str) or not source.strip():
         raise ValueError("device_source_missing")
+    candidate = entry.get("candidate")
     if not isinstance(candidate, dict) or not isinstance(candidate.get("stages"), list):
         raise ValueError("candidate_missing")
     stages = candidate["stages"]
@@ -37,7 +38,9 @@ def _execution_start(candidate, execution, road, captured_at_ms, max_age_seconds
     if None in numbers or numbers.count(coordinated) != 1:
         raise ValueError("coordination_stage_unmapped")
     observed_stages = execution.get("stage_numbers")
-    if (execution.get("program") != candidate.get("program") or not isinstance(observed_stages, list)
+    expected_program = candidate.get("program")
+    if (not isinstance(expected_program, str) or not expected_program
+            or execution.get("program") != expected_program or not isinstance(observed_stages, list)
             or [stage_number(value) for value in observed_stages] != numbers
             or stage_number(execution.get("coordination_stage_no")) != coordinated):
         raise ValueError("device_plan_mismatch")
@@ -57,6 +60,23 @@ def _execution_start(candidate, execution, road, captured_at_ms, max_age_seconds
     if (captured_at_ms - observed >= max_age_seconds * 1000
             or captured_at_ms - start >= cycle * 1000):
         raise ValueError("device_evidence_stale")
+
+    feedback = entry.get("feedback")
+    history = feedback.get("history") if isinstance(feedback, dict) else None
+    green_end_ms = start + executed[road.stage_index] * 1000
+    # 只核对已声明的绿窗。后续阶段的切换时刻还依赖各阶段间隔，合计间隔不足以反推。
+    for sample in history if isinstance(history, list) else ():
+        if not isinstance(sample, dict):
+            continue
+        stamp = sample.get("observed_at_ms")
+        if type(stamp) is not int or not (start <= stamp < green_end_ms and stamp <= captured_at_ms):
+            continue
+        reported_stage = stage_number(sample.get("stage_no"))
+        if reported_stage is not None and reported_stage != coordinated:
+            raise ValueError("device_feedback_stage_conflict")
+        program = sample.get("program")
+        if program and program != expected_program:
+            raise ValueError("device_feedback_program_conflict")
     return start
 
 
@@ -78,7 +98,7 @@ def _execution_starts(batch, corridor, evidence):
         entry = entries.get(road.road_id)
         try:
             starts[road.road_id] = _execution_start(
-                entry.get("candidate") if isinstance(entry, dict) else None,
+                entry if isinstance(entry, dict) else {},
                 evidence["roads"].get(road.road_id), road, batch.get("captured_at_ms"),
                 corridor.max_feedback_age_seconds,
             )
