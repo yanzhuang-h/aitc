@@ -144,11 +144,12 @@ class SkippedStageTests(TestCase):
               patch.object(shadow, "record_shadow_comparison", return_value=record)):
             vector = shadow.select_pilot_schedule(road, [0]*10, {}, {}, coordinate_set=context)
         states = {"7": state}
-        times, report = process_flow_intersection(
-            road, vector, states, 8, lambda _, state: state, Mock(),
-            flow_evidence=context["platform_flow_evidence"],
-            observed_until=dict.fromkeys("LRUD", now + 60), decision_timestamp=now,
-            resolved_timetable=(states, slot))
+        with patch("lib.control_functions.global_processors.flow_control.uses_fine_turn", return_value=False):
+            times, report = process_flow_intersection(
+                road, vector, states, 8, lambda _, state: state, Mock(),
+                flow_evidence=context["platform_flow_evidence"],
+                observed_until=dict.fromkeys("LRUD", now + 60), decision_timestamp=now,
+                resolved_timetable=(states, slot))
         self.assertEqual(times[:4], slot["phase_times"])
         self.assertEqual(report["reference_reason"], "no_matching_program_bounds")
 

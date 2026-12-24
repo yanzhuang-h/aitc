@@ -22,6 +22,7 @@ if not __package__:
 
 from lib.intersection_strategy import supports_online_experience_growth
 from lib.platform_timetable import observation_patterns, timetable_periods
+from lib.data_ANS.platform_phase_semantics import canonical_cross_config
 from lib.data_ANS.cycle_quality import (
     DIRECTIONS,
     MAX_ADJACENT_STAGE_CHANGE_SECONDS,
@@ -608,6 +609,10 @@ def normalize_raw_feedback(
     missing = sorted(set(target_cross_ids) - set(cross_info))
     if missing:
         raise ValueError(f"cross_info does not contain target crosses: {missing}")
+    cross_info = {
+        **cross_info,
+        **{road: canonical_cross_config(road, cross_info[road]) for road in target_cross_ids},
+    }
 
     if periods_by_road is not None:
         missing_periods = sorted(set(target_cross_ids) - set(periods_by_road))

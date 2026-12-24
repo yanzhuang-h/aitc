@@ -3,9 +3,11 @@
 try:
     from lib.data_ANS.phase_definitions import PHASE_DIRECTION_MAP
     from lib.data_ANS.experience_reader import load_experience_table, load_json_cached
+    from lib.data_ANS.platform_phase_semantics import canonical_cross_config
 except ModuleNotFoundError:
     from data_ANS.phase_definitions import PHASE_DIRECTION_MAP
     from data_ANS.experience_reader import load_experience_table, load_json_cached
+    from data_ANS.platform_phase_semantics import canonical_cross_config
 
 import json
 import os
@@ -40,7 +42,7 @@ def quihe(L_set,L):
 def _cross_config_for_road(road_id):
     # 平台配时路口读最新同步的 cross_info.json；历史路口沿用启动时快照。
     if road_group(road_id):
-        return load_json_cached(info).get(str(road_id), {})
+        return canonical_cross_config(str(road_id), load_json_cached(info).get(str(road_id), {}))
     return lines3.get(str(road_id), {})
 
 

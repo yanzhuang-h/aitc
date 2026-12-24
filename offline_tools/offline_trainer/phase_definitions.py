@@ -16,6 +16,7 @@ PHASE_DIRECTION_MAP = {
     "D": ("D", "DTL"),
     "L": ("L", "LTL"),
     "R": ("R", "RTL"),
+    "RTL": ("RTL",),
     "LTD": ("LTL", "D"),
     "P": (),
 }
