@@ -10,6 +10,7 @@ from lib.road_groups import TONGZHOU
 from lib.fine_turn_reference import approved_slot, reference_signature, uses_fine_turn
 from lib.control_functions.global_processors.phase_adapter import phase_bounds
 from lib.data_ANS.experience_reader import load_json_cached
+from lib.data_ANS.platform_phase_semantics import canonical_cross_config, canonical_programs
 from lib.data_ANS.phase_definitions import PHASE_DIRECTION_MAP
 from lib.controller_timetable import bounded_reference_greens, controller_period_at, effective_period_bounds, reference_period_at, traffic_period_at
 from lib.intersection_strategy import CONTROLLER_SCHEDULE_IDS, program_id_override, uses_platform_phase_timing
@@ -271,16 +272,17 @@ def match_timetable_slot(road, programs, timestamp, snapshot, slot, cross, stati
 
 def resolve_timetable(road, programs, timestamp, static_programs=None):
     """返回本次有效的路口配置和时段。补全只在该路口、该时段生效。"""
+    road = str(road)
+    programs = canonical_programs(road, programs)
     if timestamp is None or not programs:
         return programs, None
-    road = str(road)
     try:
         snapshot = load_json_cached(paths.CONTROLLER_TIMETABLE_PATH)
         minute = datetime.fromtimestamp(timestamp, _BEIJING).strftime("%H:%M")
         slot = _active_slot(_road_periods(snapshot, road), minute)
         if slot is None:
             return programs, None
-        cross = load_json_cached(cross_info_functions.CROSS_INFO_PATH)[road]
+        cross = canonical_cross_config(road, load_json_cached(cross_info_functions.CROSS_INFO_PATH)[road])
         matched, slot = match_timetable_slot(road, programs, timestamp, snapshot, slot, cross, static_programs)
         program = slot["program"]
         if program in programs and uses_fine_turn(road):

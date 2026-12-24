@@ -231,11 +231,12 @@ class PlatformTimetableTests(TestCase):
                    "stages": [{"residual_queue": True, "receiving_clear": True, "stage_seconds": 61}, {}]}
 
         def decide(expiry, *, force=None):
-            return process_flow_intersection(
-                ROAD, [0] * 10, self.states, 8, lambda _, state: force or state, Mock(),
-                decision_timestamp=FIXED_TIME, observed_until={"L": FIXED_TIME + 60},
-                flow_evidence={"direction_vector": [0] * 10, "phase_service": dict(service, valid_until=expiry)},
-            )
+            with patch("lib.control_functions.global_processors.flow_control.uses_fine_turn", return_value=False):
+                return process_flow_intersection(
+                    ROAD, [0] * 10, self.states, 8, lambda _, state: force or state, Mock(),
+                    decision_timestamp=FIXED_TIME, observed_until={"L": FIXED_TIME + 60},
+                    flow_evidence={"direction_vector": [0] * 10, "phase_service": dict(service, valid_until=expiry)},
+                )
         plan, report = decide(FIXED_TIME)
         self.assertEqual((plan[:2], plan[9], report["flow_dispatch"]["mode"]), ([61, 42], 4, "reference"))
         plan, report = decide(FIXED_TIME + 60)
@@ -267,11 +268,12 @@ class PlatformTimetableTests(TestCase):
             evidence = {"direction_vector": vector if healthy else [0] * 10, "movement_flows": {"L": 10},
                         "experience_revision": version, "input_issue": None if healthy else "runtime_flow_data_empty",
                         "matched_green_times": {"L": 63} if healthy else {}, "phase_service": current_service}
-            return process_flow_intersection(
-                ROAD, evidence["direction_vector"], self.states, 8, lambda _, s: s, Mock(),
-                decision_timestamp=now, observed_until=observed, flow_evidence=evidence,
-                history_context=ctx if context is None else context,
-            )
+            with patch("lib.control_functions.global_processors.flow_control.uses_fine_turn", return_value=False):
+                return process_flow_intersection(
+                    ROAD, evidence["direction_vector"], self.states, 8, lambda _, s: s, Mock(),
+                    decision_timestamp=now, observed_until=observed, flow_evidence=evidence,
+                    history_context=ctx if context is None else context,
+                )
         full = {m: until for m in ("L", "R", "U")}
         self.assertEqual(decide(FIXED_TIME, full)[1]["flow_dispatch"]["mode"], "observed_flow")
         history = dict(ctx)
@@ -360,6 +362,7 @@ class PlatformTimetableTests(TestCase):
             patch.object(paths, "ROAD_INFO_PATH", states_path),
             patch("runtime.decision_pipeline.CROSS_INFO_PATH", self.cross),
             patch("phase_check.CROSS_INFO_PATH", self.cross),
+            patch("lib.control_functions.global_processors.flow_control.uses_fine_turn", return_value=False),
             patch.object(shadow, "load_experience_table", return_value=experience),
             acceptance_application() as (app, _),
         ):

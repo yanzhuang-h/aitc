@@ -22,6 +22,7 @@ try:
         normalize_cycle_patterns,
         split_cycle_group_on_stage_change,
     )
+    from lib.data_ANS.platform_phase_semantics import canonical_cross_config, canonical_programs
     from lib.data_ANS.lane_policy import (
         LANE_COUNT,
         configured_movement_lane_policy,
@@ -39,6 +40,7 @@ except ModuleNotFoundError:  # Supports direct execution from this directory.
         split_cycle_group_on_stage_change,
     )
     from lane_policy import LANE_COUNT, configured_movement_lane_policy, policy_metadata
+    from platform_phase_semantics import canonical_cross_config, canonical_programs
 
 
 from lib.intersection_strategy import supports_online_experience_growth
@@ -835,7 +837,8 @@ def allocate_from_runtime_data(
         # 新路口尚未积累经验：用空表走 30 秒安全兜底，而不是让整个评估报错。
         experience_table = {road_id: {}}
 
-    cross_config = cross_info[road_id]
+    cross_config = canonical_cross_config(road_id, cross_info[road_id])
+    cross_info = {**cross_info, road_id: cross_config}
     online_road = supports_online_experience_growth(road_id)
     stage_map, extend_stats = normalize_runtime_extend(
         road_id,
@@ -935,7 +938,7 @@ def allocate_from_runtime_data(
             from lib.data_ANS.experience_reader import load_json_cached
             programs = (road_info if road_info is not None else load_json_cached(ROAD_INFO_PATH))
             updates, cold_start = observed_cycle_fallback(
-                selected_cycles, cross_config, programs.get(road_id, {}),
+                selected_cycles, cross_config, canonical_programs(road_id, programs.get(road_id, {})),
                 {direction: _direction_flow(scaled_vectors, direction, set(directions_seen))
                  for direction in DIRECTIONS}, result["decisions"],
                 min_green_time=min_green_time, max_green_time=max_green_time,

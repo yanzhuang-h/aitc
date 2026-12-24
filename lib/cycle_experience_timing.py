@@ -4,9 +4,11 @@
 try:
     from lib.data_ANS.phase_definitions import PHASE_DIRECTION_MAP
     from lib.data_ANS.experience_reader import load_experience_table
+    from lib.data_ANS.platform_phase_semantics import canonical_cross_config
 except ModuleNotFoundError:
     from data_ANS.phase_definitions import PHASE_DIRECTION_MAP
     from data_ANS.experience_reader import load_experience_table
+    from data_ANS.platform_phase_semantics import canonical_cross_config
 
 import json
 import bisect
@@ -50,7 +52,7 @@ def reverse_time_from_three_cycle(cross_id, flow_map, stage_map):
         with open(CROSS_INFO_PATH, "r", encoding="utf-8") as f:
             cross_info = json.load(f)
         print("222222222222222222222222222222222222222222222")
-        phase_map = cross_info[cross_id]["phase"]
+        phase_map = canonical_cross_config(str(cross_id), cross_info[cross_id])["phase"]
 
 
         stages = []

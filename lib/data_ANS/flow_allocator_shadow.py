@@ -284,7 +284,8 @@ def record_shadow_comparison(
         if "stage_feedback_issue" in runtime:
             record["stage_feedback_issue"] = runtime["stage_feedback_issue"]
         if full_detail:
-            config = cross_info[road_id]
+            from lib.data_ANS.platform_phase_semantics import canonical_cross_config
+            config = canonical_cross_config(road_id, cross_info[road_id])
             record["runtime_input"] = runtime
             record["flow_10min_lane_vectors"] = result["flow_10min"]
             record["effective_cross_info"] = {

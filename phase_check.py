@@ -21,6 +21,7 @@ from lib.controller_timetable import (
 )
 from lib.cross_info_functions import CROSS_INFO_PATH
 from lib.data_ANS.experience_reader import load_json_cached
+from lib.data_ANS.platform_phase_semantics import canonical_program, canonical_programs
 from lib.intersection_strategy import uses_platform_phase_timing
 from lib.platform_flow_coverage import sensor_layout_digest
 from safety.coverage import bounds_check
@@ -156,6 +157,7 @@ def _load_road_info_config():
                 data = json.loads(path.read_text(encoding="utf-8-sig"))
                 if not isinstance(data, dict):
                     raise ValueError("road_info must be a JSON object")
+                data = {road: canonical_programs(road, programs) for road, programs in data.items()}
                 for programs in data.values():
                     if not isinstance(programs, dict):
                         raise ValueError("road programs must be a JSON object")
@@ -186,6 +188,7 @@ def _road_info_plan_rules(inter_id, plan_id, *, road_info=None):
     state = states.get(str(plan_id))
     if not isinstance(state, dict):
         return None
+    state = canonical_program(str(inter_id), state)
     if uses_platform_phase_timing(inter_id):
         _, minimums, maximums = phase_bounds(state)
         return {str(i): [low, high] for i, (low, high) in enumerate(zip(minimums, maximums))}

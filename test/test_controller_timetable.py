@@ -130,27 +130,28 @@ class ControllerTimetableTests(TestCase):
             ([1, 0], queued, 88, [53, 35], "phase_service"),
         ):
             with self.subTest(weights=weights, source=source, limit=limit):
-                state = dict(config)
-                if limit is not None:
-                    state["controller_periods"] = {"workday": [{**period("09:30", "16:30", 50, 35),
-                                                                 "max_total_green": limit}]}
-                programs = {"3": state}
-                evidence = {"direction_vector": vector, "movement_flows": dict(zip(("U", "L"), weights)),
-                            "phase_service": service}
-                plan, audit = process_flow_intersection(
-                    "1700035", vector, programs, 14, lambda _, state: state, lambda _: {},
-                    cold_start_phase_plan={**feedback, "flow_weights": weights},
-                    flow_evidence=evidence,
-                    decision_timestamp=now, observed_until={"U": now + 50, "L": now + 50},
-                    resolved_timetable=(programs, slot),
-                )
-                self.assertEqual(plan[:2], expected)
-                self.assertEqual(plan[9], 3)
-                self.assertEqual(audit["flow_dispatch"]["mode"],
-                                 "phase_service" if source == "phase_service" else "observed_flow")
-                self.assertEqual(audit["timing_source"], source)
-                if 0 in weights:
-                    self.assertEqual(audit["reference_reason"], "zero_phase_flow_weight")
+                with patch("lib.control_functions.global_processors.flow_control.uses_fine_turn", return_value=False):
+                    state = dict(config)
+                    if limit is not None:
+                        state["controller_periods"] = {"workday": [{**period("09:30", "16:30", 50, 35),
+                                                                     "max_total_green": limit}]}
+                    programs = {"3": state}
+                    evidence = {"direction_vector": vector, "movement_flows": dict(zip(("U", "L"), weights)),
+                                "phase_service": service}
+                    plan, audit = process_flow_intersection(
+                        "1700035", vector, programs, 14, lambda _, state: state, lambda _: {},
+                        cold_start_phase_plan={**feedback, "flow_weights": weights},
+                        flow_evidence=evidence,
+                        decision_timestamp=now, observed_until={"U": now + 50, "L": now + 50},
+                        resolved_timetable=(programs, slot),
+                    )
+                    self.assertEqual(plan[:2], expected)
+                    self.assertEqual(plan[9], 3)
+                    self.assertEqual(audit["flow_dispatch"]["mode"],
+                                     "phase_service" if source == "phase_service" else "observed_flow")
+                    self.assertEqual(audit["timing_source"], source)
+                    if 0 in weights:
+                        self.assertEqual(audit["reference_reason"], "zero_phase_flow_weight")
 
     def test_selector_carries_only_selected_candidate_evidence_to_dispatch(self):
         record = {"selected_schedule": self.vector, "status": "ok", "selected_schedule_source": "new",

@@ -8,6 +8,7 @@ def registered_platform_programs(settings):
 
 def platform_additions(programs, existing, cross_info, road_info, detectors, aliases):
     from lib.control_functions.global_processors.phase_adapter import phase_bounds
+    from lib.data_ANS.platform_phase_semantics import canonical_programs
     from lib.cross_info_functions import _normalize_cross_info
 
     additions, issues = {}, {}
@@ -19,7 +20,7 @@ def platform_additions(programs, existing, cross_info, road_info, detectors, ali
             if type(programs[road]) is not int or programs[road] < 0:
                 raise ValueError("默认方案号须为非负整数")
             cross = _normalize_cross_info({"cross_info": cross_info.get(road)})
-            states = road_info[road]
+            states = canonical_programs(road, road_info[road])
             if not isinstance(states, dict) or not states:
                 raise ValueError("没有已配置的相位方案")
             default = str(programs[road])
