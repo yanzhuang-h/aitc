@@ -26,6 +26,8 @@ def _binding(archive, token_env):
             return scope
         return None
 
+    # 只有显式单用户绑定能读取该实例原有的六份聚合统计。
+    authorize.legacy_owner = scope
     return authorize
 
 

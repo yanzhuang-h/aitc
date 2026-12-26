@@ -94,7 +94,8 @@ class HttpRuntimeServer(LoggingMixin):
         if session_scope is not None:
             try:
                 from agents.ops_monitor import OpsMonitor
-                self._monitor = OpsMonitor(os.getenv("AITC_OPS_EVAL_DIR"))
+                self._monitor = OpsMonitor(os.getenv("AITC_OPS_EVAL_DIR"),
+                                           legacy_owner=getattr(session_scope, "legacy_owner", None))
             except Exception as error:
                 self._warning("观测组件不可用: %s", type(error).__name__)
         if agent_harness is _AUTO_HARNESS:
@@ -312,6 +313,15 @@ class HttpRuntimeServer(LoggingMixin):
                         scope = runtime_server._query_scope(self.headers)
                         if not scope:
                             self._send_json(401, {"error": "需要有效的本机令牌"})
+                        elif parsed.query:
+                            try:
+                                result = runtime_server._monitor.inspect(scope, _usage_params(parsed.query))
+                            except ValueError:
+                                self._send_json(400, {"error": "评测筛选条件无效"})
+                            except LookupError:
+                                self._send_json(404, {"error": "评测记录不可用"})
+                            else:
+                                self._send_json(200, result)
                         else:
                             self._send_json(200, runtime_server._monitor.snapshot(scope))
                     return

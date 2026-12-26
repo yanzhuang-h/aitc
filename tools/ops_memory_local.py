@@ -20,7 +20,7 @@ class _LocalQueries(HttpRuntimeServer):
                 if not super().parse_request():
                     return False
                 # 原服务接受任意路径上报数据。必须在分派之前拒绝其他方法和路径。
-                if self.command == "GET" and self.path in ("/ops", "/api/agent/observability"):
+                if self.command == "GET" and self.path.partition("?")[0] in ("/ops", "/api/agent/observability"):
                     return True
                 if self.command != "POST" or self.path != "/api/agent/query":
                     self._send_json(404, {"error": "本地仅开放只读查询与观测"})
@@ -117,9 +117,16 @@ def main():
     parser.add_argument("--ttl-seconds", type=int, required=True)
     parser.add_argument("--port", type=int, default=18089)
     parser.add_argument("--qwen-port", type=int, help="Qwen3-8B 本机回环端口，需另设 AITC_OPS_QWEN_TOKEN")
+    parser.add_argument("--report-owner", action="store_true", help="仅输出当前会话的报告索引指纹，不启动服务")
     args = parser.parse_args()
     os.umask(0o077)
     try:
+        if vars(args).pop("report_owner"):
+            from hashlib import sha256
+            from runtime.ops_session import _binding
+            scope = _binding(args.archive.resolve(), "AITC_OPS_LOCAL_TOKEN").legacy_owner
+            print(sha256(scope.encode()).hexdigest())
+            return
         with local_server(**vars(args)) as server:
             print("本机总控观测 http://%s:%s/ops" % server.address, flush=True)
             Event().wait()
