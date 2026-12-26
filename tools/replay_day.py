@@ -1,7 +1,7 @@
 """按北京日期核对录制输入、同批决策和 SEND。只运行测试端已有源码，从不执行包内代码。"""
 import argparse
 from contextlib import closing
-from datetime import date, datetime, time
+from datetime import date, datetime, time, timedelta
 import hashlib
 import json
 import os
@@ -99,11 +99,28 @@ def _index(task):
         gaps.extend(manifest["gaps"])
     else:
         gaps.append("旧目录缺少同期版本清单、配置、控制器时段表、经验与批次绑定，仅复核原始输入")
+    previous = str(date.fromisoformat(day) - timedelta(days=1))
+    learning = {"source_date": previous, "records": []}
+    if manifest:
+        learning["records"] = manifest.get("learning", [])
+    else:
+        path = root / (previous + ".json")
+        if path.is_file() and path.resolve() == path:
+            try:
+                report = _read(path)
+                if isinstance(report, dict) and report.get("source_date") == previous:
+                    learning["records"].append({"run": path.name, "status": report.get("status")})
+                else:
+                    gaps.append("旧目录日更来源日不符")
+            except (ValueError, OSError):
+                gaps.append("旧目录日更记录不可读")
+    inputs["learning"] = learning
     if inputs["truncated"]:
         gaps.append("存在超长行，输入已截断")
     for info in [*inputs["sources"], inputs["send"], inputs["shadow"]]:
         if info and (info["invalid_lines"] or info["missing_timestamps"] or info["inferred_records"]):
-            gaps.append(info["kind"] + " 存在坏行、时钟缺失或推断时刻")
+            gaps.append(f"{info['kind']} 坏行 {info['invalid_lines']}，缺时钟 {info['missing_timestamps']}，"
+                        f"推断时刻 {info['inferred_records']}")
     # 旧目录也实际顺序读取有效时段，不为缺失配置拼造历史决策。
     with closing(sqlite3.connect(db.as_uri()+"?mode=ro&immutable=1", uri=True)) as connection:
         inputs["at_end_excluded"] = connection.execute("SELECT count(*) FROM events WHERE stamp=?", (end,)).fetchone()[0]
