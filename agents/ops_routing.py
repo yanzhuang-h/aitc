@@ -29,6 +29,7 @@ class QueryTurn:
     resume: dict | None = None
     confirmed: dict | None = None
     approved_until: float | None = None
+    cutoff: dict | None = None
     pending_plan: dict | None = None
     remaining_plan: dict | None = None
 

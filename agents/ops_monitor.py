@@ -135,6 +135,7 @@ class OpsMonitor:
             memory_state=(meta.get("memory") or {}).get("state"),
             tools=[s["tool"] for s in steps if s["name"] == "tool" and "tool" in s],
             calls=usage.get("calls"), tokens=usage.get("total_tokens"),
+            known_tokens=usage.get("known_total_tokens", usage.get("total_tokens")),
             degraded=final.get("completion") == "partial" or any(
                 s["status"] in ("skipped", "failed", "timeout") or s.get("degradation") for s in steps
             ),
@@ -190,6 +191,6 @@ class OpsMonitor:
             capacity=self._rows.maxlen, traces=rows, evaluations=reports, runs=runs,
             stats=dict(queries=len(rows), degraded=sum(row["degraded"] for row in rows),
                        p95_ms=elapsed[ceil(.95 * len(rows)) - 1] if rows else None,
-                       known_tokens=sum(r["tokens"] for r in rows if r["tokens"] is not None),
+                       known_tokens=sum(r["known_tokens"] or 0 for r in rows),
                        missing_tokens=sum(r["tokens"] is None for r in rows)),
         )

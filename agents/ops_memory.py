@@ -149,9 +149,10 @@ def _record(raw, head):
         if not linked_wave and clean.get("status") not in {"sent", "located", "published", "included", "excluded"}:
             clean.pop("batch_id", None)
     cutoff = raw.get("cutoff")
-    if (clean.get("tool") in ("query_latest_report", "query_latest_send") and clean.get("cross_id")
+    if (clean.get("tool") in ("query_latest_report", "query_latest_send", "diagnose_round",
+                              "query_round_green_wave", _LEARNING) and clean.get("cross_id")
             # 部分缺档仍有已确认的请求范围。只有上面核实的成功记录才可携带批次。
-            and clean.get("status") in ("latest", "sent", "no_match", "partial", "file_missing",
+            and clean.get("status") in ("latest", "sent", "located", "ok", "no_match", "partial", "file_missing",
                                         "missing_evidence", "read_failed", "parse_failed")
             and isinstance(cutoff, dict) and cutoff.keys() == {"date", "time"}
             and all(isinstance(v, str) and re.fullmatch(_FIELDS[k], v) for k, v in cutoff.items())):

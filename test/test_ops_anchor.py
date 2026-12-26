@@ -142,3 +142,20 @@ class AnchorTests(unittest.TestCase):
                 self.assertEqual(result["status"], "error")
                 self.assertNotIn("future", str(result))
                 self.assertEqual(result["meta"]["trace"]["steps"][-2]["error"], "evidence_scope_mismatch")
+
+    def test_resuming_after_midnight_retains_cutoff_and_reconfirms_only_reason(self):
+        self.backend.invoke.side_effect = [
+            response("sent", at=f"{DAY}T23:59:56+08:00", batch_id="prior"),
+            ToolResponse.error("offline").to_dict(),
+            response("located", batch_id="prior"),
+        ]
+        plan = self.step(None, f"{ROAD} 截至 2026-11-26 00:02 最近发送并核对原因", [SENT, WHY])
+        partial = self.step(plan)
+        resume = self.step(partial, "继续", reference="continue")
+        self.assertEqual(self.backend.invoke.call_count, 2)
+        completed = self.step(resume)
+        self.assertEqual([call.args[0] for call in self.backend.invoke.call_args_list], [SENT, WHY, WHY])
+        self.backend.invoke.assert_called_with(WHY, dict(cross_id=ROAD, date=DAY, time="23:59:56", batch_id="prior"))
+        query = self.step(completed, "直到刚才的时间", [SENT], reference="cutoff")
+        self.assertEqual(query["data"]["plan"]["request"]["arguments"],
+                         dict(cross_id=ROAD, date="2026-11-26", time="00:02"))

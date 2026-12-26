@@ -13,7 +13,7 @@ from datahub.writer import RuntimeDataWriter
 from infra.send_evidence import sent_timestamp, socket_timestamp
 from .ops_backend import read_handler
 from .ops_trace import step
-from .round_diagnosis import BJ, _frame, _stamp
+from .round_diagnosis import BJ, SEND_EVIDENCE_NOTE, _frame, _stamp
 
 LATEST = "query_latest_report"
 GENERATED = "query_latest_plan"
@@ -373,7 +373,8 @@ class ObservationQueries:
                 return _reply(
                     cross_id,
                     "published",
-                    f"当前结果仓批次 {batch}，方案 {plan['program']}，各阶段 {plan['greens']} 秒。",
+                    f"当前结果仓批次 {batch}，方案 {plan['program']}，各阶段 {plan['greens']} 秒。"
+                    "仅核实入仓，未查同批发送。请按批次核对发送日志。",
                     batch_id=batch,
                     plan=plan,
                     sources={"plan": "result_warehouse"},
@@ -425,7 +426,8 @@ class ObservationQueries:
         return _reply(
             cross_id,
             "sent" if _complete(audit) else "partial",
-            f"发送日志 {ref}，{label}为北京时间 {at.isoformat()}，方案 {plan['program']}，各阶段 {plan['greens']} 秒。",
+            f"发送日志 {ref}，{label}为北京时间 {at.isoformat()}，方案 {plan['program']}，各阶段 {plan['greens']} 秒。"
+            + SEND_EVIDENCE_NOTE,
             at=at.isoformat(),
             plan=plan,
             time_field=field,
