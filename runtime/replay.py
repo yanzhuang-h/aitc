@@ -57,6 +57,8 @@ def _timestamp(value):
 
 def load_capture(path, source, *, limit=10000, skip_invalid=False):
     """仅解析 JSON，不执行采集字符串；原 payload 不重写、不平移时间。"""
+    from runtime.day_inputs import parse_row
+
     path = Path(path)
     records, errors = [], []
     truncated, invalid = False, 0
@@ -68,29 +70,11 @@ def load_capture(path, source, *, limit=10000, skip_invalid=False):
                 truncated = True
                 break
             try:
-                row = json.loads(line)
-                pending = []
-                for item in row if isinstance(row, list) else [row]:
-                    if len(records) + len(pending) >= limit:
-                        truncated = True
-                        break
-                    if not isinstance(item, dict):
-                        raise ValueError('record must be an object')
-                    wrapped = isinstance(item.get('payload'), dict) and 'received_at' in item
-                    payload = item['payload'] if wrapped else item
-                    actual_source = item.get('source', source) if wrapped else source
-                    if actual_source not in ('tcp', 'http') or actual_source != source:
-                        raise ValueError('source differs from selected input channel')
-                    if wrapped:
-                        stamp, basis = _timestamp(item['received_at']), 'received_at'
-                    elif 'AITC_SYS_TS' in payload:
-                        stamp, basis = _timestamp(payload['AITC_SYS_TS']), 'AITC_SYS_TS'
-                    else:
-                        key = next((key for key in ('ts', 'start_time', 'createTime', 'time') if key in payload), None)
-                        if key is None:
-                            raise ValueError('record has no replay timestamp')
-                        stamp, basis = _timestamp(payload[key]), f'inferred:{key}'
-                    pending.append(ReplayRecord(stamp, source, payload, basis))
+                remaining = limit - len(records)
+                pending = parse_row(line, source, limit=remaining)
+                # 仅命中数组上限时核对是否还有条目，截断范围外的记录不参与校验。
+                if len(pending) == remaining and line.lstrip().startswith('['):
+                    truncated = len(json.loads(line)) > remaining
                 records.extend(pending)
             except (ValueError, TypeError, OverflowError):
                 invalid += 1
@@ -154,8 +138,9 @@ def summarize_model_attempts(traces, prices=None):
 
 
 class _TraceSink(logging.Handler):
-    def __init__(self, path):
+    def __init__(self, path, *, daily=False):
         super().__init__()
+        self.daily = daily
         self.records = []
         self.file = Path(path).open('w', encoding='utf-8')
 
@@ -165,7 +150,8 @@ class _TraceSink(logging.Handler):
             item = json.loads(message)
             if item.get('event') == 'aitc.decision':
                 self.records.append(item)
-            if item.get('event') in ('aitc.decision', 'aitc.decision_batch'):
+            if (item.get('event') in ('aitc.decision', 'aitc.decision_batch')
+                    or self.daily and item.get('event') in ('aitc.strategy_shadow', 'aitc.green_wave_shadow')):
                 self.file.write(message + '\n')
                 self.file.flush()
 
@@ -174,7 +160,7 @@ class _TraceSink(logging.Handler):
         super().close()
 
 
-def _configuration_at_start(settings):
+def _configuration_at_start(settings, *, daily=False):
     """记录启动时可用文件，不代表某批采用了该表。对照键固定，不暴露宿主路径。"""
     from lib.data_ANS.experience_reader import runtime_experience_path
 
@@ -192,6 +178,12 @@ def _configuration_at_start(settings):
     if settings.green_wave_shadow_path is not None:
         files['green_wave_shadow.json'] = settings.green_wave_shadow_path
 
+    if daily:
+        from app.config_store import FILES
+        for name in FILES:
+            files.setdefault(name, paths.CONFIG_BASE / name)
+        for path in sorted(paths.SCHEDULE_DIR.glob('*.json')):
+            files[str(path.relative_to(paths.CONFIG_BASE))] = path
     digests, missing = {}, []
     for name, path in files.items():
         try:
@@ -216,11 +208,98 @@ def _configuration_at_start(settings):
     return digests, missing
 
 
+def _day_window(options):
+    """以实际接收时刻选预热区间和决策时间线。索引中区间外记录单独记账。"""
+    import sqlite3
+    from contextlib import closing
+    from runtime.day_inputs import iter_records
+
+    stamps, batch_ids = options['decision_times'], options['batch_ids']
+    if (not stamps or len(stamps) != len(batch_ids)
+            or any(type(t) not in (int, float) or not math.isfinite(t) or t < 0 for t in stamps)
+            or any(t > u for t, u in zip(stamps, stamps[1:]))
+            or any(b is not None and (not isinstance(b, str) or not b.strip()) for b in batch_ids)):
+        raise ReplayError('Invalid daily decision timeline or batch identifiers')
+    start = options['start_at']
+    if type(start) not in (int, float) or not math.isfinite(start) or not 0 <= start <= stamps[0]:
+        raise ReplayError('Invalid daily warmup start')
+    dest = Path(options['day_index']).absolute()
+    if dest.resolve() != dest or not dest.is_file():
+        raise ReplayError('Invalid daily input index')
+    with closing(sqlite3.connect(dest.as_uri() + '?mode=ro&immutable=1', uri=True)) as db:
+        before = db.execute('SELECT COUNT(*) FROM events WHERE stamp < ?', (start,)).fetchone()[0]
+        after = db.execute('SELECT COUNT(*) FROM events WHERE stamp > ?', (stamps[-1],)).fetchone()[0]
+    return iter_records(dest, start, stamps[-1]), before, after
+
+
+def _registration(app, day):
+    """核对本进程已注册的路口。缺表不等于历史上未注册，不能借此修改参与协调的集合。"""
+    from chinese_calendar import is_workday
+    from lib.intersection_strategy import PLATFORM_ROAD_PROGRAMS, uses_platform_phase_timing
+
+    roads = set(app.decision_pipeline.lambdas.intersection_list)
+    prefix = 'Time_schedule_' if is_workday(day) else 'Time_schedule_weekend_'
+    historical = sorted(road for road in roads if not uses_platform_phase_timing(road))
+    return {
+        'registered_count': len(roads),
+        'missing_historical_schedules': [road for road in historical
+                                         if not (paths.SCHEDULE_DIR / f'{prefix}{road}.json').is_file()],
+        'unregistered_platform_roads': sorted(PLATFORM_ROAD_PROGRAMS.keys() - roads),
+        'detector_issues': app.datahub.detector_status.get('issues', {}),
+        'historical_registration_verified': False,
+    }
+
+
+def _dispatch_evidence(sender, frame, batch_id):
+    """只执行装配到 ResultSender 的逐帧准入检查，不调用发送器，不代表实际发送。"""
+    from infra.logging import plan_fingerprint
+
+    if frame is None:
+        return dict(send_allowed=False, send_reason='withheld', send_plan_sha256=None)
+    try:
+        selected = sender.select_frame(frame, batch_id) if sender.select_frame else frame
+        if selected is None:
+            return dict(send_allowed=False, send_reason='period_dispatch_rejected', send_plan_sha256=None)
+        if sender.frame_allowed is not None and not sender.frame_allowed(selected, batch_id):
+            return dict(send_allowed=False, send_reason='frame_not_allowed', send_plan_sha256=None)
+    except OSError:
+        return dict(send_allowed=False, send_reason='dispatch_check_io_error', send_plan_sha256=None)
+    return dict(send_allowed=True,
+                send_reason='phase_service_expired_baseline' if selected is not frame else 'allowed',
+                send_plan_sha256=plan_fingerprint(selected['additional']['tlLogic']))
+
+
+def _batch_evidence(app, result, traces, summary, historical_batch_id, focus):
+    frames, replay_batch_id = app.decision_pipeline.result_warehouse.snapshot_with_batch()
+    if not replay_batch_id or frames != result or any(t['batch_id'] != replay_batch_id for t in traces):
+        raise ReplayError('Inconsistent replay warehouse or trace batch')
+    published = {frame['additional']['tlLogic']['id']: frame for frame in frames}
+    roads = {}
+    allowed = 0
+    for trace in traces:
+        road = trace['intersection_id']
+        permission = _dispatch_evidence(app.tcp_server.result_sender, published.get(road), replay_batch_id)
+        allowed += permission['send_allowed']
+        if focus is None or focus == road:
+            fields = ('candidate_signal_plan', 'candidate_legacy', 'final_signal_plan', 'final_legacy',
+                      'formatted_plan',
+                      'plan_sha256', 'status', 'publication_target', 'fallback_reason', 'flow_dispatch')
+            roads[road] = {**{key: trace.get(key) for key in fields}, **permission}
+    summary.update(historical_batch_id=historical_batch_id, replay_batch_id=replay_batch_id,
+                   send_allowed_count=allowed, send_blocked_count=len(frames) - allowed)
+    return dict(round=summary['round'], decision_time=summary['decision_time'],
+                historical_batch_id=historical_batch_id, replay_batch_id=replay_batch_id,
+                permission_basis='at_replay_decision_time', actual_send_attempted=False, roads=roads)
+
+
 @patch.dict(os.environ, AITC_LLM_ENABLED='false', AITC_LLM_REQUIRED='false')
 def run_worker(options, mode):
     """使用固定随机种子、虚拟接收时钟与私有输出目录回放。"""
     if options.get('model'):
         raise ReplayError('Periodic model replay has been retired')
+    daily = 'day_index' in options
+    if daily and paths.CONFIG_ROOT is None:
+        raise ReplayError('Daily replay needs an isolated configuration root')
     root = Path(options['output']) / mode
     root.mkdir(parents=True, exist_ok=False)
     os.environ['TZ'] = 'Asia/Shanghai'
@@ -230,17 +309,25 @@ def run_worker(options, mode):
     from runtime.application import create_application
     from datahub.classifier import DataKind
 
-    records, sources = [], []
-    for source in ('tcp', 'http'):
-        for path in options[source]:
-            loaded, metadata = load_capture(path, source, limit=options['limit'], skip_invalid=options['skip_invalid'])
-            records.extend(loaded)
-            sources.append(metadata)
-    records.sort(key=lambda record: record.received_at)
-    if not records:
-        raise ReplayError('No usable capture records')
-    now = [options['start_at'] if options['start_at'] is not None else records[0].received_at]
-    initial_time = now[0]
+    if daily:
+        options = {'prediction_dir': None, 'seed': 37, 'interval': 120, **options}
+        records, before, after = _day_window(options)
+        sources = options['day_sources']
+        stamps = options['decision_times']
+        focus = options.get('road')
+        now = [options['start_at']]
+    else:
+        records, sources = [], []
+        for source in ('tcp', 'http'):
+            for path in options[source]:
+                loaded, metadata = load_capture(path, source, limit=options['limit'], skip_invalid=options['skip_invalid'])
+                records.extend(loaded)
+                sources.append(metadata)
+        records.sort(key=lambda record: record.received_at)
+        if not records:
+            raise ReplayError('No usable capture records')
+        now = [options['start_at'] if options['start_at'] is not None else records[0].received_at]
+        stamps = [now[0] + (i + 1) * options['interval'] for i in range(options['rounds'])]
     real_localtime = time.localtime
     zone = ZoneInfo('Asia/Shanghai')
 
@@ -260,13 +347,13 @@ def run_worker(options, mode):
             return cls.fromtimestamp(now[0], tz)
 
     settings = RuntimeSettings.from_environment().validate()
-    configuration_files, missing_files = _configuration_at_start(settings)
+    configuration_files, missing_files = _configuration_at_start(settings, daily=daily)
     settings = replace(settings, runtime_data_dir=root/'history', runtime_output_dir=root/'output',
-                       persist_runtime_data=True,
+                       persist_runtime_data=not daily,
                        prediction_data_dir=Path(options['prediction_dir']) if options['prediction_dir'] else root/'prediction',
                        control_snapshot_dir=root/'snapshots', control_snapshot_enabled=False,
                        enable_config_sync=False, enable_prediction_scheduler=False, enable_experience_pool_scheduler=False)
-    sink = _TraceSink(root / 'decisions.jsonl')
+    sink = _TraceSink(root / 'decisions.jsonl', daily=daily)
     logger = logging.Logger(f'replay.{mode}', level=logging.INFO)
     logger.addHandler(sink)
     random.seed(options['seed'])
@@ -276,11 +363,25 @@ def run_worker(options, mode):
     bounds = PublishedBounds()
     try:
         with ExitStack() as stack:
-            # 回放在独立进程中运行，包含暂缓上线的离线试点。
-            from lib import fine_turn_reference
-            stack.enter_context(patch.object(fine_turn_reference, 'REPLAY_ONLY_ROADS', frozenset()))
-            stack.enter_context(patch('time.time', side_effect=lambda: now[0]))
-            stack.enter_context(patch('time.localtime', side_effect=lambda stamp=None: real_localtime(now[0] if stamp is None else stamp)))
+            if daily:
+                stack.callback(records.close)
+                evidence = stack.enter_context((root / 'batch_evidence.jsonl').open('x', encoding='utf-8'))
+                registration = _registration(app, datetime.fromtimestamp(stamps[0], zone).date())
+                if focus is not None and focus not in app.decision_pipeline.lambdas.intersection_list:
+                    raise ReplayError('Selected road is not registered in replay configuration')
+                # 保留原分类、质量检查和窗口更新，避免再次复制全部原始上报或生产训练样本。
+                writer = app.tcp_server.ingestor.receiver.writer
+                stack.enter_context(patch.object(writer, 'write', new=lambda kind, data: None))
+                stack.enter_context(patch.object(writer, 'write_experience', new=lambda data, road: None))
+                for target in ('datahub.cache_processor.datetime', 'lib.control_functions.schedule_control.datetime'):
+                    stack.enter_context(patch(target, ReplayDatetime))
+            else:
+                # 仅旧显式入口走离线试点，按日复算保留程序原有上线范围。
+                from lib import fine_turn_reference
+                stack.enter_context(patch.object(fine_turn_reference, 'REPLAY_ONLY_ROADS', frozenset()))
+            # 用函数直接替换，避免 Mock 保存全天逐条时钟调用记录。
+            stack.enter_context(patch('time.time', new=lambda: now[0]))
+            stack.enter_context(patch('time.localtime', new=lambda stamp=None: real_localtime(now[0] if stamp is None else stamp)))
             for target in ('lib.AITC_tool.date', 'lib.DQN_Select.date', 'lib.floating_value.date'):
                 stack.enter_context(patch(target, ReplayDate))
             for target in ('lib.Global_intersection_coordinate.datetime', 'lib.green_wave_coordination.datetime',
@@ -289,17 +390,23 @@ def run_worker(options, mode):
                            'datahub.schemas.datetime', 'datahub.output_store.datetime',
                            'datahub.quality.datetime'):
                 stack.enter_context(patch(target, ReplayDatetime))
-            for index in range(options['rounds']):
-                decision_time = initial_time + (index + 1) * options['interval']
-                while cursor < len(records) and records[cursor].received_at <= decision_time:
-                    record = records[cursor]
+            iterator = iter(records)
+            record = next(iterator, None)
+            if record is None:
+                raise ReplayError('No usable capture records in replay window')
+            for index, decision_time in enumerate(stamps):
+                while record is not None and record.received_at <= decision_time:
                     now[0] = record.received_at
                     ingest = app.tcp_server.ingestor.ingest_tcp if record.source == 'tcp' else app.tcp_server.ingestor.ingest_http
                     ingest(record.payload)
                     cursor += 1
+                    record = next(iterator, None)
                 now[0] = decision_time
                 app.datahub.cache.clear_expired()
                 result = app.decision_pipeline.run_once()
+                if daily and (shadow := app.decision_pipeline.green_wave_shadow) is not None and shadow.worker:
+                    # 等待旁路完成，避免下一轮虚拟时间和本批记录串批。
+                    shadow.worker.join()
                 if result != app.decision_pipeline.result_warehouse.snapshot():
                     raise ReplayError('Result warehouse differs from returned batch')
                 with (root / 'results.jsonl').open('a', encoding='utf-8') as file:
@@ -327,19 +434,27 @@ def run_worker(options, mode):
                                                  (DataKind.FLOW, DataKind.QUEUE, DataKind.RADAR, DataKind.BOYAN)},
                                'routes': dict(Counter(' → '.join(trace['route']) for trace in traced)),
                                'safety': dict(Counter(trace['safety_report']['safety_status'] for trace in traced if trace['safety_report']))})
+                if daily:
+                    item = _batch_evidence(app, result, traced, rounds[-1], options['batch_ids'][index], focus)
+                    evidence.write(json.dumps(item, ensure_ascii=False, allow_nan=False) + '\n')
         report = {'mode': mode, 'model_enabled': False,
                   'seed': options['seed'], 'round_interval_seconds': options['interval'],
-                  'capture_provenance': 'operator_supplied_local_capture',
+                  'capture_provenance': 'indexed_day' if daily else 'operator_supplied_local_capture',
                   'configuration_files_at_start': configuration_files,
                   'missing_configuration_files_at_start': missing_files,
                   'model_provider': settings.model_settings.effective_provider,
                   'sources': sources, 'rounds': rounds, 'ingested_records': cursor,
-                  'records_after_last_round': len(records) - cursor, 'prediction_dir': options['prediction_dir'],
+                  'records_after_last_round': after if daily else len(records) - cursor, 'prediction_dir': options['prediction_dir'],
                   'model_metrics': summarize_model_attempts(()), 'safety_gaps': [{'intersection_id': road, 'program_id': program, 'missing_rule': rule}
                                                          for road, program, rule in sorted(gaps)],
                   'servers_started': False, 'field_delivery_verified': False,
                   'required_unconfigured_domains': ['pedestrian_min_green', 'conflict_matrix', 'yellow_all_red'],
                   'published_traces': published, 'bounds_coverage': bounds.summary()}
+        if daily:
+            if before + cursor + after != sum(source['loaded_records'] for source in sources):
+                raise ReplayError('Daily input counts differ from the selected index')
+            report.update(registration=registration, records_before_start=before, warmup_start=options['start_at'],
+                          actual_send_attempted=False, focus_road=focus, batch_evidence='batch_evidence.jsonl')
         (root / 'summary.json').write_text(json.dumps(report, ensure_ascii=False, indent=2, allow_nan=False), encoding='utf-8')
         return report
     finally:
@@ -386,7 +501,10 @@ def main():
     if args.worker:
         try:
             with redirect_stdout(io.StringIO()):
-                run_worker(json.load(sys.stdin), args.worker)
+                options = json.load(sys.stdin)
+                if 'day_index' in options:
+                    raise ReplayError('Use the dedicated daily replay command for indexed inputs')
+                run_worker(options, args.worker)
         except Exception as error:
             detail = {'error_type': type(error).__name__}
             if isinstance(error, ReplayError):
