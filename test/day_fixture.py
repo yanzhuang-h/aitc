@@ -118,7 +118,7 @@ def _batches(streams, midnight, logs, day, run, switch):
         _line(streams["queue_pre"], dict(base, queue_data=queue))
 
 
-def make_day(parent: Path, day: str = "2026-12-24", *, change=False) -> Path:
+def make_day(parent: Path, day: str = "2026-12-24", *, change=False, without_learning=False) -> Path:
     """返回 parent/D/D.tar.gz。北京时间 [08:00, 08:00:01) 恰有一批。"""
     midnight = int(datetime.combine(date.fromisoformat(day), time(), daily_export.ZONE).timestamp())
     parent = Path(parent).resolve()
@@ -144,6 +144,8 @@ def make_day(parent: Path, day: str = "2026-12-24", *, change=False) -> Path:
             streams = {key: stack.enter_context(path.open("w", encoding="utf-8")) for key, path in paths.items()}
             _inputs(streams, midnight, cross)
             _batches(streams, midnight, logs, day, run, switch)
+        if without_learning:
+            next((shared / "experience_pool/runs").glob("*.json")).unlink()
         result = daily_export.export(shared, day)
         if not result["deliverable"]:
             raise ValueError(f"模拟日包缺项 {result['gaps']}")

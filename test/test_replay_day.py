@@ -59,6 +59,25 @@ class ReplayDay(TestCase):
         self.assertEqual(hashlib.sha256(package.read_bytes()).hexdigest(), digest)
         self.assertEqual(list(package.parent.iterdir()), [package])
 
+    def test_missing_learning_does_not_block_replay_or_supply_false_evidence(self):
+        from datahub import archive, daily_package
+        from datahub.learning_evidence import learning_evidence
+        from unittest.mock import patch
+
+        package = make_day(self.base, self.day, without_learning=True)
+        result = self.execute("ordinary", "--start", "08:00", "--end", "08:01", "--road", "1700125")
+        self.assertEqual((result["status"], result["gaps"]), ("complete", []))
+        self.assertEqual(result["inputs"]["learning"], {"source_date": "2026-12-23", "records": []})
+        self.assertEqual(result["history"]["compared"], 2)
+        self.assertEqual(result["history"]["send_records"], 2)
+        self.assertFalse(result["actual_send_attempted"])
+        root = daily_package.unpack(package, self.path / "unpacked")
+        with patch.dict(os.environ, AITC_DIAGNOSTIC_LOG_DIR=str(root)):
+            self.assertEqual(archive.daily_files(self.day)["flow"], root / (self.day + "_flow.txt"))
+            prior = learning_evidence(root, road=None, day="2026-12-23")
+            self.assertEqual(prior["status"], "missing")
+            self.assertIn("来源日任务记录", prior["missing"])
+
     def test_old_raw_input_cannot_borrow_configuration(self):
         folder = self.base / "12.24" / "logs_data"
         folder.mkdir(parents=True)
