@@ -33,6 +33,9 @@ def _release_matches(version):
 
 def replay_batch(root, row, road):
     """capture/<batch>/ 接受 runtime.capture 的接收时钟格式，由宿主选择归档。"""
+    from datahub.archive import verified_day
+    if verified_day(root) or verified_day():
+        return {"status": "unavailable", "needed": ["请使用日包隔离回放入口，核实同期程序、配置和经验快照"]}
     batch = row.get("batch_id")
     if not isinstance(batch, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", batch):
         return {"status": "unavailable", "needed": ["同批镜像采集与运行版本"]}
