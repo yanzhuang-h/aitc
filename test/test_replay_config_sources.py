@@ -9,8 +9,11 @@ import unittest
 from unittest.mock import patch
 
 from app import paths
-from runtime.replay import ReplayError, _configuration_at_start
+from importlib import import_module
+from runtime.replay import ReplayError, run_worker
 from tools.compare_release_replays import _conditions
+
+_configuration_at_start = import_module(run_worker.__module__)._configuration_at_start
 
 
 class ReplaySourcesTest(unittest.TestCase):

@@ -5,7 +5,7 @@ import json
 import re
 
 from app.core.models import ToolResponse
-from datahub.archive import archive_dirs, archives, daily_files as _files, read_rows
+from datahub.archive import day_snapshot, verified_day, archive_dirs, archives, daily_files as _files, read_rows
 from datahub.archive_index import evidence_lines
 from datahub.classifier import DataKind, classify_data
 from datahub.flow_index import FLOW_ID, indexed_lines
@@ -75,19 +75,24 @@ def _moment(day, clock):
 
 def _flow_rows(path, audit, lookup):
     with step("flow_lookup", date=path.name[:10]) as event:
-        lines = indexed_lines(path, lookup)
+        lines = None if verified_day() else indexed_lines(path, lookup)
         event["mode"] = "index" if lines is not None else "scan"
         yield from read_rows(path, audit, lines=lines)
 
 
 def _road_rows(path, kind, road, audit, batch=None):
     with step("archive_lookup", kind=kind) as event:
-        lines = evidence_lines(path, kind, road, batch=batch)
+        lines = None if verified_day() else evidence_lines(path, kind, road, batch=batch)
         event["mode"] = "scan" if lines is None else "index"
         yield from read_rows(path, audit, marker=batch.encode() if batch else None, lines=lines)
 
 
 def _detectors(road, directory):
+    if package := verified_day():
+        config = day_snapshot(archive_dirs()[0], package, "config", "lib/cross_info.json")
+        if not config:
+            raise ValueError("日包缺少唯一的同期检测器映射，无法按路口核实报文")
+        return set(json.loads(config.read_bytes()).get(road, {}).get("jtll_ddbh", {}))
     config = directory / "cross_info.json"
     if not config.is_file() and directory.name in RAW:
         config = directory.parent / "cross_info.json"
@@ -164,6 +169,10 @@ def _flow_files(day, end):
 
 
 def archive_limit(day, archive_end):
+    if package := verified_day(day=day.isoformat()):
+        if archive_end and archive_end != package["day"]:
+            raise ValueError("日包查询不能跨到其他归档日")
+        return day
     last = Date.fromisoformat(archive_end) if archive_end else day + timedelta(days=1)
     if not 0 <= (last - day).days <= 31:
         raise ValueError("归档截止日期须在查询日起 31 天内")
@@ -203,7 +212,11 @@ def passages(date, time, cross_id=None, archive_end=None, all_roads=False):
             if len(hits) < 50:
                 hits.append(record)
     complete = _complete(audit)
+    if verified_day():
+        complete = False
     needed = [p for p, v in audit.items() if v["state"] != "read_ok" or v["invalid"]]
+    if verified_day():
+        needed.append("仅核对本日包，无法排除后续日期迟到记录")
     text = (
         f"按北京时间过车时间 ts，在 {start:%F %T} 起的一分钟内查到 {count} 条。"
         if complete
@@ -255,7 +268,8 @@ class ObservationQueries:
                     ),
                 )
 
-        if self.service is not None:
+        package = verified_day(day=date)
+        if self.service is not None and not package:
             if self.service.datahub is not None:
                 view = self.service.datahub.query(cross_id, kind=kind, include_snapshot=False)
                 checked.append("DataHub")
@@ -283,7 +297,7 @@ class ObservationQueries:
         searched = list(kinds) if checked else []
         audit = {}
         if best is None:
-            hub = self.service.datahub if self.service else None
+            hub = self.service.datahub if self.service and not package else None
             for k in kinds:
                 category = RuntimeDataWriter.category(DataKind(k))
                 for day, file in sorted(archives(category).items(), reverse=True):
@@ -303,7 +317,7 @@ class ObservationQueries:
                             != k
                         ):
                             continue
-                        if k in RAW:
+                        if k in RAW or package:
                             matches = _belongs(row, cross_id, det)
                         else:
                             if hub is None:
@@ -349,6 +363,8 @@ class ObservationQueries:
         )
 
     def generated(self, cross_id):
+        if verified_day():
+            return _reply(cross_id, "partial", "日包不读取当前结果仓，请按批次核对归档决策。")
         results, batch = self.service.result_snapshot() if self.service else ([], None)
         for row in results:
             frame = (row.get("additional") or {}).get("tlLogic") or {}
@@ -370,6 +386,7 @@ class ObservationQueries:
         )
 
     def sent(self, cross_id, date=None, time=None):
+        verified_day(day=date)
         cutoff = _moment(date, time)
         audit = {}
         best = None
@@ -419,8 +436,11 @@ class ObservationQueries:
 
 def _membership_decision(road, batch, day, audit):
     """按决策日查完整的同批记录。跨午夜的 FLOW 仍按接收标识独立查找。"""
+    package = verified_day(day=day)
+    if package:
+        day = package["day"]
     paths = [_files(day)["trace"]] if day else []
-    for root in archive_dirs():
+    for root in ([] if package else archive_dirs()):
         for file in sorted(root.glob("server.log*")):
             # 未轮转的 server.log 可能包含多日，仍须按记录时间过滤。
             if file.name != "server.log":

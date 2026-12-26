@@ -9,7 +9,7 @@ from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from zoneinfo import ZoneInfo
 
-from datahub.archive import daily_files as _files, diagnostic_root as _root, filtered_records as _records
+from datahub.archive import verified_day, daily_files as _files, diagnostic_root as _root, filtered_records as _records
 from datahub.archive_index import evidence_lines
 from infra.logging import plan_fingerprint
 from infra.send_evidence import SendEvidence, sent_timestamp, socket_timestamp
@@ -237,7 +237,7 @@ def _evidence(path, kind, road, *, audit=None, **selection):
     field = {"trace": "intersection_id", "shadow": "road_id", "send": "id"}[kind]
     marker = b'"aitc.decision"' if kind == "trace" else None
     with step("archive_lookup", kind=kind) as event:
-        lines = evidence_lines(path, kind, road, **selection)
+        lines = None if verified_day() else evidence_lines(path, kind, road, **selection)
         event["mode"] = "scan" if lines is None else "index"
         yield from _records(path, field, {road}, marker=marker, audit=audit, lines=lines)
 
@@ -313,7 +313,7 @@ def _locate(q):
                 }
                 entry["mapping"] = row.get("effective_cross_info")
                 version = re.search(r"AITC-(V[\d.]+)", str(row.get("cross_info", "")))
-                entry["version_hint"] = version.group(1) if version else None
+                entry["version_hint"] = version.group(1) if version and not q.get("daily") else None
                 entry["candidate"]["configured_sensor_directions"] = sorted(
                     set(((entry["mapping"] or {}).get("jtll_ddbh") or {}).values())
                 )
@@ -387,6 +387,8 @@ def _locate(q):
 
 def _raw_replay(q, choice, files):
     """调用回放解析器和当前版本的纯单口计算，限定为已知空经验冷启动场景。"""
+    if verified_day(day=q["date"]):
+        return {"status": "unavailable", "needed": ["日包内只核对历史记录，候选复算须使用隔离回放入口"]}
     from runtime.replay import load_capture
     from datahub.cache_processor import aggregate_flow, process_extend_data
     from lib.data_ANS import flow_time_allocator
@@ -981,6 +983,7 @@ def diagnose_round(cross_id, date, time, batch_id=None, platform_greens=None, qu
         raise ValueError("请按阶段顺序提供平台秒数")
     query = dict(cross_id=cross_id, date=date, time=time, batch_id=batch_id,
                  platform_greens=platform_greens, question=question)
+    query["daily"] = bool(verified_day(day=date))
     if question == "send":
         return _send_only(query)
     with step("batch_link", cross_id=cross_id) as event:

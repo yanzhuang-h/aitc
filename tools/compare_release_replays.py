@@ -95,6 +95,17 @@ def _conditions(summary):
         raise ValueError("版本基线比较要求两侧均关闭模型")
     if not summary["sources"] or not isinstance(summary["sources"], list):
         raise ValueError("summary.json 缺少输入来源")
+    indexed = summary.get("capture_provenance") == "indexed_day"
+    before = summary.get("records_before_start", 0) if indexed else 0
+    if type(before) is not int or before < 0:
+        raise ValueError("预热前记录数无效")
+    if indexed:
+        binding = summary.get("day_inputs", {})
+        if (not all(binding.get(key) for key in ("config_id", "experience_id", "boot_id"))
+                or not isinstance(binding.get("predictions"), dict)
+                or binding.get("records_before_start") != before
+                or summary.get("prediction_dir") != "verified_day"):
+            raise ValueError("缺少按日版本或输入绑定")
     sources = []
     for source in summary["sources"]:
         if not isinstance(source, dict):
@@ -106,7 +117,8 @@ def _conditions(summary):
         for key in ("loaded_records", "invalid_lines"):
             if type(source[key]) is not int or source[key] < 0:
                 raise ValueError(f"summary.json {key} 无效")
-        if type(source["limit_per_file"]) is not int or source["limit_per_file"] <= 0:
+        if not (indexed and source["limit_per_file"] is None) and (
+                type(source["limit_per_file"]) is not int or source["limit_per_file"] <= 0):
             raise ValueError("summary.json 读取上限无效")
         if type(source["truncated"]) is not bool:
             raise ValueError("summary.json 截断标记无效")
@@ -117,7 +129,7 @@ def _conditions(summary):
             raise ValueError("summary.json 时间依据计数无效")
         sources.append({key: value for key, value in source.items() if key != "path"})
     loaded = sum(source["loaded_records"] for source in sources)
-    if loaded <= 0 or loaded != summary["ingested_records"] + summary["records_after_last_round"]:
+    if loaded <= 0 or loaded != before + summary["ingested_records"] + summary["records_after_last_round"]:
         raise ValueError("summary.json 输入记录数量不一致")
     config = summary["configuration_files_at_start"]
     if not isinstance(config, dict) or not config:
@@ -153,6 +165,8 @@ def _conditions(summary):
         "sources": sources,
         "configuration_files_at_start": config,
         "timeline": timeline,
+        "day_inputs": summary.get("day_inputs") if indexed else None,
+        "batch_ids": [r["historical_batch_id"] for r in rounds] if indexed else None,
         "ingested_records": summary["ingested_records"],
         "records_after_last_round": summary["records_after_last_round"],
         "prediction_dir": summary["prediction_dir"],
@@ -168,8 +182,12 @@ def compare_replays(baseline, candidate):
     conditions = [_conditions(summary) for summary in summaries]
     mismatches = [key for key in conditions[0] if conditions[0][key] != conditions[1][key]]
     # 外部预测目录仅有路径，没有内容指纹，不能据此声称输入相同。
-    if any(summary["prediction_dir"] is not None for summary in summaries):
+    if any(summary["prediction_dir"] is not None and summary.get("capture_provenance") != "indexed_day"
+           for summary in summaries):
         mismatches.append("external_prediction_contents_unverified")
+    if any(summary.get("capture_provenance") == "indexed_day"
+           and any(src.get("truncated") for src in summary["sources"]) for summary in summaries):
+        mismatches.append("truncated_day_input")
     paths = [root / "results.jsonl" for root in (baseline, candidate)]
     input_hashes = [_fingerprint(path) for path in paths]
     observed = {group: set() for group in GROUPS}

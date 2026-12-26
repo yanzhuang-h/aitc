@@ -9,7 +9,7 @@ import json
 from pathlib import Path
 import re
 
-from datahub.archive import _full_scan, diagnostic_root, filtered_records
+from datahub.archive import _full_scan, day_snapshot, day_traces, diagnostic_root, filtered_records, verified_day
 from datahub.archive_index import CONTROL_MARKER, DECISION_MARKER, evidence_lines
 from lib.data_ANS.experience_release import _canonical_hash
 from lib.data_ANS.phase_definitions import PHASE_DIRECTION_MAP
@@ -284,12 +284,14 @@ def _one_record(root, out, kind, path, modes, controls=None):
     if not path:
         out["missing"].append(name + "日志")
         return None
-    out["sources"].append(str(path.relative_to(root)))
+    package = verified_day(root)
+    paths = day_traces(root, package) if package and kind == "trace" else [path]
+    out["sources"].extend(str(file.relative_to(root)) for file in paths)
     road, batch_id = out["road"], out["batch_id"]
     trace = kind == "trace"
     field, at = ("intersection_id", "input_timestamp") if trace else ("road_id", "observed_at")
     audit = {}
-    lines = evidence_lines(path, kind, road, batch=batch_id, with_control=trace)
+    lines = None if package else evidence_lines(path, kind, road, batch=batch_id, with_control=trace)
     modes[kind] = "scan" if lines is None else "index"
     if trace:
         lines = _trace_scan(_full_scan(path) if lines is None else lines, controls, road, batch_id)
@@ -385,11 +387,16 @@ def _batch(root, out, active, table, modes):
     files = [directory]
     if directory == root / "logs_data":
         files.append(root)
-    shadow_path = _first(*(p / sub / shadow for p in files for sub in ("shadow", "")))
+    package = verified_day(root, day)
+    if package:
+        shadow_path = root / shadow if shadow in package["files"] else None
+        trace = root / f"server.log.{day}" if day_traces(root, package) else None
+    else:
+        shadow_path = _first(*(p / sub / shadow for p in files for sub in ("shadow", "")))
+        trace = _first(*(p / name for name in (f"server.log.{day}", "server.log") for p in files))
     candidate = _one_record(root, out, "shadow", shadow_path, modes)
     if out["status"] == "ambiguous":
         return ""
-    trace = _first(*(p / name for name in (f"server.log.{day}", "server.log") for p in files))
     flow = []
     decision = _one_record(root, out, "trace", trace, modes, flow)
     if out["status"] == "ambiguous":
@@ -481,7 +488,11 @@ def learning_evidence(root: Path, *, road: str | None, day: str, batch_id: str |
             raise ValueError("参数错误")
         root = _safe(Path(root).absolute())
         result.update(road=road, source_date=day, review_id=review_id, batch_id=batch_id)
-        chosen = _pool(root, day, review_id, result)
+        package = verified_day(root)
+        if package and (review_id or (batch_id and day != package["day"])):
+            result["summary"] = f"当前日包只支持 {package['day']} 当日批次，不包含补训复核。"
+            return result
+        chosen = (root, "shared", None) if package else _pool(root, day, review_id, result)
         if not chosen:
             return result
         base, scope, expected = chosen
@@ -497,8 +508,15 @@ def learning_evidence(root: Path, *, road: str | None, day: str, batch_id: str |
             return _read(path, root, result, expected[key])
 
         main = base / "experience_pool/runs" / f"{day}.json"
-        run = (_first(main, base / "runs" / main.name, base / main.name, base / "logs_data" / main.relative_to(base))
-               if scope == "shared" else _first(main))
+        if package:
+            runs = {root / entry["run"] for entry in package["learning"] if Path(entry["run"]).name == main.name}
+            if len(runs) > 1:
+                result.update(status="ambiguous", summary="日包中有多个同日学习池，无法唯一确定。")
+                return result
+            run = next(iter(runs), None)
+        else:
+            run = (_first(main, base / "runs" / main.name, base / main.name, base / "logs_data" / main.relative_to(base))
+                   if scope == "shared" else _first(main))
         notes = []
         if run:
             report, _ = read(run)
@@ -514,8 +532,16 @@ def learning_evidence(root: Path, *, road: str | None, day: str, batch_id: str |
             result["missing"].append("来源日任务记录")
             notes.append(f"{day} {_SCOPE[scope]}缺少来源日任务记录")
 
-        active, _ = read(_first(base / _MANIFEST))
-        table, digest = read(_first(base / _TABLE))
+        if package and not batch_id:
+            result.update(status=("partial" if result["missing"] else "ok") if run else "missing",
+                          summary="。".join(notes) + "。日包仅收录日志日前一日的学习任务，不能据此认定当日批次使用。")
+            return result
+        if package:
+            active, _ = read(day_snapshot(root, package, "experience", str(_MANIFEST)))
+            table, digest = read(day_snapshot(root, package, "experience", str(_TABLE)))
+        else:
+            active, _ = read(_first(base / _MANIFEST))
+            table, digest = read(_first(base / _TABLE))
         active_day = active.get("source_metadata", {}).get("source_date")
         if not isinstance(active_day, str) or not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", active_day):
             active_day = None
@@ -528,7 +554,7 @@ def learning_evidence(root: Path, *, road: str | None, day: str, batch_id: str |
                       table_present=digest is not None,
                       road_present_in_table=bool(table.get(road)) if digest and road else None,
                       manifest_matches_table=consistent)
-        if _first(base / _MANIFEST.with_suffix(".json.pending")):
+        if not package and _first(base / _MANIFEST.with_suffix(".json.pending")):
             result["manifest_matches_table"] = consistent = None
             result["missing"].append("已完成的发布清单")
             notes.append("存在待完成的发布记录")

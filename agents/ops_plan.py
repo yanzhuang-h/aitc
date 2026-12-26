@@ -78,11 +78,18 @@ class Missing(Ask):
 
 
 def roads_for(host):
-    if host.roads is not None:
-        return host.roads
-    file = Path(os.getenv("AITC_DIAGNOSTIC_LOG_DIR", paths.DATA_ROOT)) / "cross_info.json"
-    if not file.is_file():
-        file = paths.CONFIG_BASE / "lib" / "cross_info.json"
+    from datahub.archive import day_snapshot, verified_day
+    root = Path(os.getenv("AITC_DIAGNOSTIC_LOG_DIR", paths.DATA_ROOT))
+    if package := verified_day():
+        file = day_snapshot(root, package, "config", "lib/cross_info.json")
+        if not file:
+            raise Ask("日包路口配置缺失或日内有变动，无法核实统一路口目录。")
+    else:
+        if host.roads is not None:
+            return host.roads
+        file = root / "cross_info.json"
+        if not file.is_file():
+            file = paths.CONFIG_BASE / "lib" / "cross_info.json"
     try:
         raw = json.loads(file.read_bytes())
         return {k: v.get("cross_name") or v.get("crossName") or "" for k, v in raw.items()}
