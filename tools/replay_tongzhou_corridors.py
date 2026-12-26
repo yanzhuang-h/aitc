@@ -21,6 +21,8 @@ from infra.logging import plan_fingerprint
 from infra.send_evidence import sent_timestamp, socket_timestamp
 from tools.check_online_learning import _time
 from tools.compare_green_wave import compare_batches
+from tools.daily_logs import travel_confident
+from tools.daily_sources import _checked
 
 
 SHANGHAI = timezone(timedelta(hours=8))
@@ -40,7 +42,7 @@ def _source(root, day, kind, manifest):
             raise ValueError(f"{kind} 有多份日志来源，无法唯一核对")
         return root / name
     folder = diagnostic_root(day.isoformat(), archive=root)
-    return first_file(folder / kind / name, folder / name, root / "logs_data" / kind / name)
+    return _checked(first_file(folder / kind / name, folder / name, root / "logs_data" / kind / name))
 
 
 def _interval(day, start, end):
@@ -65,13 +67,22 @@ def _rows(path, field, identifiers, audit, *, lines=None):
 
 def _vehicles(path, cross_info, start, end, audit, manifest):
     """一次扫描两条走廊，只保留目标进口时间窗内的匹配键。"""
-    detectors = {}
+    # 必须先按全部路口、全部进口核对归属，再按走廊方向筛选。
+    owners = Counter(detector for entry in cross_info.values()
+                     if isinstance(entry, dict) and isinstance(entry.get("jtll_ddbh"), dict)
+                     for detector in entry["jtll_ddbh"])
+    detectors, ambiguous = {}, set()
     for key, (roads, approach) in CORRIDORS.items():
         for road in roads:
             for detector, direction in cross_info.get(road, {}).get("jtll_ddbh", {}).items():
-                if direction == approach:
-                    detectors[detector] = (key, road) if detector not in detectors else None
-    configured = {pair[1] for pair in detectors.values() if pair}
+                if direction != approach:
+                    continue
+                if owners[detector] != 1:
+                    ambiguous.add(road)
+                    continue
+                detectors[detector] = (key, road)
+    audit["ambiguous_approaches"] = sorted(ambiguous)
+    configured = {road for _, road in detectors.values()}
     audit["missing_approaches"] = sorted(
         road for roads, _ in CORRIDORS.values() for road in roads if road not in configured
     )
@@ -102,13 +113,14 @@ def _vehicles(path, cross_info, start, end, audit, manifest):
                 if not isinstance(identity, str) or len(identity.strip()) < 7 or identity.strip().upper() == "UNKNOWN":
                     unlinked[target[0]] += 1
                     continue
-            confidence = float(row["ycsb_cpzxd"])
+            if not travel_confident(row["ycsb_cpzxd"]):
+                unlinked[target[0]] += 1
+                continue
         except (KeyError, ValueError, TypeError, OverflowError):
             audit["invalid_lines"] += 1
             continue
-        if math.isfinite(confidence) and confidence >= 0.8:
-            corridor, road = target
-            vehicles[corridor][identity].add((stamp, road))
+        corridor, road = target
+        vehicles[corridor][identity].add((stamp, road))
     audit["unlinked_records"] = unlinked
     return vehicles
 
@@ -159,7 +171,7 @@ def historical_report(root, day, start, end, cross_info=None):
             and not (root / "manifest.json").is_symlink() and not (root / "releases").exists()
             and (root / "logs_data").is_dir() and not (root / f"{day}.tar.gz").exists()
             and any((root / k).exists() for k in ("SHA256SUMS", "config_versions"))):
-        root = root / "logs_data"
+        root = _checked(root / "logs_data")
     sealed = any((root / k).exists() or (root / k).is_symlink()
                  for k in ("manifest.json", "SHA256SUMS", "config_versions", "releases"))
     packages = [root] if root.is_file() else list(root.glob("*.tar.gz"))

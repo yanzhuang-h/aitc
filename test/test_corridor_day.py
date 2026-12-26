@@ -47,6 +47,8 @@ class CorridorDayTests(TestCase):
         rows[3].update(ycsb_cthphm="SYNTHETIC_B", ycsb_cpzxd=1)
         rows[4].update(ycsb_cthphm="UNKNOWN", ycsb_cpzxd=1, AITC_TRAVEL_ID="spoofed")
         rows[5].update(ycsb_cthphm="SYNTHETIC_A", ycsb_cpzxd=0.79)
+        for row, road in zip(rows[6:8], self.roads):
+            row.update(jtll_ddbh=f"cam{road}", ycsb_cthphm="SYNTHETIC_C", ycsb_cpzxd=True)
         raw = "".join(json.dumps(r) + "\n" for r in rows)
         flow.write_text(raw)
         (shared / "SHA256SUMS").write_text("legacy archive inventory")
@@ -62,9 +64,9 @@ class CorridorDayTests(TestCase):
         content = (unpacked / flow.name).read_text()
         for value in ("SYNTHETIC", "spoofed"):
             self.assertNotIn(value, content)
-        first = [json.loads(row) for row in content.splitlines()[:6]]
+        first = [json.loads(row) for row in content.splitlines()[:8]]
         keys = [r.get("AITC_TRAVEL_ID") for r in first]
-        self.assertEqual(keys, [day+"/1"]*3 + [day+"/2", None, None])
+        self.assertEqual(keys, [day+"/1"]*3 + [day+"/2", None, None, None, None])
         self.assertTrue(all(row["ycsb_cthphm"] == "" for row in first))
         for root in (folder.parent, unpacked):
             with redirect_stdout(StringIO()) as stdout:
@@ -98,3 +100,33 @@ class CorridorDayTests(TestCase):
         result = historical_report(self.base, self.day, time(0), time(1), self.cross)["corridors"][self.key]
         self.assertIsNone(result["matched_travel"])
         self.assertEqual(result["travel_gap"], "vehicle_identity_unavailable")
+
+    def test_detector_also_assigned_outside_corridor_is_excluded(self):
+        road = self.roads[0]
+        detector = f"cam{road}"
+        self.cross["1900001"] = {"jtll_ddbh": {detector: "U"}}
+        rows = [dict(ts=1798041600000 + i * 10000, jtll_ddbh=f"cam{r}",
+                     ycsb_cpzxd="0.8", ycsb_cthphm="SYNTHETIC_A") for i, r in enumerate(self.roads)]
+        (self.base / f"{self.day}_flow.txt").write_text("\n".join(map(json.dumps, rows)))
+        report = historical_report(self.base, self.day, time(0), time(1), self.cross)
+        self.assertEqual(report["files_checked"]["flow"]["ambiguous_approaches"], [road])
+        self.assertIsNone(report["corridors"][self.key]["matched_travel"])
+        # 同进口还有独立检测器时仍能使用无争议的证据。
+        self.cross[road]["jtll_ddbh"]["other"] = "D"
+        report = historical_report(self.base, self.day, time(0), time(1), self.cross)
+        self.assertEqual([x["samples"] for x in report["corridors"][self.key]["matched_travel"]], [0, 1])
+
+    def test_legacy_sources_reject_directory_and_file_links(self):
+        name = f"{self.day}_flow.txt"
+        outside = self.base / "outside"
+        outside.mkdir()
+        (outside / name).write_text("{}")
+        for target in ("logs_data", "12.24", name):
+            with self.subTest(target=target):
+                root = self.base / ("archive-" + target)
+                root.mkdir()
+                if target == "logs_data":
+                    (root / "SHA256SUMS").touch()
+                (root / target).symlink_to(outside / name if target == name else outside)
+                with self.assertRaisesRegex(ValueError, "链接"):
+                    historical_report(root, self.day, time(0), time(1), self.cross)

@@ -60,16 +60,23 @@ def _server_matches(path, day):
         return any(line.startswith(day.encode() + b" ") for line in stream)
 
 
+def travel_confident(value):
+    # 旧日志兼容数字字符串，JSON true 不能换算成置信度 1。
+    if isinstance(value, bool):
+        return False
+    score = float(value)
+    return math.isfinite(score) and score >= 0.8
+
+
 def _travel_key(payload, day, identifiers, salt):
     # 同一天同一车辆按首次出现顺序编号。仅在内存保存临时摘要，不导出原值或跨日可关联的摘要。
     plate = payload.get("ycsb_cthphm")
     if not isinstance(plate, str) or len(plate.strip()) < 7 or plate.strip().upper() == "UNKNOWN":
         return
     try:
-        confidence = float(payload.get("ycsb_cpzxd"))
+        if not travel_confident(payload.get("ycsb_cpzxd")):
+            return
     except (TypeError, ValueError, OverflowError):
-        return
-    if not math.isfinite(confidence) or confidence < 0.8:
         return
     key = blake2b(plate.encode(), key=salt, digest_size=16).digest()
     payload["AITC_TRAVEL_ID"] = f"{day}/{identifiers.setdefault(key, len(identifiers) + 1)}"
