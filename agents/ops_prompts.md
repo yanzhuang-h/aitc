@@ -83,6 +83,6 @@ goals 按指定顺序列出所有要查的工具，每项一次，最多4项。e
 
 ### 单口结果仓复核试点
 
-```prompt review
+```prompt single_review
 只对比本次结果仓事实 facts 和主答中的待核对结论 claim。核对方案号 program 和保持原顺序的各阶段绿时 greens。任一可比字段不同返回 conflict，信息不全且没有明确差异返回 insufficient，均完整且相同返回 consistent。不要推断发送或现场执行。仅返回一个 JSON 对象，唯一字段 verdict，值为上述三个英文字符串之一。
 ```

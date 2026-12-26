@@ -178,7 +178,7 @@ def _authorize(run):
 
 
 async def _judge(policy, run, task):
-    instructions = prompt("review")
+    instructions = prompt("single_review")
     payload = {"facts": dict(task.facts), "claim": dict(task.claim)}
     used = policy.count_tokens(run.messages(instructions, payload))
     if type(used) is not int or not 0 < used < task.token_budget:
