@@ -47,7 +47,7 @@ def _private_code(target):
     # 避免工程目录中的 .env、历史硬编码相对路径和本地表进入复算。
     target.mkdir()
     for name in ("app", "agents", "datahub", "runtime", "infra", "control", "models", "lib",
-                 "safety", "time_schedule", "tools"):
+                 "safety", "time_schedule", "tools", "legacy", "offline_tools"):
         for src in (ROOT / name).rglob("*.py"):
             dst = target / src.relative_to(ROOT)
             dst.parent.mkdir(parents=True, exist_ok=True)
@@ -71,6 +71,12 @@ def _process(code, function, params, work, **env):
 
 def _index(task):
     _offline(Path(task["work"]))
+    # 仅验包和读输入时，不能让包的 __init__ 预先装配在线应用和本机默认配置。
+    from types import ModuleType
+    for name in ("runtime", "datahub"):
+        package = ModuleType(name)
+        package.__path__ = [str(ROOT / name)]
+        sys.modules[name] = package
     from datahub.daily_package import unpack, verify
     from runtime.day_inputs import build_index, iter_records
     from tools.day_batches import select_batches
