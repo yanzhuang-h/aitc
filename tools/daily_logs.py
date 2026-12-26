@@ -155,6 +155,13 @@ def collect(shared: Path, day: str, add, gap) -> dict:
                 if len(info["invalid_examples"]) < 20:
                     info["invalid_examples"].append(info["source_lines"])
                 return b""
+            if kind == "flow" or channel:
+                # 道路、原始双时钟和 AITC_FLOW_ID 保持不变。仅交付副本清空车牌。
+                payload = row["payload"] if channel else row
+                if payload.get("ycsb_cthphm") not in (None, ""):
+                    payload["ycsb_cthphm"] = ""
+                    info["plates_removed"] = info.get("plates_removed", 0) + 1
+                    line = json.dumps(row, ensure_ascii=False, separators=(",", ":")).encode() + b"\n"
             _inspect(line)
             return line
 

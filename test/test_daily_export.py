@@ -79,6 +79,18 @@ class DailyExport(TestCase):
         self.assertEqual(list(directory.glob(".partial-*")), [])
         self.assertEqual(daily_export._hash(Path(original["path"])), original["sha256"])
 
+    def test_empty_and_nonempty_plate_keep_both_observations(self):
+        path = self.shared / "logs_data/flow" / (self.day + "_flow.txt")
+        first, second, *rest = path.read_bytes().splitlines()
+        data = [dict(json.loads(first), ycsb_cthphm=""), dict(json.loads(second), ycsb_cthphm="TEST_ONLY")]
+        path.write_bytes(b"\n".join([json.dumps(v).encode() for v in data] + rest) + b"\n")
+        report = self.run_export()
+        with tarfile.open(report["path"]) as archive:
+            rows = archive.extractfile(path.name).readlines()
+            self.assertEqual(len(rows), len(rest) + 2)
+            self.assertEqual([json.loads(line)["ycsb_cthphm"] for line in rows[:2]], ["", ""])
+        self.assertIn(b"TEST_ONLY", path.read_bytes())
+
     def test_no_raw_credentials_in_delivery_or_exception(self):
         item = self.shared / "experience_pool/online_experience_samples.json"
         item.write_text('{"password":"hidden-example"}')

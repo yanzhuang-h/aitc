@@ -130,6 +130,15 @@ class DailyLogsTests(TestCase):
     def test_no_sensitive_fields_leak(self):
         row = json.loads(self.flow.read_bytes().splitlines()[0])
         row["ycsb_cthphm"] = "PRIVATE_PLATE"
+        row["AITC_FLOW_ID"] = "sample-id"
+        original = json.dumps(row) + "\n"
+        self.flow.write_text(original)
+        info = self.collect()
+        self.assertEqual(info["files"][self.flow.name]["plates_removed"], 1)
+        self.assertEqual(json.loads(self.output[self.flow.name]), {**row, "ycsb_cthphm": ""})
+        self.assertEqual(self.flow.read_text(), original)
+        self.output.clear()
+        row["access_token"] = "PRIVATE_TOKEN"
         self.flow.write_text(json.dumps(row) + "\n")
         with self.assertRaisesRegex(ValueError, "敏感") as error:
             self.collect()
