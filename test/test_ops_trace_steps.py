@@ -92,6 +92,66 @@ class TraceStepTests(unittest.TestCase):
         self.assertIsNone(row["server_response_id"])
         self.assertEqual(row["id_status"]["server_response_id"], "redacted")
 
+    def test_review_is_billed_only_for_the_child_and_keeps_evidence_links(self):
+        from types import SimpleNamespace
+        from agents.ops_metrics import summarize
+        from agents.ops_monitor import OpsMonitor
+        from models.usage import capture_usage, model_attempt, response_fields
+        from models.usage_log import ModelUsageLog
+
+        ledger = ModelUsageLog(Path(self.enterContext(TemporaryDirectory())))
+        mock = SimpleNamespace(model="stub-review", api_style="qwen", base_url="http://localhost/private")
+        with capture_usage(ledger, "ops_query"), query_trace() as trace:
+            with step("tool", tool="query_latest_plan", tool_call_id="1"*32, result_status="published") as tool:
+                ref = trace["query_trace_id"] + "/" + tool["tool_call_id"]
+            with step("specialist", role="SingleIntersectionAgent", review_status="completed", verdict="conflict",
+                      tool="query_latest_plan", evidence_ref=ref, scope_ref="2"*64, raw="private"):
+                with step("model.review", invoked=True, network_attempted=False, prompt="private"):
+                    with model_attempt(mock, 1) as event:
+                        response_fields(event, {"usage": {"total_tokens": 13}})
+            with step("return", result_status="published"):
+                pass
+        request = _request(trace)
+        _, parent, child, _ = request["steps"]
+        self.assertEqual(_request(request), request)
+        self.assertEqual((parent["evidence_ref"], parent["scope_ref"], parent["verdict"]), (ref, "2"*64, "conflict"))
+        self.assertNotIn("usage", parent)
+        self.assertEqual(child["parent_step_id"], parent["step_id"])
+        self.assertEqual((request["usage"]["calls"], request["usage"]["total_tokens"]), (1, 13))
+        receipt, = ledger.query({"stage": "model.review"}, details=True)["calls"]
+        self.assertEqual(receipt["call_id"], child["call_id"])
+        case = dict(id="review-001", turns=[dict(requests=[request])], usage=dict(model_calls=1, tokens=13))
+        tokens = summarize(dict(cases=[case], total=1))["tokens"]
+        self.assertEqual((tokens["calls"], tokens["total_tokens"], tokens["reconciliation"]["matched"]), (1, 13, 1))
+        monitor = OpsMonitor()
+        monitor.record("user", dict(meta=dict(trace=trace)))
+        row, = monitor.snapshot("user")["traces"]
+        self.assertEqual(row["steps"][1]["evidence_ref"], ref)
+        self.assertEqual(row["steps"][2]["usage"]["total_tokens"], 13)
+        self.assertEqual((row["calls"], row["tokens"]), (1, 13))
+        self.assertNotIn("private", str((row, request, receipt)))
+
+    def test_review_projection_filters_untrusted_fields_and_ignores_expected_skips(self):
+        from agents.ops_monitor import OpsMonitor
+
+        monitor = OpsMonitor()
+        for reason in ("disabled", "not_applicable", "budget", "scope", "unavailable", "expired", "timeout", "invalid"):
+            with query_trace() as trace:
+                with step("specialist", status="skipped", review_status=reason, verdict="consistent",
+                          tool="private", role="private", evidence_ref="private", scope_ref="private"):
+                    pass
+                with step("return", result_status="published"):
+                    pass
+            monitor.record("user", dict(meta=dict(trace=trace)))
+            row = monitor.snapshot("user")["traces"][0]
+            self.assertEqual(row["degraded"], reason not in ("disabled", "not_applicable"))
+            self.assertEqual((row["calls"], row["tokens"]), (0, 0))
+            self.assertEqual(row["steps"][0]["review_status"], reason)
+            self.assertNotIn("verdict", row["steps"][0])
+            self.assertNotIn("private", str((row, _request(trace))))
+        invalid = _step(dict(name="specialist", status="ok", review_status="private", verdict="private"))
+        self.assertNotIn("private", str(invalid))
+
     def test_new_plan_and_confirmation_retain_bound_scope_and_request_ids(self):
         root = Path(self.enterContext(TemporaryDirectory()))
         self.enterContext(patch.dict(os.environ, AITC_DIAGNOSTIC_LOG_DIR=str(root),

@@ -20,7 +20,7 @@ class _Entry(BaseModel):
     query_trace_id: str = Field(pattern=r"^[a-f0-9]{32}$")
     call_id: str = Field(pattern=r"^[a-f0-9]{32}$")
     intent: Literal["ops_query", "agent.tools", "agent.signal_timing", "control_process", "other"]
-    stage: Literal["model.select", "model.summary", "model.explain", "model.invoke"]
+    stage: Literal["model.select", "model.summary", "model.review", "model.explain", "model.invoke"]
     attempt: int = Field(ge=0)
     started_at: str | None = None
     completed_at: str
