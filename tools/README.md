@@ -127,7 +127,7 @@ bash tools/start.sh       # 确认旧服务已停后执行，新服务在后台�
 
 ## 通州 99 个路口的方向底数与半小时候选
 
-方向底数覆盖通州全部平台路口（回放专用的 2702794 除外），不再受 `AITC_FINE_TURN_SCOPE` 控制；是否处于灰度/白名单仍按原逻辑。每口沿用当前调度的实际起止时间、方案号和有序阶段。每批在现有 `flow_control` 记录内写一份 `fine_turn`，用 `cross_id` 和 `batch_id` 关联 `flow_control_final`、格式化及发送记录。可按顺序查看 `phase_reference`（阶段基准）、`above_minimum`（方向高于最小绿的秒数）、`matched_targets`（经验目标）、`stage_reasons` 和 `phase_candidate`。同一放行方向出现在多个阶段时保留原来的分段；整口缺测走当前有效底数。
+方向底数覆盖通州全部平台路口，不再受 `AITC_FINE_TURN_SCOPE` 控制；是否处于灰度/白名单仍按原逻辑。每口沿用当前调度的实际起止时间、方案号和有序阶段。每批在现有 `flow_control` 记录内写一份 `fine_turn`，用 `cross_id` 和 `batch_id` 关联 `flow_control_final`、格式化及发送记录。可按顺序查看 `phase_reference`（阶段基准）、`above_minimum`（方向高于最小绿的秒数）、`matched_targets`（经验目标）、`stage_reasons` 和 `phase_candidate`。同一放行方向出现在多个阶段时保留原来的分段；整口缺测走当前有效底数。
 
 按半小时比较不同日期的有效经验，生成待复算候选。以下示例要求同一配置至少在三个独立日期有同向变化，天数由分析者指定。
 
