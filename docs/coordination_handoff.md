@@ -50,3 +50,14 @@ d=examples/tongzhou_coordination
 灯态同一时刻有矛盾记录、当前阶段无法唯一定位或指向零秒占位，均保留原链。若许可带平台时段，必须与候选方案号及有序阶段号一致。快照复制结束时已到截止点则跳过策略调用。
 
 `safety` 按成员列出已查项目、缺规则原因和违规项。缺权威行人最小绿、冲突矩阵、黄灯和全红规则时，合格对照也只标 `partial`。走廊合计间隔不能拆成黄灯与全红。离线指标和只读建议均不能证明现场执行或通行改善。
+
+## 走廊回放与日包交接
+
+```bash
+python -m tools.replay_tongzhou_corridors --data-root /srv/shared --date 2026-12-24 --start 10:00 --end 12:00
+```
+
+- 支持日期子目录内唯一的同名日包、直接指定压缩文件、已解包的日期目录、旧 M.D / MM.DD / logs_data 和单日取证目录。日包校验失败或来源冲突就停止。旧目录可传 `--cross-info`，未指定时 `mapping.source=repository_baseline`，仅用于对照。
+- 日包按北京时间窗口和下游额外 150 秒取 `timeline.config_id`。只有相关区间内 `lib/cross_info.json` 内容一致才计算行程。外部映射不能覆盖日包。保留候选、策略各自的 `config_version` 和多批 JSON 顶层结构。旧版绿波读写接口启用外置配置后读取共享配置根下的 `lib/green_wave_corridors.json`。只读旁路仍由 `AITC_GREEN_WAVE_SHADOW_PATH` 指定。
+- FLOW 导出副本继续清空车牌。满足原行程匹配条件的记录使用日内首次出现顺序生成 `AITC_TRAVEL_ID`，仅用于同包跨口匹配。日志清单标注 `day-ordinal-v1`。标识不能跨包关联，报告不输出标识。缺可用标识时查看 `travel_gap` 和 `files_checked.flow.unlinked_records`。
+- SEND 只证明发送证据，不能代替协调前候选或设备起绿。候选、仲裁和独立设备或断面证据仍交给原 `compare_green_wave`、`compare_region` 入口。以 `test.test_coordination_handoff` 核对正常重叠、缺灯态、断面过期、蓄车冲突四批的跳过原因和逐口选择。春明西路平峰北向及对应断面继续待核。
