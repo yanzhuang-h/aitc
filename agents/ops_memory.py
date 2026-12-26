@@ -220,10 +220,12 @@ def _scope(value):
     return sha256(value.encode()).digest()
 
 
-def _recall_topics(encoded):
+def _recall_topics(encoded, *, internal=False):
     """跨会话仅传递已整理的单口定位条件，排除补问、歧义、原始行号和历史结论。"""
     keys = ("tool", "cross_id", "date", "time", "send_time", "batch_id", "review_id", "kind",
             "query_trace_id", "source")
+    if internal:
+        keys += ("scope_ref",)  # 再次规划时校验来源和修订，不向客户端暴露内部摘要。
     for item in reversed(json.loads(encoded)):
         if item["unresolved"] or item.get("status") == "no_match" or not item.get("cross_id"):
             continue
@@ -449,7 +451,7 @@ class OpsMemory:
         if head != source["after_turn"]:
             raise MemoryConflict()
         if head == through:
-            for turn, item in _recall_topics(encoded):
+            for turn, item in _recall_topics(encoded, internal=True):
                 if turn == source["turn"]:
                     return item
         raise MemoryNotFound()

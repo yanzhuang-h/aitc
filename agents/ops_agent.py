@@ -131,12 +131,20 @@ def _trace_batch(data):
     return None
 
 
+def _business_time(value):
+    # 后续关联会从 ISO 文本中取北京时间日期和秒，拒绝非本地偏移、时间戳及截断时刻。
+    stamp = _stamp(value) if isinstance(value, str) else None
+    return stamp if stamp and value[:19] == stamp.isoformat()[:19] else None
+
+
 def _scope_conflict(name, args, data, *, confirmed):
     # 最新命中可跨日，不能越过确认的截止点。工具返回值也须核验，尤其是外部 Core。
     if name in (LATEST, SENT):
         hit = data.get("report") if name == LATEST else data
+        if hit is not None and not isinstance(hit, dict):
+            return True
         if hit and (hit.get("at") or data.get("status") in ("sent", "latest")):
-            at = _stamp(hit.get("at"))
+            at = _business_time(hit.get("at"))
             cutoff = _moment(args.get("date"), args.get("time"))
             if not at or (cutoff and at > cutoff):
                 return True
@@ -148,7 +156,7 @@ def _scope_conflict(name, args, data, *, confirmed):
         for row in data.get("sent", []):
             if not confirmed and not row.get("at"):
                 continue  # 旧版直查摘要不含时刻。
-            stamp = _stamp(row.get("at"))
+            stamp = _business_time(row.get("at"))
             if not stamp:
                 return True
             actual = stamp.isoformat()

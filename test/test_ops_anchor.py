@@ -159,3 +159,12 @@ class AnchorTests(unittest.TestCase):
         query = self.step(completed, "直到刚才的时间", [SENT], reference="cutoff")
         self.assertEqual(query["data"]["plan"]["request"]["arguments"],
                          dict(cross_id=ROAD, date="2026-11-26", time="00:02"))
+
+    def test_non_beijing_hit_cannot_be_sliced_into_a_different_round(self):
+        for hit in ("2026-11-25T16:00:01Z", 1795622401):
+            with self.subTest(hit=hit):
+                self.backend.invoke.reset_mock()
+                self.backend.invoke.side_effect = [response("sent", at=hit, batch_id="wrong")]
+                result = self.step(self.step(None, f"{ROAD} 截至 2026-11-26 00:02 最近发送并查因", [SENT, WHY]))
+                self.assertEqual(result["status"], "error")
+                self.backend.invoke.assert_called_once()
