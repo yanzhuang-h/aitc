@@ -70,6 +70,30 @@ class UpgradeTests(TestCase):
         self.process.return_value = None
         return result
 
+    def test_controller_scope_cannot_disappear_at_deploy_or_start(self):
+        old = self.parent / "previous"
+        release(old, OLD)
+        key = "NACOS_CONTROLLER_NAMESPACE"
+        self.process.return_value = (10, old, dict(upgrade._env(old), **{key: "site"}))
+        for value in ("", "other"):
+            with patch.dict(os.environ, {key: value}), self.assertRaisesRegex(ValueError, "命名空间"):
+                self.preview()
+        self.assertFalse((self.version / upgrade.PLAN).exists())
+        with patch.dict(os.environ, {key: "site"}):
+            self.preview()
+        self.process.return_value = None
+        with self.assertRaisesRegex(ValueError, "命名空间"):
+            self.switch()
+        self.assertFalse(self.cfg.exists())
+        with patch.dict(os.environ, {key: "site"}):
+            self.switch()
+
+    def test_foreign_owner_refused_before_state_directory_is_created(self):
+        with patch.object(os, "geteuid", return_value=self.shared.stat().st_uid + 1):
+            with self.assertRaisesRegex(ValueError, "归属"):
+                upgrade._state(self.shared)
+        self.assertFalse((self.shared / upgrade.STATE).exists())
+
     def test_bound_abnormal_shutdown_without_changing_run_metadata(self):
         self.preview()
         path = "server_logs/boot/run.json"
