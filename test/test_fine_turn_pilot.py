@@ -400,16 +400,13 @@ class FineTurnPilotTests(TestCase):
                               state={"_skip_first_stage": True})
         self.assertEqual(plan[:3], [0,80,35])
 
-    def test_all_tongzhou_roads_use_fine_turn_except_replay_only(self):
+    def test_all_tongzhou_roads_use_fine_turn(self):
         for scope in ("", "pilot", "invalid", "tongzhou"):
             with self.subTest(scope=scope), patch.dict("os.environ", AITC_FINE_TURN_SCOPE=scope,
                     AITC_FLOW_ALLOCATOR_PILOT_MODE="new", AITC_FLOW_ALLOCATOR_SHADOW_ENABLED="1",
                     AITC_FLOW_ALLOCATOR_PILOT_ROADS="", AITC_FLOW_ALLOCATOR_SHADOW_ROADS=""):
                 self.assertEqual(set(fine_turn_roads()), TONGZHOU)
-                self.assertEqual(set(filter(uses_fine_turn, TONGZHOU)), TONGZHOU - {"2702794"})
-                with patch("lib.fine_turn_reference.REPLAY_ONLY_ROADS", frozenset()):
-                    self.assertEqual(set(filter(uses_fine_turn, TONGZHOU)), TONGZHOU)
-                self.assertFalse(uses_fine_turn("2702794"))
+                self.assertEqual(set(filter(uses_fine_turn, TONGZHOU)), TONGZHOU)
 
     def test_scope_still_respects_allocator_and_district(self):
         with patch.dict("os.environ", AITC_FLOW_ALLOCATOR_PILOT_MODE="new",
@@ -417,8 +414,9 @@ class FineTurnPilotTests(TestCase):
             self.assertTrue(uses_fine_turn("1700035"))
             self.assertFalse(uses_fine_turn("1300035"))
             self.assertFalse(uses_fine_turn("1700344"))
-            self.assertFalse(uses_fine_turn("2702794"))
+            self.assertTrue(uses_fine_turn("2702794"))
             with patch.dict("os.environ", AITC_FLOW_ALLOCATOR_PILOT_MODE="legacy"):
                 self.assertFalse(uses_fine_turn("1700035"))
+                self.assertFalse(uses_fine_turn("2702794"))
             with patch.dict("os.environ", AITC_FLOW_ALLOCATOR_SHADOW_ENABLED="0"):
                 self.assertFalse(uses_fine_turn("1700035"))
