@@ -68,6 +68,37 @@ class DailyExport(TestCase):
             daily_export.export(self.shared, self.day)
         self.assertEqual(daily_export._hash(Path(day["path"])), day["sha256"])
 
+    def test_interleaved_roads_are_retained_without_hiding_local_clock_regression(self):
+        logs = self.shared / "logs_data"
+        ext = logs / "extend" / f"{self.day}_extend.txt"
+        shadow = logs / "shadow" / f"flow_time_allocator_{self.day}.jsonl"
+        rows = ext.read_bytes().splitlines(keepends=True)
+        earlier = dict(json.loads(rows[1]), interId="9000002")
+        earlier["AITC_SYS_TS"] -= 1
+        rows.insert(2, json.dumps(earlier).encode() + b"\n")
+        ext.write_bytes(b"".join(rows))
+        other = shadow.read_bytes().splitlines(keepends=True)
+        sibling = dict(json.loads(other[1]), road_id="9000002")
+        sibling["observed_at"] = json.loads(other[0])["observed_at"]
+        other.insert(2, json.dumps(sibling).encode() + b"\n")
+        shadow.write_bytes(b"".join(other))
+        result = self.run_export()
+        self.assertTrue(result["deliverable"])
+        self.assertEqual(len(result["warnings"]), 2)
+        with tarfile.open(result["path"]) as archive:
+            for path in (ext, shadow):
+                self.assertEqual(archive.extractfile(path.name).read(), path.read_bytes())
+        # 同一路口回退，哪怕隔了一条其他路口记录也不能漏报。
+        rows.insert(3, json.dumps(dict(earlier, interId="9000001")).encode() + b"\n")
+        ext.write_bytes(b"".join(rows))
+        sibling["batch_id"] = json.loads(other[0])["batch_id"]
+        other[2] = json.dumps(sibling).encode() + b"\n"
+        shadow.write_bytes(b"".join(other))
+        failed = self.run_export("--check", code=2)
+        self.assertFalse(failed["deliverable"])
+        for path in (ext, shadow):
+            self.assertTrue(any(path.name in gap and "逆序" in gap for gap in failed["gaps"]))
+
     def test_full_disk_and_interruption_do_not_replace(self):
         original = daily_export.export(self.shared)
         directory = self.shared / "daily_exports"
