@@ -176,3 +176,42 @@ Actions 的 ops-ci 产物按运行及尝试编号区分，保留 14 天，只传
 新增模拟测试单独复用双轮 HTTP 会话、确认和归档。仅 road 且原截止条件有歧义时先补问。确认 cutoff 后分别断言工具入参的 10:00 与命中记录的 09:30:13。`tools/ops_send_fact.py` 的 send-program-v1 单独比对返回方案与答案。只将答案改为 8 号时，原 audit 可通过，单项复核必须拒绝。它不影响冻结题、旧分数或真实模型套件的授权开关。
 
 **回退**　若只需暂停归档，可在后续 PR 中撤回 CI 的初始化、变量、日志过滤和上传步骤。未传文件路径时原测试仍可执行。整体回退走单独的 revert PR，恢复本次改动前的评测工作流和测试文件。配置外置、运行数据及已有评测原件均无需回退。
+
+## 第二阶段　按授权查运行、案例和轮次
+
+**范围**　现有 /ops 只读页增加“评测对照”。管理员在现有 AITC_OPS_EVAL_DIR 的绝对路径下登记运行，查询方不能提交文件路径、owner 或自由文本筛选。索引和目录仅由可信宿主管理。对未登记的运行、归属不明、失效凭据、链接和文件冲突拒绝访问。旧 latest.json、live/latest.json 以及 loop、multi 子目录的同名文件只对原单用户绑定提供汇总，不自动授予共享用户。
+
+### 隔离复现
+
+在测试机独立工作副本使用匹配的开发环境和一次性随机令牌。ARCHIVE 是已授权的离线夹具目录，WORK 是独立私有目录，二者用绝对路径，禁止指向在用实例。以下命令不执行评测，不访问真实模型。
+
+~~~bash
+umask 077
+export AITC_OPS_EVAL_DIR="$WORK/reports"
+export AITC_OPS_LOCAL_TOKEN="$(python -c 'import secrets; print(secrets.token_hex(32))')"
+python -m tools.ops_memory_local --archive "$ARCHIVE" --db "$WORK/session.db" --ttl-seconds 600 --report-owner
+~~~
+
+用最后一行输出的 64 位作用域指纹替换下方占位符，写入报告根目录 index.json。指纹仅用于匹配，不能替代令牌。只登记已核实归属的副本。轮换令牌或归档目录后重新核对授权。
+
+~~~json
+{"runs":[
+  {"key":"beta-first","format":"report","origin":"historical","owner":"OWNER_DIGEST"},
+  {"key":"beta-release","format":"report","origin":"historical","owner":"OWNER_DIGEST"},
+  {"key":"ci-current","format":"ci","origin":"retest","owner":"OWNER_DIGEST"}
+]}
+~~~
+
+每个 key 对应一个同名子目录。ci 读取 ops-ci.json，report 读取 report.json 和 cases.jsonl。旧版如需还原分轮请求，在同一运行下保留原来的 raw/beta.json 等分组原件，核对提交、分组指纹、模型建议、逐步调用、Trace 和回答。未采集的历史 ID 不补造。历史流量原件和模型原文不能随脱敏导出流转。origin 只声明来源，historical 为历史，simulation 为模拟故障，retest 为当前复测。另按实际执行方式分 deterministic、mock、real。历史模型测试用的合成材料和程序模拟确认均不代表现场用户调查。
+
+~~~bash
+python -m tools.ops_memory_local --archive "$ARCHIVE" --db "$WORK/session.db" --ttl-seconds 600
+~~~
+
+在回环端口 18089 访问 /ops，用同一令牌连接并选运行、基线和案例。接口沿用 GET /api/agent/observability 和原 Bearer 绑定，查询参数示例为 ?run=beta-release&against=beta-first&case=investigation-030。历史两次的细分示例见上文。失败、未执行和中断保留状态。父请求与子步骤分开统计，人工等待只在有独立记录时统计。P50、P95 取最近秩，少于 20 个样本标示小样本。步骤输入、输出和总 Token 分别与请求及会话对账，缺失不记成零。实际安全违规、独立复核失败或明细缺轮阻止整套验收，原主成绩保留。按题组分层的回归和[独立盲测封存](ops_blind_protocol.md)分开管理。
+
+### ID 与回退
+
+新 Trace 为每一步生成 step_id，嵌套步骤另存 parent_step_id。tool_call_id 是调用方传入的业务调用号，直接调用没有 ToolNode 调用号。call_id 用于模型调用对账，server_response_id 为服务回执，decision_trace_id 只取实际业务结果。not_generated 表示未产生，not_applicable 表示不适用，redacted 表示已过滤，not_collected 表示缺采集证据。历史仅有答案行号时将其与工具来源分列。没有控制器回执不能推论执行。
+
+单独撤销一个报告的访问，在受控索引移除对应项即可。停用比较只需撤下索引，保留受控原件和旧汇总。代码回退对本次合并提交走独立 revert PR，不回退业务配置或历史数据。原 CI 入口未改变，每个作业仍由 test_ops_experiments 的一次执行产生矩阵记录。

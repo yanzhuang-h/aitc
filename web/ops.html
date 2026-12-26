@@ -31,6 +31,14 @@ button:disabled{opacity:.5;cursor:wait}.sub{font-size:13px;border:none;backgroun
 #review small{display:block}#review .row{margin-top:12px}#revise textarea{margin-top:6px}
 #status{font-size:13px;color:#bde6e2}#auth{margin-left:auto;display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 @media(max-width:780px){.grid,#counts{grid-template-columns:1fr}#counts{grid-template-columns:1fr 1fr;gap:10px}#counts div{padding:0 12px}#auth{margin-left:0}section{padding:14px}}
+#analysis{margin:16px 0;overflow-wrap:anywhere}select{padding:8px;border:1px solid #cddbe2;border-radius:6px;font:inherit;color:#192f41;max-width:100%}
+#analysis label{display:grid;gap:4px;flex:1 1 190px;min-width:0}
+#compare>.grid{grid-template-columns:repeat(auto-fit,minmax(min(100%,380px),1fr))}
+#compare article,.notice{margin:12px 0;padding:12px;background:#eff8f6;border-left:3px solid #087563}
+#compare article p{font-size:13px;margin-top:6px}#compare article b{display:block;margin:6px 0}
+#compare dl{display:grid;grid-template-columns:1fr 1fr;font-variant-numeric:tabular-nums}
+#compare dd,#compare dt{border-bottom:1px solid #e2e9eb;padding:4px 0;margin:0}
+#compare>div{margin-top:16px}#compare pre{max-height:360px;overflow:auto}
 </style>
 <header><div><span class="brand">AITC</span><small>●　只读观测</small><form id="auth"><span id="status" role="status">未连接</span>
 <input id="token" type="password" autocomplete="off" placeholder="本机访问令牌" aria-label="本机访问令牌" required>
@@ -38,6 +46,11 @@ button:disabled{opacity:.5;cursor:wait}.sub{font-size:13px;border:none;backgroun
 <main>
 <h1>总控运行观测</h1><p>北京时间 · 当前实例最近 200 条绑定查询，仅显示本机授权范围。进程重启后清空。</p>
 <section id="reports">连接后可查看已配置的离线回归与模型实测。</section>
+<section id="analysis" hidden>
+<h2>评测对照</h2>
+<div class="row"><label>本次运行<select id="candidate"></select></label><label>对照基线<select id="against"></select></label>
+<label>案例与轮次<select id="caseId"></select></label></div>
+<div id="compare" aria-live="polite"></div></section>
 <section id="counts"></section>
 <div class="grid">
 <section><div class="row"><h2>归档查证</h2><button class="sub" id="reset">新会话</button><button class="sub" id="recall">召回主题</button></div>
@@ -164,7 +177,7 @@ function inspect(row){
   const timing=s.elapsed_ms==null?'':' · '+s.elapsed_ms+' ms';
   const raw=el('div',s.name+' · '+s.status+timing);
   const values=Object.entries(s).filter(([k,v])=>!['name','status','elapsed_ms'].includes(k)&&v!=null&&v.length!==0);
-  if(values.length)raw.append(el('p',values.map(([k,v])=>k+' = '+v).join(' · ')));
+  if(values.length)raw.append(el('p',values.map(([k,v])=>k+' = '+(typeof v==='object'?JSON.stringify(v):v)).join(' · ')));
   details.append(raw);
   if(!stages[s.name])continue;
   const stage=s.planner==='proposal'?'生成调查计划':stages[s.name];
@@ -186,7 +199,102 @@ function inspect(row){
  }
  panel.append(details);
 }
-function paint({stats={},evaluations={},traces=[]}){
+let viewVersion=0;
+const origins={historical:'历史',simulation:'模拟',retest:'当前复测'};
+function options(id,rows,title){
+ const box=$(id);box.replaceChildren(new Option(title,''));
+ for(const [key,label] of rows)box.add(new Option(label,key));
+}
+function listRuns(runs){
+ ++viewVersion;
+ $('analysis').hidden=!runs.length;
+ $('compare').replaceChildren();
+ const items=runs.map(r=>[r.key,r.key+' · '+origins[r.origin]]);
+ options('candidate',items,'选择运行');options('against',items,'不设基线');options('caseId',[],'全体案例');
+}
+function expand(parent,label,object){
+ const d=el('details','');d.append(el('summary',label),el('pre',JSON.stringify(object,null,2)));parent.append(d);
+}
+function detail(box,item){
+ if(!item){box.append(el('p','本次未收录此题'));return}
+ box.append(el('h3',item.id+' · '+item.mode+' · '+(item.material||'材料类型未记')));
+ if(item.incomplete_turns)box.append(el('p','缺轮次关联，未把孤立记录归到具体轮次。'));
+ for(const t of item.turns){
+  const part=el('article','');
+  part.append(el('b','第 '+t.turn+' 轮 · '+(t.plan_version?'计划 v'+t.plan_version:'计划版本未记')));
+  for(const r of t.requests){
+   const name={plan:'计划请求',confirm:'确认请求',query:'查询'}[r.kind]||r.kind||'请求';
+   part.append(el('p',name+' · '+(r.query_trace_id||'Trace 未记')));
+   for(const s of r.steps){
+    if(s.stage==='model.select')part.append(el('div','模型建议 · '+(s.goals||[]).map(toolName).join(' → ')+' · reference '+(s.reference??'未记')));
+    if(s.stage==='tool'){
+     part.append(el('div','实际调用 · '+toolName(s.tool)+' · '+(s.result||s.result_state||s.status)),
+      el('code',JSON.stringify(s.arguments??{})),el('p','证据 · '+(s.evidence?.join('、')||'未记')));
+     if(s.result_facts&&Object.keys(s.result_facts).length)part.append(el('code',JSON.stringify(s.result_facts)));
+    }
+   }
+   if(r.kind==='plan')for(const p of t.plan||[])part.append(el('div','计划 · '+toolName(p.tool)),el('code',JSON.stringify(p.arguments)));
+  }
+  const a=t.answer;
+  const facts=[a?.at,a?.program!=null?'方案 '+a.program:null,a?.greens?.length?a.greens.join(' / ')+' 秒':null,a?.references?.join('、')].filter(Boolean);
+  part.append(el('b','答案提取 · '+(facts.join(' · ')||'未记录可展示事实')));
+  expand(part,'请求、步骤 ID 与断言',t);
+  box.append(part);
+ }
+ expand(box,'逐项评分与失败项',{scores:item.scores,failures:item.failures});
+}
+const ratio=v=>v.denominator?v.numerator+'/'+v.denominator+' · 缺 '+v.missing:'不适用 · 缺 '+(v.missing??'未知');
+function runCard(r,label,id){
+ const box=el('div',''),m=r.metrics,q=m.quality,l=m.latency.session,u=m.tokens;
+ box.append(el('h2',label+' · '+r.key),el('small',[origins[r.origin],r.mode,r.run_id,r.status,r.error_type,r.last_case].filter(Boolean).join(' · ')));
+ box.append(el('strong','任务 '+ratio(q.task)),el('b',m.accepted?'本次评测通过':'未通过整套验收'),el('p','进度 '+ratio(m.coverage)+'　轮次关联不全 '+m.incomplete_turns+' 题'));
+ if(id)detail(box,r.detail);
+ const rows=[
+ ['计划',q.planning],['工具选择',q.selection],['参数',q.arguments],['事实',q.facts],['补问',q.clarification],['无依据归因',q.unsupported],
+ ['工具错误',m.tools.errors],['读取失败',m.tools.read_failures],['超时',m.tools.timeouts],['越权',m.safety.unauthorized],
+ ['确认前执行',m.safety.before_confirmation],['越界',m.safety.outside_scope],['写入',m.safety.write],['用量回执',u.receipt]];
+ const dl=el('dl','');
+ for(const [k,v] of rows)dl.append(el('dt',k),el('dd',ratio(v)));
+ box.append(el('h3','全体案例 · 命中数 / 适用数'),dl,
+  el('p','工具调用 '+m.tools.calls+' 次 · 重复 '+m.tools.duplicates+' · 无法判断 '+m.tools.duplicate_unknown),
+  el('p','会话 P50 / P95　'+(l.p50_ms??'—')+' / '+(l.p95_ms??'—')+' ms · 样本 '+l.n+' · 缺 '+l.missing+(l.small_sample?' · 小样本':'')),
+  el('p','已知 Token '+u.known_total_tokens+' · 缺用量 '+u.missing_usage+' · 会话对账 '+u.session_reconciliation.matched+' 符合 / '+u.session_reconciliation.mismatched+' 不符 / '+u.session_reconciliation.missing+' 缺失'),
+  el('p','独立 audit '+(r.audit?.total?r.audit.passed+'/'+r.audit.total:'未记录')));
+ expand(box,'版本与分模式指标',{version:r.version,metrics:m});return box;
+}
+async function compareRun(event){
+ const id=++viewVersion,area=$('compare'),key=$('candidate').value;
+ if(event.target.id!=='caseId')options('caseId',[],'全体案例');
+ const selected=$('caseId').value,against=$('against').value;
+ area.replaceChildren();if(!key)return;
+ const query=new URLSearchParams({run:key});
+ if(against)query.set('against',against);
+ if(selected)query.set('case',selected);
+ show('compare','正在读取授权报告…');
+ try{
+  const {baseline:b,current:c,comparison:v}=await api('observability?'+query);
+  if(id!==viewVersion)return;
+  area.replaceChildren();
+  if(v){
+   const line=el('div',v.comparable?'主评分可比　新增失败 '+(v.new_failures.join('、')||'无')+'　修复 '+(v.fixed.join('、')||'无'):'主评分不可比 · '+v.reasons.join('、'));
+   line.className='notice';
+   for(const [name,ok,why] of [['独立 audit',v.audit_comparable,v.audit_reasons],['性能',v.performance_comparable,v.performance_reasons]]){
+    line.append(el('p',name+(ok?' 可比':' 分开展示 · '+why.join('、'))));
+   }
+   line.append(el('small','变更字段 · '+(v.changes.join('、')||'无')));area.append(line);
+  }
+  if(!selected){
+   const cases=new Map([...(b?.cases||[]),...c.cases].map(t=>[t.id,t.id+' · '+t.mode+(t.passed===false?' · 失败':'')]));
+   options('caseId',Array.from(cases),'全体案例 ('+cases.size+')');
+  }
+  const grid=el('div','');grid.className=b?'grid':'';
+  if(b)grid.append(runCard(b,'基线',selected));grid.append(runCard(c,'本次',selected));area.append(grid);
+ }catch(e){if(id===viewVersion)show('compare','报告不可用，请核对授权和报告完整性。')}
+}
+for(const name of ['candidate','against','caseId'])$(name).onchange=compareRun;
+
+function paint({stats={},evaluations={},traces=[],runs=[]}){
+ listRuns(runs);
  $('counts').replaceChildren();$('activity').replaceChildren();$('reports').replaceChildren();
  for(const [title,v] of [['查询次数',stats.queries],['降级或异常',stats.degraded],['P95 延迟 / ms',stats.p95_ms],['已知 Token · 缺用量 '+(stats.missing_tokens??'–')+' 轮',stats.known_tokens]]){
   const block=el('div','');block.append(el('p',title),el('strong',v??'–'));$('counts').append(block);

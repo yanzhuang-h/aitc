@@ -6,6 +6,7 @@ from app.core.models import ToolResponse
 from .ops_routing import SEND, WHY, WAVE, QueryTurn, linked_send_batch, validate_request, verified_round
 from .observation_queries import GENERATED, LATEST, LEARNING, MEMBER, PASSAGES, SENT
 from .ops_memory import ApprovalExpired, MemoryConflict, MemoryNotFound, MemoryUnavailable
+from .ops_projection import _link
 from .ops_trace import query_trace, step
 
 
@@ -232,6 +233,13 @@ def handle_conversation(harness, body, store, scope):
                 if source:
                     meta["from"] = source
                 result["meta"]["memory"] = meta
+                trace = result["meta"].get("trace")
+                if trace:
+                    trace.update(turn_id=meta.get("turn"), session_ref=_link(meta.get("conversation_id")))
+                    if approval:
+                        trace["kind"] = approval["action"]
+                    if ref := session.approval or approval:
+                        trace.update(plan_ref=_link(ref["plan_id"]), plan_version=ref["version"])
             return result
         except ApprovalExpired:
             return _notice("expired", "计划已过期，请重新提出查询。")

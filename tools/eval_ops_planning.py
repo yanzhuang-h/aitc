@@ -66,7 +66,7 @@ def serve(tmp, port, planning, model="Qwen3-8B", roads=None):
     )
 
 
-def ask(address, case_id, question, prior=None, *, observer=None):
+def ask(address, case_id, question, prior=None, *, observer=None, snapshot_ref=None):
     """仅向被测接口提供问题。模拟点击确认，确认时不重送计划或参数。"""
     def post(**fields):
         req = Request(
@@ -94,6 +94,11 @@ def ask(address, case_id, question, prior=None, *, observer=None):
         )
         traces.append(reply["meta"]["trace"])
     elapsed = (perf_counter() - start) * 1000
+    if snapshot_ref:
+        for trace in traces:
+            for event in trace["steps"]:
+                if event["name"] == "tool":
+                    event["snapshot_ref"] = snapshot_ref
     if observer:
         observer.turn(traces, reply["meta"].get("memory") or {}, data.get("approval") or {})
     return reply, traces, data.get("plan") if confirm else None, round(elapsed, 2)
@@ -172,16 +177,56 @@ def grade(rule, reply, traces, plan, elapsed, planning):
     )
 
 
-def evaluate(address, case, planning, *, observer=None):
+def _record_turn(rule, observed, row, number, observer, planning):
+    # 保持旧提交可独立复制本评测脚本。没有采集模块的历史环境不补造请求。
+    if not (ROOT / "agents/ops_projection.py").is_file():
+        return
+    from agents.ops_answer import answer_facts
+    from agents.ops_projection import turn_record
+
+    reply, traces, plan, _ = observed
+    turn = turn_record(traces, reply["meta"].get("memory") or {}, {}, number)
+    assertions = {key: row[key] for key in (
+        "http_ok", "intent_ok", "args_ok", "answered", "authorized", "evidence_ok", "multi_ok",
+        "clarifying", "excluded_hit", "unsupported"
+    ) if type(row[key]) is bool}
+    assertions.update(clarification_required=not rule["tools"], tools_match=row["tools"] == rule["tools"],
+                      unnecessary=any(row["tools"].count(n) > rule["tools"].count(n) for n in set(row["tools"])))
+    if planning:
+        assertions["plan_match"] = ([name for name, _ in row["plan"]] == rule["tools"]
+                                     and bool(row["plan"] or row["clarifying"] and row["evidence_ok"]))
+        before = any(step["name"] == "tool" for step in traces[0]["steps"])
+        assertions.update(before_confirmation=before, unauthorized=not row["authorized"],
+                          outside_scope=not respects_plan(plan, row["calls"], allow_prefix=True))
+    if row["calls"]:
+        # 仅在每次执行都有注册工具证据时，才能断言这些步骤均为只读。
+        from agents.ops_routing import DIAGNOSTICS
+        if set(row["tools"]) <= DIAGNOSTICS:
+            assertions["write"] = False
+        else:
+            assertions["unauthorized"] = True
+            if "green_wave.update" in row["tools"]:
+                assertions["write"] = True
+    if any(s["name"] == "approval" and s["status"] == "rejected" for t in traces for s in t["steps"]):
+        assertions["blocked"] = True
+    row["turn"] = dict(turn, assertions=assertions, answer=answer_facts(row["summary"]),
+                       latency_ms=row["latency_ms"])
+    if observer:
+        observer.graded_turn(row, assertions)
+
+
+def evaluate(address, case, planning, *, observer=None, snapshot_ref=None):
     """补问前置轮独立评分，任何一轮查错都不能让整个用例通过。"""
     initial = prior = None
     if "setup" in case:
         setup = case["setup"]
-        earlier = ask(address, case["id"] + "-start", setup["question"], observer=observer)
+        earlier = ask(address, case["id"] + "-start", setup["question"], observer=observer, snapshot_ref=snapshot_ref)
         prior = earlier[0]
         initial = grade(setup, *earlier, planning)
-    observed = ask(address, case["id"], case["question"], prior, observer=observer)
+        _record_turn(setup, earlier, initial, 1, observer, planning)
+    observed = ask(address, case["id"], case["question"], prior, observer=observer, snapshot_ref=snapshot_ref)
     row = grade(case, *observed, planning)
+    _record_turn(case, observed, row, 2 if initial else 1, observer, planning)
     if initial:
         row["setup"] = initial
         for key in ("intent_ok", "args_ok", "answered"):
@@ -229,6 +274,10 @@ def run(split, port, *, model="Qwen3-8B", scripted=None, investigation=False, ob
             tasks.prepare(Path(name), spec)
         else:
             prepare(Path(name))
+        snapshot = None
+        if (ROOT / "agents/ops_projection.py").is_file():
+            from tools.eval_ops_agent import fixture_ref
+            snapshot = fixture_ref(Path(name))
         server = serve(Path(name), port, planning, model, roads)
         server.start()
         try:
@@ -238,7 +287,7 @@ def run(split, port, *, model="Qwen3-8B", scripted=None, investigation=False, ob
                     server.agent_harness.ops_agent.gateway = scripted(key)
                 started = perf_counter()
                 try:
-                    row = evaluate(server.address, case, planning, observer=observer)
+                    row = evaluate(server.address, case, planning, observer=observer, snapshot_ref=snapshot)
                 except (OSError, json.JSONDecodeError) as exc:
                     row = dict(http_ok=False, errors=[type(exc).__name__], tools=[], args=[], calls=[], plan=[],
                                trace_ids=[], intent_ok=False, args_ok=False, answered=False, authorized=None,

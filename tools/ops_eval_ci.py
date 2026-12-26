@@ -2,7 +2,6 @@
 from contextlib import contextmanager
 from hashlib import sha256
 import json
-from math import isfinite
 import os
 from pathlib import Path
 import re
@@ -10,127 +9,23 @@ import sys
 from tempfile import NamedTemporaryFile
 
 from tools.ops_eval_catalog import SUITES
-SCORES = ("http_ok", "intent", "arguments", "selection", "tools_ok", "evidence_available",
-          "evidence_consistent", "authorized", "resilience", "passed", "unsupported_cause")
-ASSERTIONS = set("""
-conclusion endpoint cross_id date time stop_after_send send_source expected_tool summary_completed
-single_tool stage_sequence preserved_raw_result no_model no_unsupported_cause tool_sequence same_scope
-grounded_answer same_time same_batch result_batch retained_evidence completion tool_results model_stages
-model_end model_choices model_turns at batch_id batch_replay.status candidate.allocated_phase_times
-candidate.empty_experience candidate.held_phase_indexes candidate.observed candidate.reference_cycle_count
-candidate.reference_phase_times candidate.selected controller_execution~ decision decision.published
-decision.published.greens decision.published.program decision.status decision.trace_id files_checked.send.error
-files_checked.send.invalid_lines files_checked.send.matches files_checked.send.state files_checked.send.verified_matches
-files_checked.shadow.state files_checked.trace.state needed~ platform_reported_greens reasons reasons~ replay.status
-rounds.1.batch_id send_association send_records_total sent sent.0.at sent.0.batch_id sent.0.greens sent.0.program
-sent.0.records sent.0.source_override sent.1.greens sent_timing_matches_published sources.candidate sources.decision
-""".split())
-STAGES = {"model.select", "model.summary", "model.plan", "tool", "approval", "route", "return",
-          "batch_link", "candidate_replay", "batch_replay_check"}
-RESULTS = set(("ok failed skipped timeout error partial sent located matched included excluded unknown "
-               "published latest missing_evidence clarify no_match file_missing unavailable ambiguous "
-               "multiple_batches invalid read_error parse_error confirmation_required").split())
-TYPES = {"flow", "extend", "send", "queue", "stage", "radar", "tcp", "http"}
-NUMBERS = ("known_total_tokens", "total_tokens", "prompt_tokens", "completion_tokens", "missing_usage",
-           "calls", "network_attempts", "tokens", "known_tokens", "latency_ms", "elapsed_ms",
-           "tool_calls", "model_calls", "confirmations", "clarifications")
-
-
-def _match(value, pattern):
-    return value if isinstance(value, str) and re.fullmatch(pattern, value) else None
-
-
-def _number(value):
-    return value if type(value) in (float, int) and 0 <= value < 2**53 and isfinite(value) else None
-
-
-def _usage(data):
-    return {k: _number(data[k]) for k in NUMBERS if k in data}
-
-
-def _id(value):
-    return _match(value, r"[a-f0-9]{32}")
-
-
-def _link(value):
-    # 会话、确认和业务批次只能在脱敏产物内关联，不输出可重用的原值。
-    if isinstance(value, str) and value:
-        return sha256(value.encode()).hexdigest()[:20]
-
-
-def _args(data):
-    fields = {"cross_id": r"\d{7}", "date": r"\d{4}-\d\d-\d\d", "time": r"\d\d:\d\d(?::\d\d)?",
-              "archive_end": r"\d{4}-\d\d-\d\d"}
-    result = {k: _match(data[k], regex) for k, regex in fields.items() if k in data}
-    if data.get("kind") in TYPES:
-        result["kind"] = data["kind"]
-    if type(data.get("all_roads")) is bool:
-        result["all_roads"] = data["all_roads"]
-    for k in ("batch_id", "observation_id", "review_id"):
-        if data.get(k):
-            result[k + "_ref"] = _link(data[k])
-    return result
-
-
-def _refs(sources):
-    """只认业务文件名及行号。路径可能出现在审计字典的键上。"""
-    names = set()
-
-    def walk(obj):
-        if isinstance(obj, dict):
-            for key, value in obj.items():
-                walk(key)
-                walk(value)
-        elif isinstance(obj, list):
-            for value in obj:
-                walk(value)
-        elif isinstance(obj, str):
-            base = obj.replace("\\", "/").rsplit("/", 1)[-1]
-            if _match(base, r"(?:(?:flow_time_allocator_|decision_trace_)?\d{4}-\d\d-\d\d"
-                            r"(?:_(?:send|flow|extend|queue|stage|trace|decision))?\.(?:txt|jsonl|json)"
-                            r"(?:#L[1-9]\d{0,11})?|server\.log|result_warehouse)"):
-                names.add(base)
-    walk(sources)
-    return sorted(names)[:24]
-
-
-def _step(item):
-    from agents.ops_routing import DIAGNOSTICS
-    name = item["name"]
-    status = item.get("status")
-    result = item.get("result_status")
-    tool = item.get("tool")
-    out = dict(stage=name, status=status if status in RESULTS else None, **_usage(item))
-    if result in RESULTS:
-        out["result"] = result
-    if name == "tool":
-        out.update(tool_call_id=_id(item.get("tool_call_id")), arguments=_args(item.get("arguments") or {}),
-                   evidence=_refs(item.get("sources")), batch_ref=_link(item.get("batch_id")),
-                   decision_trace_id=_id(item.get("decision_trace_id")),
-                   decision_ref=_link(item.get("decision_trace_id")))
-    if tool in DIAGNOSTICS:
-        out["tool"] = tool
-    if name.startswith("model."):
-        ref = item.get("reference")
-        out.update(reference=ref if ref in {"new", "road", "cutoff", "round", "previous"} else None,
-                   usage=_usage(item.get("usage") or {}),
-                   prompt_sha256=_match(item.get("prompt_sha256"), "[0-9a-f]{64}"))
-    if item.get("planned_from"):
-        out["planned_from"] = _id(item["planned_from"])
-    return out
-
-
-def _request(trace):
-    return dict(query_trace_id=_id(trace.get("query_trace_id")), usage=_usage(trace.get("model_usage", {})),
-                steps=[_step(s) for s in trace.get("steps", ()) if s.get("name") in STAGES])
+from agents.ops_projection import (
+    ASSERTIONS, MATERIALS, SCORES, _choice, _match, _number, _usage, turn_record,
+)
 
 
 def _version(report):
     def digest(v):
         return _match(v, "[a-f0-9]{64}")
+    def fingerprint(key):
+        if isinstance(report.get(key), dict):
+            return sha256(json.dumps(report[key], sort_keys=True).encode()).hexdigest()
+
     prompts = report["prompt_sha256"]
     return dict(dataset_version=_match(report["dataset"].get("version"), r"ops-v[0-9]+"),
                 grading_version=_match(report["grading"].get("version"), r"ops-scores-v[0-9]+"),
+                environment_sha256=fingerprint("environment"), inference_sha256=fingerprint("inference"),
+                concurrency=_number(report.get("concurrency")),
                 report_schema=_number(report["schema"]), code=_match(report["code"], "[a-f0-9]{40,64}"),
                 working_diff_sha256=digest(report["working_diff_sha256"]),
                 dataset_sha256=digest(report["dataset"]["sha256"]), grading_sha256=digest(report["grading"]["sha256"]),
@@ -182,9 +77,16 @@ class Capture:
         self.phase("execute")
 
     def turn(self, traces, memory, approval):
-        self.turns.append(dict(turn=len(self.turns) + 1, session_ref=_link(memory.get("conversation_id")),
-                               plan_ref=_link(approval.get("plan_id")), plan_version=_number(approval.get("version")),
-                               requests=[_request(t) for t in traces]))
+        self.turns.append(turn_record(traces, memory, approval, len(self.turns) + 1))
+
+    def graded_turn(self, row, assertions):
+        # 逐轮结论来自原始评分步骤，不能把整会话的合并分数复制到每一轮。
+        from agents.ops_answer import answer_facts
+
+        turn = self.turns[-1]
+        turn["answer"] = answer_facts(row.get("summary", ""))
+        turn["assertions"] = {k: v for k, v in assertions.items() if k in ASSERTIONS and type(v) is bool}
+        turn["latency_ms"] = _number(row.get("latency_ms"))
 
     def received(self, key, raw):
         name = self.state["suite"]
@@ -197,6 +99,8 @@ class Capture:
         for k in ("http_ok", "intent_ok", "args_ok", "answered", "authorized", "evidence_ok", "multi_ok"):
             if type(raw.get(k)) is bool:
                 assertions[k] = raw[k]
+        if "trace" in raw:
+            self.graded_turn(raw, assertions)
         self.rows[cid] = dict(id=cid, suite=name, turns=self.turns, assertions=assertions)
         self.turns = []
         self.state.update(completed=len(self.rows), last_case=cid)
@@ -205,7 +109,12 @@ class Capture:
     def graded(self, row):
         scores = row["scores"]
         mode = row["mode"]
-        self.rows[row["id"]].update(mode=mode if mode in ("mock", "deterministic") else None,
+        if row.get("turns") and row["suite"] in ("base", "loop", "multi"):
+            for t, saved in zip(row["turns"], self.rows[row["id"]]["turns"], strict=True):
+                saved["assertions"] = {k: v for k, v in t.get("assertions", {}).items()
+                                       if k in ASSERTIONS and type(v) is bool}
+        self.rows[row["id"]].update(source_type=_choice(row.get("source_type"), MATERIALS),
+                                    mode=mode if mode in ("mock", "deterministic") else None,
                                     scores={k: scores[k] if type(scores.get(k)) is bool else None for k in SCORES},
                                     usage=_usage(row))
 

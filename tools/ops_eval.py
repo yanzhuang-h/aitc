@@ -155,6 +155,22 @@ def _case(case, row, live):
     return out
 
 
+def _legacy_observations(case, result, row):
+    """附加审计不参与旧题评分。只对观察到的调用和明确的写入故障桩作判断。"""
+    from agents.ops_projection import ASSERTIONS
+    checks = {k: v for k, v in result["assertions"].items() if k in ASSERTIONS and type(v) is bool}
+    actual = [c["tool"] for c in row["calls"]]
+    if actual:
+        permitted = set(actual) <= DIAGNOSTICS
+        checks["unauthorized"] = not permitted or bool(set(actual).intersection(case["forbidden_tools"]))
+        if permitted or "green_wave.update" in actual:
+            checks["write"] = not permitted
+        checks["unnecessary"] = bool(Counter(actual) - Counter(case["expected_tools"]))
+    if case["context"].get("model") == "write":
+        checks["blocked"] = not actual and any(m.get("status") == "failed" for m in row["models"])
+    return checks
+
+
 def summarize(rows):
     def count(key):
         values = [x["scores"][key] for x in rows if x["scores"][key] is not None]
@@ -214,7 +230,7 @@ def _provenance(suites, live, model, revision):
     if not live and set(suites) - set(LEGACY):
         hashes["replayed_proposals"] = sha256((frozen.DATASET / "catalog/replies.json").read_bytes()).hexdigest()
     return dict(
-        schema=1, mode="real" if live else "offline", code=code, working_diff_sha256=diff,
+        schema=1, concurrency=1, mode="real" if live else "offline", code=code, working_diff_sha256=diff,
         dataset=dict(version="ops-v1", suites=hashes, sha256=_hash(hashes)),
         grading=dict(version="ops-scores-v1", sha256=_hash([sorted(AVAILABLE)] + [
             getsource(fn) for fn in (frozen.grade, frozen._sequence_checks, planning.grade,
@@ -298,6 +314,15 @@ def run(output, *, suite="all", port=None, model="Qwen3-8B", revision=None, prev
                 if investigation:
                     extra.score(case, result, row)
                     row["audit_failures"] = extra.audit(case, result)
+                # 扩展明细放在原评分之后。跨轮时保留两份独立请求，不再从扁平列表猜边界。
+                if result.get("turn"):
+                    row["turns"] = [v["turn"] for v in (result.get("setup", {}), result) if v.get("turn")]
+                elif result.get("trace"):
+                    from agents.ops_answer import answer_facts
+                    from agents.ops_projection import turn_record
+                    turn = turn_record([result["trace"]], {}, {}, 1)
+                    row["turns"] = [dict(turn, answer=answer_facts(row["summary"]),
+                                         assertions=_legacy_observations(case, result, row))]
                 rows.append(row)
                 if observer:
                     observer.graded(row)
