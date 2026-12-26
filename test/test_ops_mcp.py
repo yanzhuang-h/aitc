@@ -87,6 +87,12 @@ class StdioPlanTests(unittest.TestCase):
                     approval=dict(plan["data"]["approval"], action="confirm"))
         return handle_conversation(self.agent, body, self.store, "operator")
 
+    def test_reject_unscoped_or_extra_tools_at_startup(self):
+        registry = authorized_diagnostics(self.local, allowed_tools={GENERATED, "query_latest_send"})
+        for invalid in (registry, None):
+            with self.assertRaises(ValueError):
+                create_mcp_server(invalid, plan_scope_provider=Mock())
+
     def test_child_warehouse_confirmation_and_disconnect(self):
         with start_blocking_portal() as portal, portal.wrap_async_context_manager(
             Client(self.params, read_timeout_seconds=10)

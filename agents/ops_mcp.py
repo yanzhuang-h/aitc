@@ -1,6 +1,7 @@
 """只读单口试点。连接由可信宿主建立，查询参数中没有命令、端点或授权信息。"""
 
 import json
+import math
 from functools import partial
 
 from anyio.from_thread import BlockingPortal
@@ -24,7 +25,9 @@ class StdioPlanBackend:
     """宿主在同一个 AnyIO portal 上保持已连接的 MCP Client，退出会话后不重连。"""
 
     def __init__(self, client: Client, portal: BlockingPortal):
-        if not isinstance(client.server, StdioServerParameters) or not client.read_timeout_seconds:
+        timeout = client.read_timeout_seconds
+        if (not isinstance(client.server, StdioServerParameters) or type(timeout) not in (float, int)
+                or not math.isfinite(timeout) or timeout <= 0):
             raise ValueError("需要设置读取超时的 stdio 连接")
         self._client, self._portal = client, portal
 
@@ -34,6 +37,8 @@ class StdioPlanBackend:
         if str(item.uri) != SCOPE_URI:
             raise ValueError("Core 授权目录不匹配")
         fields = json.loads(item.text)
+        if fields["tools"] != [GENERATED] or fields["all_roads"] is not False:
+            raise PermissionError("Core 只读试点授权无效")
         fields["tools"] = frozenset(fields["tools"])
         return plan_scope(ReadScope(**fields))
 
