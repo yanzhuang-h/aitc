@@ -9,7 +9,7 @@ from pathlib import Path
 from time import monotonic
 from urllib import error, parse, request
 
-from app.config_store import CONTROLLER, SCHEDULE, config_path, http_changes, read_lock, transaction
+from app.config_store import CONTROLLER, SCHEDULE, config_path, file_signature, last_sources, read_lock, transaction
 from lib._local_json_store import read_json_object, write_json_object
 from lib.floating_value import FLOATING_VALUE_PATH, replace_floating_value_records
 from lib.road_state import ROAD_STATE_PATH, replace_road_state_config
@@ -81,6 +81,7 @@ class NacosConfigSync:
         }
         self._access_token = None
         self._remote_md5 = None
+        self._checked = {}
         self._stop_event = threading.Event()
         self._thread = None
         self.config_name = "floating-value"
@@ -133,18 +134,35 @@ class NacosConfigSync:
 
     def _check_files(self, previous, files, revision, incoming=None):
         """只认可已提交指纹或双方内容一致的变更，删除不能由轮询悄悄撤销。"""
-        from_http = http_changes()
+        sources = last_sources()
         for name, path in files.items():
-            current = _fingerprint(path)
             recorded = previous and name in previous["files"]
             expected = previous["files"][name] if recorded else None
-            unchanged = current == expected if recorded else name not in from_http
-            if unchanged:
+            if recorded and incoming is None:
+                # 重复轮询只复用本进程已验过且文件身份、大小、修改时间均未变的指纹。
+                try:
+                    signature = file_signature(Path(path))
+                except FileNotFoundError:
+                    signature = None
+                if self._checked.get(name) == (signature, expected):
+                    continue
+            current = _fingerprint(path)
+            origin = sources.get(name, "")
+            protected = origin.startswith("http") or origin == "upgrade:handover"
+            restoring_deletion = protected and current is None and incoming is not None and name in incoming
+            if recorded and current == expected and not restoring_deletion:
+                if incoming is None:
+                    self._checked[name] = (signature, expected)
+                continue
+            if not recorded and not protected:
+                continue
+            # null 周末根本不会写该文件。首次认领可保留本地原件或已登记的删除。
+            if not recorded and incoming is not None and name not in incoming:
                 continue
             if current and incoming and name in incoming:
                 if json.loads(Path(path).read_text(encoding="utf-8-sig")) == incoming[name]:
                     continue
-            source = "http" if name in from_http else "local"
+            source = origin or "local"
             raise ValueError(
                 f"Nacos conflict source={source} file={name} expected={expected} "
                 f"local={current} remote_revision={revision}"
@@ -174,6 +192,7 @@ class NacosConfigSync:
                 "files": {name: _fingerprint(path) for name, path in files.items()},
             }
             write_json_object(config_path(_STATE, _STATE), state)
+        self._checked.clear()
 
     def _revision(self, content):
         # 同一 Data ID 可在不同环境出现。不要在状态文件中存储 URL 或令牌。
@@ -385,7 +404,8 @@ class NacosControllerTimetableSync(NacosConfigSync):
         # 个别坏槽位照旧留空并记录 issues。整份不可用时保留上次快照。
         if _shared() and not any(snapshot["roads"].values()):
             raise ValueError("controller timetable has no usable periods")
-        self._publish(previous, revision, files, lambda: write_json_object(self.path, snapshot))
+        self._publish(previous, revision, files, lambda: write_json_object(self.path, snapshot),
+                      {CONTROLLER: snapshot})
         self._remote_md5 = revisions
         LOGGER.info("Controller timetable synchronized: roads=%s usable_periods=%s issues=%s",
                     len(snapshot["roads"]), sum(map(len, snapshot["roads"].values())), snapshot["issues"])
@@ -433,7 +453,8 @@ class NacosTimeScheduleSync(NacosConfigSync):
         # 清单和其引用的所有变更在锁外拉齐。读回清单只检验本轮是否跨版。
         manifest = validate_time_schedule_manifest(json.loads(content))
         revision = self._revision(content)
-        files = {f"{SCHEDULE}/time_schedule_manifest.json": self.manifest_path}
+        manifest_name = f"{SCHEDULE}/time_schedule_manifest.json"
+        files = {manifest_name: self.manifest_path}
         for road in manifest["items"]:
             for prefix in (WORKDAY_PREFIX, WEEKEND_PREFIX):
                 name = f"{prefix}{road}.json"
@@ -442,10 +463,13 @@ class NacosTimeScheduleSync(NacosConfigSync):
             return False
 
         with read_lock():
-            local = load_time_schedule_manifest(self.manifest_path) if Path(self.manifest_path).exists() else None
+            template = previous is None and last_sources().get(manifest_name) == "install"
+            local = None
+            if not template and Path(self.manifest_path).exists():
+                local = load_time_schedule_manifest(self.manifest_path)
         if local and manifest["version"] < local["version"]:
             raise ValueError(f"Nacos conflict: old manifest version={manifest['version']} local={local['version']}")
-        updates, incoming = {}, {}
+        updates, incoming = {}, {manifest_name: manifest}
         for road, item in manifest["items"].items():
             prior = local and local["items"].get(road)
             if prior and item["version"] < prior["version"]:

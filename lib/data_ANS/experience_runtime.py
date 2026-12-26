@@ -17,7 +17,7 @@ from pathlib import Path
 import threading
 
 from app.config import ExperienceReleaseSettings
-from app.paths import EXPERIENCE_ARTIFACT_DIR, EXPERIENCE_POOL_DIR, LOGS_DIR
+from app.paths import CROSS_INFO_PATH, EXPERIENCE_ARTIFACT_DIR, EXPERIENCE_POOL_DIR, LOGS_DIR
 from lib.intersection_strategy import PLATFORM_PHASE_ROAD_IDS, supports_online_experience_growth
 from lib.platform_flow_coverage import sensor_layout_digest
 from lib.platform_timetable import leading_zero, timetable_periods
@@ -47,8 +47,6 @@ from lib.data_ANS.raw_feedback_normalizer import (
 
 LOGGER = logging.getLogger("ExperiencePoolRuntime")
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
-from app.paths import CROSS_INFO_PATH
-
 LIB_DIR = PROJECT_ROOT / "lib"
 # Persistent pool memory belongs with the deployed model assets. Large daily
 # diagnostics remain under logs_data and can be cleaned independently.

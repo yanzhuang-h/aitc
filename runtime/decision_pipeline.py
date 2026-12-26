@@ -137,7 +137,9 @@ class PeriodicDecisionPipeline(LoggingMixin):
     def _run_locked(self):
         batch_id = uuid4().hex
         if revision := current_id():
-            self._info("aitc.config_batch batch_id=%s config_snapshot_id=%s", batch_id, revision)
+            from app.run_history import experience_id
+            self._info("aitc.config_batch batch_id=%s config_snapshot_id=%s experience_id=%s",
+                       batch_id, revision, experience_id() or "unknown")
         traces = {
             road: DecisionTrace(batch_id=batch_id, intersection_id=road,
                                 control_policy=type(self.control_policy).__name__)

@@ -70,6 +70,9 @@ def _commit_table_and_manifest(table, runtime_path, manifest_path, manifest):
     _write_json_atomic(runtime_path, table)
     _write_json_atomic(manifest_path, manifest)
     os.remove(pending_path)
+    if os.environ.get("AITC_CONFIG_ROOT"):
+        from app.run_history import published
+        published(runtime_path, manifest_path)
 
 
 def _load_json(path, default=None):

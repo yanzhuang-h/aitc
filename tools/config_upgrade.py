@@ -331,7 +331,7 @@ def handover(version, shared):
     if _inventory(dest) != files:
         raise ValueError("切换复核失败，保留所有来源和副本")
     source = "install" if root == version and not active and not plan["pid"] else "upgrade:handover"
-    event["snapshot"] = config_store.snapshot(dest, shared, source)
+    event["snapshot"] = config_store.snapshot(dest, shared, source, deleted=plan["before"].keys() - files.keys())
     _save(journal, dict(event, status="starting"))
     print(f"启动前核对 {len(files)} 项，预检后新增、修改或删除 {len(changes)} 项，记录 {journal}")
     return event

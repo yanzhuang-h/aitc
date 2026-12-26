@@ -3,7 +3,6 @@ import copy
 import json
 import logging
 import os
-from app import config_store
 import sys
 import tempfile
 import threading
@@ -15,6 +14,7 @@ from chinese_calendar import is_workday
 if __name__ == "__main__" and not __package__:
     sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+from app import config_store
 from infra.logging import decision_batch_id
 from lib.intersection_strategy import uses_platform_phase_timing
 
@@ -414,30 +414,30 @@ def update_floating_value(
     allow_create_intersection=False,
     check_rules=True,
 ):
-    normalized = _normalize_floating_update_payload(payload)
-    rule_check = (
-        _check_floating_update_rules(normalized)
-        if check_rules
-        else {"passed": True, "issues": [], "plan_rules": None}
-    )
-
-    if not rule_check["passed"]:
-        return {
-            "status": "error",
-            "saved": False,
-            "dry_run": dry_run,
-            "reason": "; ".join(rule_check["issues"]),
-            "cross_id": normalized["cross_id"],
-            "change_id": normalized["change_id"],
-            "is_work_day": normalized["day_key"],
-            "time_during_start": normalized["start_slot"],
-            "time_during_end": normalized["end_slot"],
-            "slot_count": len(normalized["slots"]),
-            "phase_offsets": normalized["offsets"],
-            "rule_check": rule_check,
-        }
-
     with config_store.mutation("http.floating", dry_run), _write_lock:
+        normalized = _normalize_floating_update_payload(payload)
+        rule_check = (
+            _check_floating_update_rules(normalized)
+            if check_rules
+            else {"passed": True, "issues": [], "plan_rules": None}
+        )
+
+        if not rule_check["passed"]:
+            return {
+                "status": "error",
+                "saved": False,
+                "dry_run": dry_run,
+                "reason": "; ".join(rule_check["issues"]),
+                "cross_id": normalized["cross_id"],
+                "change_id": normalized["change_id"],
+                "is_work_day": normalized["day_key"],
+                "time_during_start": normalized["start_slot"],
+                "time_during_end": normalized["end_slot"],
+                "slot_count": len(normalized["slots"]),
+                "phase_offsets": normalized["offsets"],
+                "rule_check": rule_check,
+            }
+
         data = _read_floating_value_uncached(path)
         _validate_stored_records(data, check_rules=False)
         record = {

@@ -63,3 +63,63 @@ class ConfigTransactions(TestCase):
         self.cross.unlink()
         self.assertFalse(cross.delete_cross_info("1")["saved"])
         self.assertFalse(self.cross.exists())
+
+    def test_pointer_failure_before_and_after_replace_restores_event_and_business_files(self):
+        history = self.data / "config_versions"
+        pointer, events = history / "active.json", history / "events.jsonl"
+        files = [self.cross, self.code, pointer, events]
+        original = [p.read_bytes() for p in files]
+        atomic = store._atomic
+        for after in (False, True):
+            injected = False
+
+            def fail(path, data):
+                nonlocal injected
+                if path == pointer and not injected:
+                    injected = True
+                    if after:
+                        atomic(path, data)
+                    raise OSError("pointer fsync failed")
+                atomic(path, data)
+
+            with self.subTest(after_replace=after), patch.object(store, "_atomic", fail):
+                result = cross.delete_cross_info("1")
+                self.assertTrue(injected)
+                self.assertFalse(result["saved"])
+                self.assertEqual(original, [p.read_bytes() for p in files])
+                self.assertFalse((history / "pending.json").exists())
+        self.assertTrue(cross.delete_cross_info("1")["saved"])
+        self.assertEqual(len(events.read_bytes().splitlines()), 2)
+
+    def test_crash_between_event_append_and_pointer_publish(self):
+        history = self.data / "config_versions"
+        events = history / "events.jsonl"
+        committed = events.read_bytes()
+        (history / "pending.json").write_text(json.dumps({"before": self.first}))
+        self.cross.write_text("{}")
+        with events.open("ab") as stream:
+            stream.write(b'{"id": "uncommitted"}\n')
+        store.recover(self.root, self.data)
+        self.assertEqual(events.read_bytes(), committed)
+        self.assertIn("1", json.loads(self.cross.read_bytes()))
+        self.assertTrue(cross.delete_cross_info("1")["saved"])
+
+    def test_capture_reuses_only_unchanged_files_in_same_transaction(self):
+        before = store._capture(self.root, self.data)
+        self.cross.write_text('{"2": {}, "3": {}}')
+        with patch.object(Path, "read_bytes", autospec=True, side_effect=Path.read_bytes) as read:
+            after = store._capture(self.root, self.data, before=before)
+        read.assert_called_once_with(self.cross)
+        self.assertNotEqual(before[0], after[0])
+        self.assertEqual(after[0], store._capture(self.root, self.data)[0])
+
+    def test_recovery_keeps_committed_event_and_files_if_journal_cleanup_was_interrupted(self):
+        history = self.data / "config_versions"
+        self.assertTrue(cross.delete_cross_info("1")["saved"])
+        latest = store.current_id()
+        records = (history / "events.jsonl").read_bytes()
+        (history / "pending.json").write_text(json.dumps({"before": self.first}))
+        store.recover(self.root, self.data)
+        self.assertEqual(store.current_id(), latest)
+        self.assertEqual((history / "events.jsonl").read_bytes(), records)
+        self.assertNotIn("1", json.loads(self.cross.read_bytes()))

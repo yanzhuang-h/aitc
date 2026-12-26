@@ -61,11 +61,9 @@ VALID_PILOT_MODES = frozenset({"legacy", "shadow", "new"})
 DIRECTIONS = ("U", "D", "L", "R", "UTL", "DTL", "LTL", "RTL")
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
-from app.paths import CROSS_INFO_PATH
-
 LIB_DIR = PROJECT_ROOT / "lib"
+from app.paths import CROSS_INFO_PATH, EXPERIENCE_POOL_DIR, SHADOW_LOG_DIR
 DEFAULT_CROSS_INFO_PATH = CROSS_INFO_PATH
-from app.paths import EXPERIENCE_POOL_DIR, SHADOW_LOG_DIR
 from lib.data_ANS.experience_reader import (
     _JSON_CACHE, _CACHE_LOCK, load_json_cached as _load_json_cached,
     load_experience_table, runtime_experience_path,

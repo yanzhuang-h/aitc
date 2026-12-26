@@ -110,9 +110,8 @@ def list_road_infos(full=False):
 def validate_and_save_road_info(payload, dry_run=False):
     try:
         cross_id = _normalize_cross_id(payload)
-        road_info = _normalize_road_info(payload)
-
         with config_store.mutation("http.road_info_functions", dry_run), _write_lock:
+            road_info = _normalize_road_info(payload)
             data = read_json_object(ROAD_INFO_PATH)
             operation = "updated" if cross_id in data else "created"
             if not dry_run:
@@ -137,9 +136,8 @@ def validate_and_save_road_info(payload, dry_run=False):
 def add_road_info(payload):
     try:
         cross_id = _normalize_cross_id(payload)
-        road_info = _normalize_road_info(payload)
-
         with config_store.mutation("http.road_info_functions", False), _write_lock:
+            road_info = _normalize_road_info(payload)
             data = read_json_object(ROAD_INFO_PATH)
             if cross_id in data:
                 raise ValueError(f"Cross_id {cross_id} already exists")
@@ -154,9 +152,8 @@ def add_road_info(payload):
 def update_road_info(payload):
     try:
         cross_id = _normalize_cross_id(payload)
-        road_info = _normalize_road_info(payload)
-
         with config_store.mutation("http.road_info_functions", False), _write_lock:
+            road_info = _normalize_road_info(payload)
             data = read_json_object(ROAD_INFO_PATH)
             if cross_id not in data:
                 raise ValueError(f"Cross_id {cross_id} does not exist")

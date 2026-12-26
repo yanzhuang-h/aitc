@@ -19,9 +19,8 @@ def setup_logging():
     logger = logging.getLogger()
     logger.setLevel(logging.INFO)
     formatter = logging.Formatter("%(asctime)s - %(levelname)s - %(name)s - %(message)s")
-    handlers = [logging.handlers.TimedRotatingFileHandler(
-        "server.log", when="midnight", backupCount=7, encoding="utf-8",
-    )]
+    from app.run_history import log_handler
+    handlers = [log_handler()]
     if sys.stderr.isatty():
         console = logging.StreamHandler()
         console.addFilter(lambda record: not getattr(record, "aitc_decision_trace", False))
@@ -48,7 +47,12 @@ def main():
 
     # 注册信号处理函数，确保在接收到 SIGINT 信号时能够优雅地停止服务器
     signal.signal(signal.SIGINT, stop_server)
-    application.run()
+    from app import run_history
+    run_history.record()
+    try:
+        application.run()
+    finally:
+        run_history.record(stopped=True)
 
 
 if __name__ == "__main__":

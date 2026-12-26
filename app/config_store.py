@@ -60,6 +60,15 @@ def _paths(root, data_root):
         yield str(path.relative_to(root)), path
 
 
+def _validate_required(name, data):
+    try:
+        value = json.loads(data)
+    except ValueError as exc:
+        raise ValueError(f"必要配置不可读 {name}") from exc
+    if not isinstance(value, list if name == "lib/floating_value.json" else dict):
+        raise ValueError(f"配置结构异常 {name}")
+
+
 def validate(root):
     root = Path(root)
     for name in REQUIRED:
@@ -67,11 +76,9 @@ def validate(root):
         if path.resolve() != path.absolute():
             raise ValueError(f"配置路径包含链接 {name}")
         try:
-            value = json.loads(path.read_bytes())
-        except (OSError, ValueError) as exc:
+            _validate_required(name, path.read_bytes())
+        except OSError as exc:
             raise ValueError(f"必要配置不可读 {name}") from exc
-        if not isinstance(value, list if name == "lib/floating_value.json" else dict):
-            raise ValueError(f"配置结构异常 {name}")
 
 
 def _atomic(path, data):
@@ -96,12 +103,31 @@ def _digest(data):
     return hashlib.sha256(data).hexdigest()
 
 
-def _capture(root, data_root):
-    validate(root)
-    contents = {name: path.read_bytes() for name, path in _paths(root, data_root)}
-    hashes = {name: _digest(data) for name, data in contents.items()}
+def file_signature(path):
+    st = path.stat()
+    return st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns
+
+
+def _capture(root, data_root, *, before=None):
+    # 仅在同一次独占事务内复用未变化的原件。新事务仍重新核验磁盘数据。
+    contents, hashes, signatures = {}, {}, {}
+    for name, path in _paths(root, data_root):
+        signature = file_signature(path)
+        signatures[name] = signature
+        if before and before[3].get(name) == signature:
+            contents[name], hashes[name] = before[2][name], before[1][name]
+            continue
+        data = path.read_bytes()
+        if file_signature(path) != signature:
+            raise ValueError(f"读取时配置已改变 {name}")
+        if name in REQUIRED:
+            _validate_required(name, data)
+        contents[name], hashes[name] = data, _digest(data)
+    missing = set(REQUIRED) - contents.keys()
+    if missing:
+        raise ValueError(f"必要配置不可读 {sorted(missing)}")
     key = _digest(json.dumps(hashes, sort_keys=True).encode())
-    return key, hashes, contents
+    return key, hashes, contents, signatures
 
 
 def _previous(history):
@@ -109,8 +135,30 @@ def _previous(history):
     return json.loads(pointer.read_bytes()) if pointer.exists() else {}
 
 
-def _record(history, capture, source, *, force=False):
-    version, hashes, contents = capture
+def _truncate_events(history, offset):
+    """仅丢弃指针未确认的尾部，不能以补零掩盖历史短缺。"""
+    events = history / "events.jsonl"
+    if offset is None or (not events.exists() and offset == 0):
+        return
+    with events.open("r+b") as out:
+        size = out.seek(0, os.SEEK_END)
+        if size < offset:
+            raise ValueError("配置事件缺失，拒绝继续写入")
+        if size > offset:
+            out.truncate(offset)
+            out.flush()
+            os.fsync(out.fileno())
+
+
+def _record(history, capture, source, *, force=False, deleted=()):
+    version, hashes, contents, _ = capture
+    deleted = set(deleted)
+    for name in deleted:
+        path = Path(name)
+        if name in hashes or (name not in FILES and not (
+            str(path.parent) == SCHEDULE and path.suffix == ".json" and str(path) == name
+        )):
+            raise ValueError(f"无效配置删除记录 {name}")
     prior = _previous(history)
     previous = prior.get("files", {})
     if not force and prior.get("id") == version:
@@ -122,7 +170,7 @@ def _record(history, capture, source, *, force=False):
             for name, data in contents.items():
                 path = stage / "files" / name
                 old = history / prior.get("id", "") / "files" / name
-                if previous.get(name) == hashes[name] and old.is_file() and _digest(old.read_bytes()) == hashes[name]:
+                if previous.get(name) == hashes[name] and old.is_file() and old.read_bytes() == data:
                     path.parent.mkdir(parents=True, exist_ok=True)
                     os.link(old, path)
                 else:
@@ -134,17 +182,36 @@ def _record(history, capture, source, *, force=False):
                 shutil.rmtree(stage)
     elif any(_digest((dest / "files" / name).read_bytes()) != sha for name, sha in hashes.items()):
         raise ValueError("已有配置快照损坏")
-    changes = sorted(k for k in previous.keys() | hashes.keys() if previous.get(k) != hashes.get(k))
-    sources = prior.get("sources", {})
+    deleted.update(previous.keys() - hashes.keys())
+    changes = sorted(deleted | {k for k in hashes if previous.get(k) != hashes[k]})
+    sources = dict(prior.get("sources", {}))
     sources.update(dict.fromkeys(changes, source))
     event = dict(schema=1, id=version, previous=prior.get("id"), at_ns=time.time_ns(),
-                 source=source, changed=changes, deleted=sorted(previous.keys() - hashes.keys()),
-                 pid=os.getpid())
-    with (history / "events.jsonl").open("ab") as out:
-        out.write(json.dumps(event).encode() + b"\n")
-        out.flush()
-        os.fsync(out.fileno())
-    _atomic(history / "active.json", json.dumps(dict(event, files=hashes, sources=sources)).encode())
+                 source=source, changed=changes, deleted=sorted(deleted), pid=os.getpid())
+    # active 是唯一提交点。保存已提交尾偏移，便于进程在事件落盘后被中断时恢复。
+    events = history / "events.jsonl"
+    pointer = history / "active.json"
+    old = pointer.read_bytes() if prior else None
+    offset = prior.get("events_end", events.stat().st_size if events.exists() else 0)
+    _truncate_events(history, offset)
+    try:
+        with events.open("ab") as out:
+            out.write(json.dumps(event).encode() + b"\n")
+            out.flush()
+            os.fsync(out.fileno())
+            active = dict(event, files=hashes, sources=sources, events_end=out.tell())
+        _atomic(pointer, json.dumps(active).encode())
+    except BaseException:
+        # os.replace 成功后的目录 fsync 也可能失败。先恢复指针，再撤掉未提交事件。
+        try:
+            if old is None:
+                pointer.unlink(missing_ok=True)
+            elif pointer.read_bytes() != old:
+                _atomic(pointer, old)
+        finally:
+            if (pointer.read_bytes() if pointer.exists() else None) == old:
+                _truncate_events(history, offset)
+        raise
     return version
 
 
@@ -176,13 +243,13 @@ def _lock(history, write):
             _local.held = None
 
 
-def snapshot(root, data_root, source):
+def snapshot(root, data_root, source, *, deleted=()):
     root, data_root = Path(root).absolute(), Path(data_root).absolute()
     history = data_root / "config_versions"
     with _lock(history, True):
         if (history / "pending.json").exists():
             raise RuntimeError("配置写入未闭合，请先恢复")
-        return _record(history, _capture(root, data_root), source, force=True)
+        return _record(history, _capture(root, data_root), source, force=True, deleted=deleted)
 
 
 @contextlib.contextmanager
@@ -226,7 +293,9 @@ def recover(root, data_root):
     with _lock(history, True):
         pending = history / "pending.json"
         if pending.exists():
-            _restore(Path(root), Path(data_root), history, _previous(history)["id"])
+            active = _previous(history)
+            _truncate_events(history, active.get("events_end"))
+            _restore(Path(root), Path(data_root), history, active["id"])
             pending.unlink()
 
 
@@ -253,8 +322,11 @@ def transaction(source):
         _local.writing = True
         try:
             yield
-            _record(history, _capture(root, data_root), source)
+            _record(history, _capture(root, data_root, before=before), source)
         except BaseException:
+            # 恢复指针也失败时保留 pending，禁止在新指针下回写旧数据。
+            if _previous(history).get("id") != version:
+                raise
             if bounds is not None:
                 with phase._config_lock:
                     phase.intersection_result_config = bounds
@@ -271,5 +343,9 @@ def mutation(source, dry_run):
     return read_lock() if dry_run else transaction(source)
 
 
+def last_sources():
+    return _previous(_history()).get("sources", {})
+
+
 def http_changes():
-    return {k for k, v in _previous(_history()).get("sources", {}).items() if v.startswith("http")}
+    return {k for k, v in last_sources().items() if v.startswith("http")}

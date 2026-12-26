@@ -104,6 +104,12 @@ def get_intersection_result_config():
 
 
 def replace_intersection_result_config(data, path=INTERSECTION_CONFIG_PATH):
+    from app.config_store import transaction
+    with transaction("local.bounds"):
+        return _replace_intersection_result_config(data, path)
+
+
+def _replace_intersection_result_config(data, path):
     global intersection_result_config
 
     normalized = validate_intersection_result_config(data)

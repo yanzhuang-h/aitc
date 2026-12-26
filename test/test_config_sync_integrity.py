@@ -8,10 +8,12 @@ from unittest import TestCase
 from unittest.mock import patch
 from urllib.error import HTTPError
 
+import phase_check
 from app import config_store, paths
 from lib import config_api, floating_value, schedule_functions
 from lib.nacos_config_sync import (
-    NacosConfigSync, NacosControllerTimetableSync, NacosTimeScheduleSync,
+    NacosConfigSync, NacosControllerTimetableSync, NacosIntersectionResultConfigSync,
+    NacosRoadStateSync, NacosTimeScheduleSync,
 )
 from time_schedule import nacos_schedule_config as schedules
 
@@ -196,6 +198,7 @@ class ConfigSyncIntegrityTests(TestCase):
             self.assertFalse(sync.sync_once())
 
     def test_controller_keeps_snapshot_for_invalid_or_torn_pair(self):
+        config_store.snapshot(self.root, self.root.parent, "install")
         path = self.root.parent / "datahub/runtime/controller_timetable.json"
         sync = NacosControllerTimetableSync(path)
         plans = reply({"81": {"1": [{"seqNo": "1", "stageNo": "101", "stageTime": "36"}]}})
@@ -220,3 +223,80 @@ class ConfigSyncIntegrityTests(TestCase):
         for call in request.call_args_list:
             if call.kwargs.get("method") == "POST":
                 self.assertTrue(call.args[0].endswith("/auth/user/login"))
+
+    def test_handover_preserves_old_http_write_and_preflight_deletion(self):
+        path = self.root / "lib/floating_value.json"
+        records = [{"Cross_id": "81", "Change_id": "1", "IS_work_day": "yes",
+                    "time_during_start": "08:00", "time_during_end": "09:00", "phase_offsets": [4]}]
+        path.write_text(json.dumps(records))
+        removed = self.workday.relative_to(self.root).as_posix()
+        config_store.snapshot(self.root, self.root.parent, "upgrade:handover", deleted=[removed])
+        sync = NacosConfigSync(path)
+        with patch.object(sync, "_get_config", return_value=reply([])):
+            with self.assertRaisesRegex(ValueError, "source=upgrade:handover"):
+                sync.sync_once()
+        self.assertEqual(json.loads(path.read_bytes()), records)
+        with patch.object(sync, "_get_config", return_value=reply(records)):
+            self.assertTrue(sync.sync_once())
+        with self.assertRaisesRegex(ValueError, "source=upgrade:handover"):
+            self.poll(self.task())
+        self.assertFalse(self.workday.exists())
+        self.assertFalse(self.manifest.exists())
+
+    def test_install_can_replace_templates_including_same_version_schedule(self):
+        self.manifest.write_text(json.dumps(manifest()))
+        self.workday.write_text(json.dumps(item("81", 80)["workday"]))
+        config_store.snapshot(self.root, self.root.parent, "install")
+        self.assertTrue(self.poll(self.task()))
+        self.assertEqual(json.loads(self.workday.read_bytes()), item("81")["workday"])
+        sync = NacosConfigSync(self.root / "lib/floating_value.json")
+        with patch.object(sync, "_get_config", return_value=reply([])):
+            self.assertTrue(sync.sync_once())
+            self.assertFalse(sync.sync_once())
+
+    def test_repeat_poll_reuses_verified_digests_and_detects_same_length_replacement(self):
+        sync = self.task()
+        self.poll(sync)
+        self.assertFalse(self.poll(sync))
+        with patch("lib.nacos_config_sync._fingerprint", side_effect=AssertionError("unchanged file read")):
+            self.assertFalse(self.poll(sync))
+        original = self.workday.read_bytes()
+        old_stat = self.workday.stat()
+        other = self.folder / "other.tmp"
+        other.write_bytes(original.replace(b"30", b"39", 1))
+        os.utime(other, ns=(old_stat.st_atime_ns, old_stat.st_mtime_ns))
+        os.replace(other, self.workday)
+        with self.assertRaisesRegex(ValueError, "Nacos conflict"):
+            self.poll(sync)
+
+    def test_install_syncs_phase_and_road_state_after_validation(self):
+        config_store.snapshot(self.root, self.root.parent, "install")
+        phase = NacosIntersectionResultConfigSync(self.root / "intersection_result_config.json")
+        limits = {"81": {"1": {"0": [10, 60]}}}
+        with patch.object(phase_check, "intersection_result_config", {}):
+            with patch.object(phase, "_get_config", return_value=reply(limits)):
+                self.assertTrue(phase.sync_once())
+                self.assertEqual(phase_check.get_intersection_result_config(), limits)
+            with patch.object(phase, "_get_config", return_value=reply({})), self.assertRaises(ValueError):
+                phase.sync_once()
+            self.assertEqual(phase_check.get_intersection_result_config(), limits)
+            self.assertEqual(json.loads(phase.path.read_bytes()), limits)
+        road = NacosRoadStateSync(self.root / "lib/road_state.json")
+        state = {"81": [{"Start_time": "08:00", "end_time": "09:00", "zhuangtai": 1, "enabled": True}]}
+        with patch("lib.road_state._load_road_info", return_value={"81": {"1": {}}}):
+            with patch.object(road, "_get_config", return_value=reply(state)):
+                self.assertTrue(road.sync_once())
+            with patch.object(road, "_get_config", return_value=reply({"82": []})), self.assertRaises(ValueError):
+                road.sync_once()
+        self.assertEqual(json.loads(road.path.read_bytes()), state)
+
+    def test_handover_weekend_tombstone_survives_null_then_nonnull_revision(self):
+        removed = self.weekend.relative_to(self.root).as_posix()
+        config_store.snapshot(self.root, self.root.parent, "upgrade:handover", deleted=[removed])
+        self.docs["time_schedule_81.json"] = reply(item("81", weekend=False))
+        self.assertTrue(self.poll(self.task()))
+        self.docs[None] = reply(manifest(2))
+        self.docs["time_schedule_81.json"] = reply(item("81"))
+        with self.assertRaisesRegex(ValueError, "source=upgrade:handover"):
+            self.poll(self.task())
+        self.assertFalse(self.weekend.exists())
