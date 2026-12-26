@@ -184,7 +184,7 @@ class DataQueryTools:
             return self._error(str(error))
 
     @classmethod
-    def register_diagnostics(cls, registry, service=None, *, backend: OpsReadBackend | None = None):
+    def register_diagnostics(cls, registry, service=None, *, backend: OpsReadBackend | ToolRegistry | None = None):
         """HTTP 和只读 MCP 共用。远端查询只绑定诊断契约，不导入远端其他工具。"""
         register_observations(registry, service, backend=backend)
         for name, description in cls.ROUND_TOOLS.items():

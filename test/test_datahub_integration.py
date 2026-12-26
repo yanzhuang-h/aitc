@@ -87,7 +87,7 @@ class DataHubIntegrationTest(unittest.TestCase):
                 enable_experience_pool_scheduler=False,
                 traffic_memory=TrafficMemorySettings(memory_window=2, datahub_event_limit=4),
             )
-            with patch("runtime.application.OpenAICompatibleLLMClient.list_models") as models:
+            with patch("models.OpenAICompatibleLLMClient.list_models") as models:
                 app = create_application(settings=settings)
                 try:
                     hub = app.datahub

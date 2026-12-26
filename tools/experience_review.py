@@ -472,7 +472,7 @@ def main(argv=None):
 
     if any(key in os.environ for key in _paths(shared)):
         raise ValueError("存在外部经验路径覆盖，请核对环境")
-    settings = RuntimeSettings.from_environment().validate()
+    settings = RuntimeSettings.from_environment(core_only=True).validate_core()
     for key, path in _paths(shared).items():
         if os.environ.get(key) and (ROOT / os.environ[key]).resolve() != path:
             raise ValueError(f"版本 .env 指定了其他经验路径，请核对 {key}")

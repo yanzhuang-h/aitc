@@ -54,7 +54,7 @@ def composed_application(*, llm_enabled=False, llm_required=False):
 class ExpertIntegrationTest(unittest.TestCase):
     def test_composed_experts_read_shared_protocol_observations_without_llm_or_plan(self):
         with patch("time.time", return_value=FIXED_TIME), patch(
-            "runtime.application.OpenAICompatibleLLMClient._open_json",
+            "models.OpenAICompatibleLLMClient._open_json",
             side_effect=AssertionError("expert extraction must not request an LLM"),
         ) as llm, composed_application() as app:
             self.assertEqual(set(app.experts), {"video", "radar", "internet", "ev"})

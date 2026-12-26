@@ -21,7 +21,7 @@ ROUND = dict(ROAD, date="2026-11-25", time="08:00")
 
 class OpsBackendTests(unittest.TestCase):
     def test_read_backend_receives_only_registered_diagnostic_calls(self):
-        backend = Mock()
+        backend = Mock(spec=ToolRegistry)
         backend.invoke.return_value = ToolResponse.ok(
             "无匹配", dict(ROAD, status="no_match"), meta={"approval": "not_trusted"},
         ).to_dict()
@@ -63,7 +63,7 @@ class OpsBackendTests(unittest.TestCase):
         self.assertEqual(json.loads(result.content[0].text)["data"], reply["data"])
 
     def test_backend_failure_never_falls_back_to_local_files_or_warehouse(self):
-        backend, local = Mock(), Mock()
+        backend, local = Mock(spec=ToolRegistry), Mock()
         agent = AgentHarness(query_service=local, ops_backend=backend)
         backend.invoke.side_effect = [TimeoutError("secret"), {}, {"status": "ok", "summary": "secret"}]
         for _ in range(3):

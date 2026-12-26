@@ -323,7 +323,7 @@ def run_worker(options, mode):
         def now(cls, tz=None):
             return cls.fromtimestamp(now[0], tz)
 
-    settings = RuntimeSettings.from_environment().validate()
+    settings = RuntimeSettings.from_environment(core_only=True).validate_core()
     configuration_files, missing_files = _configuration_at_start(settings, daily=daily)
     settings = replace(settings, runtime_data_dir=root/'history', runtime_output_dir=root/'output',
                        persist_runtime_data=not daily,
@@ -415,7 +415,7 @@ def run_worker(options, mode):
                   'capture_provenance': 'indexed_day' if daily else 'operator_supplied_local_capture',
                   'configuration_files_at_start': configuration_files,
                   'missing_configuration_files_at_start': missing_files,
-                  'model_provider': settings.model_settings.effective_provider,
+                  'model_provider': 'disabled',
                   'sources': sources, 'rounds': rounds, 'ingested_records': cursor,
                   'records_after_last_round': after if daily else len(records) - cursor, 'prediction_dir': options['prediction_dir'],
                   'model_metrics': summarize_model_attempts(()), 'safety_gaps': [{'intersection_id': road, 'program_id': program, 'missing_rule': rule}

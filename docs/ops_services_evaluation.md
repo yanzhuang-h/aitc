@@ -19,6 +19,7 @@ flowchart LR
     main -->|理解和规划| model[Model Service / Qwen]
     loop -->|条件追查| model
     subgraph Core[AITC Core Service]
+        traffic[单口试算与绿波业务 HTTP] --> handlers[Core 确定性处理器]
         ingest[接收与 DataHub] --> dispatch[单口与协调策略]
         dispatch --> safety[安全复检] --> warehouse[结果仓] --> tcp[TCP 发送]
         queries[业务查询层] --> warehouse
@@ -40,6 +41,19 @@ flowchart LR
 
 确认请求和修改示例见[交互协议](ops_investigation.md)。[LangChain HITL](https://docs.langchain.com/oss/python/langchain/human-in-the-loop) 支持在工具调用前中断。本项目确认的是整份调查计划，还要核验宿主会话、轮次、版本和到期时间。继续用一次确认加原子认领，不为每个只读步骤暂停。无额外显式 LangGraph 状态图。
 
+### 第 3 阶段的装配边界
+
+| 调用场景 | 直接依赖与失败语义 |
+| --- | --- |
+| `Server_AITC.py` 整包启动 | `runtime.application.create_application` 先校验 Core，装配 DataHub、结果仓、业务服务，再尝试加载模型和 Agent。只关模型仍保留可用的显式查询。Agent 缺失时对应请求返回 503。单独的严格就绪检查仍要求已启用且设为必需的模型可用 |
+| 单口试算和绿波 | `runtime/http_server.py` 使用 `app/core/traffic_handlers.py`。旧 Harness 的同名意图调用同一组处理方法。管理入口保留原有请求方法、参数和跨域限制。总控和只读 MCP 不增加写工具 |
+| 预检、启动前检查和回放 | `RuntimeSettings.from_environment(core_only=True).validate_core()` 跳过模型参数解析。回放不构造 Agent 和模型。启动脚本预检通过后仍由原入口装配整包。错误的业务配置仍须阻止启动 |
+| 运行时和安装时 | 整包安装仍由 `tools/update_env.sh` 检查完整依赖，包括 MCP。独立精简安装包、独立网络授权和隔离部署仍待后续验收 |
+
+仓库根与发布版本根由 `app.paths.PROJECT_ROOT` 按代码文件位置解析。页面位于版本根的 `web/`，Prompt 和 Skill 位于 `agents/`，不从进程工作目录查找。模型服务的工作目录和环境见 [Qwen 服务说明](../infra/model/qwen/README.md)。`AITC_CONFIG_ROOT` 是外置配置根，未设置时用版本内基准。`AITC_DATA_ROOT` 是实例可写的数据根，启用外置配置时须与配置根及版本根分开。日包回放使用隔离副本，缺档保持缺口。
+
+`tools/release.py` 收集 app、agents、runtime 等现有目录，保留入口包装器和两份运行时 Markdown。旧 `setup_lib.py` 仅处理 time_schedule 且会移除对应源文件，不在开发树运行。三个旧 lib 模块名仍引用各自对应的新模块对象。评测入口、数据、计分及版本指纹规则保持原位。
+
 ### 面向独立部署
 
 Core 可以按已验证的宿主身份向现有 MCP 适配器提供最小工具集。以下示例使用 Core 当前在用的查询层。
@@ -53,8 +67,9 @@ server = create_mcp_server(registry)
 ~~~
 
 1. 目前 Agent 在进程内用本地 Python 工具。单独启动 stdio Server 有自己的缓存，不能读到另一个进程的结果仓。进程内 SDK 测试覆盖了注入同一仓库、发现、调用、拒绝和断开。
-2. 独立部署时先在持仓进程挂载受认证的 MCP 服务。给 Agent 实现 OpsReadBackend.invoke 的 MCP Client 适配器，固定允许的服务、工具、版本、最小范围和超时，远端失败不能回读 Agent 机器上的同名日志。跨进程还需校验路口与时间权限、撤权、连接中断和审计关联。当前未开放网络监听或实现通用 MCP Client。
-3. Agent 自有工具和其他服务的工具各自登记。外部发现结果不能自动进入主控白名单。Agent 只保留调查所需的摘要和引用，运行数据继续留在 Core。
+2. 需要按 Core 授权核实时，宿主注入提供 `scope()` 与 `invoke_scoped(..., expected_scope=...)` 的后端。目录由该主体实际访问的数据源给出，`ReadScope` 包括来源标识、有效配置修订、路口编号及名称、工具子集和全量许可。来源需区分不同档案和实例，修订必须随有效快照变化，不能以当前本地配置补缺。计划仅绑定摘要，摘要本身不授予权限。确认重建、逐次执行、服务端读取前和返回前复查，不符时停止。已查证的结果保留，换源后不得沿用旧指代。普通进程内 ToolRegistry 仅用于可信本地集成。
+3. `ScopedDiagnostics` 是宿主绑定注册表与授权提供方的进程内实现。后续 MCP Client 和持仓进程的服务端需要认证连接、绑定用户、校验时间范围，处理断连、取消、超时和审计。旧 MCP stdio 和 HTTP 契约未改。没有通用 MCP Client 或新增网络监听。
+4. Agent 自有工具和其他服务的工具各自登记。外部发现结果不能自动进入主控白名单。Agent 只保留调查所需的摘要和引用，运行数据继续留在 Core。
 
 ### 专家接口
 

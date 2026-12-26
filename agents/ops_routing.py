@@ -22,6 +22,7 @@ class QueryTurn:
     """宿主独享本次查证的定位信息，生命周期到本轮会话提交为止。"""
 
     trace_id: str = ""
+    scope_ref: str | None = None
     route: dict = field(default_factory=dict)
     tool: str | None = None
     arguments: dict = field(default_factory=dict)
