@@ -8,7 +8,7 @@
 
 - **周期配时独立运行，总控只读**。周期计算不依赖模型。新绿波、区域建议和冲突仲裁在本批结果入仓后作对照，无法改变已发布结果或发送许可。既有协调逻辑仍在入仓前执行。
 - **通州平台路口统一到 99 个、单路口粒度**。灰度、方向底数、候选生成均按路口生效，不再以 19/49 批次作为代码逻辑边界；批次表只用于核对路口与批次归属。
-- **通州范围**。默认配置下，99 口进入平台车流路径，98 口允许使用方向底数。2702794 仍可走普通平台路径。逐口逐批核对时段、实际来源、阶段变化、入仓和发送。2702736 的 RL、LL 仅在该口归一为容量方向 RTL。
+- **通州范围**。默认配置下，99 口进入平台车流路径，全部允许使用方向底数。逐口逐批核对时段、实际来源、阶段变化、入仓和发送。2702736 的 RL、LL 仅在该口归一为容量方向 RTL。
 - **绿波与区域协调**：#186/#194/#204/#212/#223 已落地单向绿波建议、区域断面建议、同批离线对照、策略调度与冲突仲裁。评审后 #228 增加设备起绿时间与实际阶段反馈的一致性校验（证据冲突时不计算实况带宽）；#229 增加区域断面证据的严格类型校验。两者已修复、补测、转 Ready 并合入 main。
 - **总控只读调查**。显式白名单工具和 MCP 走确定性调用。开启模型规划的自然语言入口先校验和确认计划，再用 LangChain 在授权范围内查证。详见 [总控调查说明](ops_investigation.md)。
 - **本地最终验证**：`test/` **1283 个通过**；`lib/data_ANS/tests` 242；`lib/control_functions/tests` 9；`lib/control_functions/global_processors/tests` 44；`compileall` 通过（2026-12-24 在当前 main 上实测）。**本地与回放结果不等于生产执行或交通效果**，待现场核实见第 7 节。
@@ -64,9 +64,9 @@
 
 ### 3.2 默认范围改为通州 99 路口
 
-- 删除 `PILOT_ROADS`，`fine_turn_roads()` 直接返回 `TONGZHOU`；旧环境变量 `AITC_FINE_TURN_SCOPE` 不再收窄范围（读取处一并删除）。`uses_fine_turn` 仍保留三层约束：`REPLAY_ONLY_ROADS`（2702794 回放专用）、`uses_live_flow_allocator`（灰度/白名单仍按路口生效）、所属路口组。
+- 删除 `PILOT_ROADS`，`fine_turn_roads()` 直接返回 `TONGZHOU`；旧环境变量 `AITC_FINE_TURN_SCOPE` 不再收窄范围（读取处一并删除）。`uses_fine_turn` 按所属路口组和 `uses_live_flow_allocator` 核对灰度与白名单。
 - `tools/fine_turn_candidates.py` 使用 `fine_turn_roads()`，候选范围随之扩到全部通州平台路口；历史路口和非通州路口仍排除。
-- `runtime/replay.py` 在回放进程中清空 `REPLAY_ONLY_ROADS`。正常运行时 2702794 仅排除方向底数，仍可生成普通平台候选。若要验证是否禁发，须单独核对发送权限和记录。
+- 2702794 与其他通州路口共用同一入口，回放不再单独覆写范围。保留首段零秒，是否允许发送仍独立核对。
 
 ### 3.3 2702736 的逐路口相位语义与历史归因
 
@@ -97,7 +97,7 @@
 ### 3.4 测试变化与本地验证
 
 - `test/test_platform_phase_semantics.py`（新，6 个用例）：`RTL` 是已知容量方向；`RL/LL` 只对 2702736 归为 `RTL`，其他路口原样返回、源配置未被原地修改；用真实 `lib/cross_info.json`/`lib/road_info.json` 跑 `platform_additions` 对 99 个通州路口 `issues == {}`，模拟从空清单注册时能生成 2702736 检测器映射；合成时段表经 `resolve_timetable` 得到 `["UD","U","RTL","UD","RTL"]` 及正确上下限；`process_flow_intersection` 缺测时走 fine_turn 参考模式并返回基准绿时、方案号 3，不再异常回退；`_road_info_plan_rules` 直接吃原始 road_info 也给出 5 个阶段规则；`_direction_green_times`、`_phase_active_directions` 读到 `RTL`。
-- `test/test_fine_turn_pilot.py`：删除 `AITC_FINE_TURN_SCOPE` 的 pilot/tongzhou 分支；默认除回放专用 2702794 外 98 个通州路口启用；候选工具默认对 1700035 生成候选，历史 1300035 不生成。1700269 的“普通策略分时回退”用例改为 patch `flow_control.uses_fine_turn=False` 保留旧路径覆盖。
+- `test/test_fine_turn_pilot.py`：删除 `AITC_FINE_TURN_SCOPE` 的 pilot/tongzhou 分支；默认 99 个通州路口启用；候选工具默认对 1700035 生成候选，历史 1300035 不生成。1700269 的“普通策略分时回退”用例改为 patch `flow_control.uses_fine_turn=False` 保留旧路径覆盖。
 - 旧的非试点/普通路径用例（`test_controller_timetable`、`test_platform_timetable`、`test_skipped_controller_stage` 共 9 个断言）显式关闭 fine_turn 以保留原断言，不用行为更新掩盖旧路径回归。
 - #235 当次本地验证：全量 `test/` **1269 个通过**（改动前 1263）；`lib/data_ANS/tests` 242、`lib/control_functions/tests` 9、`lib/control_functions/global_processors/tests` 44、`compileall` 通过。空清单注册烟测：2702736 从 `issues["2702736"]="unsupported platform phase: LL"` 变为成功注册，`phase_bounds` 对方案 2–6 全部通过，原始 JSON 未改。
 - 文档同步：`tools/README.md` 的“六口试点”改为通州 99 个路口；[通州生产配置与排查说明](tongzhou-production-check.md) 增补默认范围与 2702736 `RTL` 归一说明。
