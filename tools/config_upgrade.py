@@ -472,6 +472,20 @@ def _legacy_sync_guard(env, root, shared, files):
                 raise ValueError(f"本地配置与最后 Nacos 同步不一致，已阻止回切 {key}")
 
 
+def _check_legacy_pool(manifest, sample):
+    # 1221 已支持样本池内的车道来源标记，但运行算法不读取新发布清单里的掩码。
+    if (manifest.get("seeded_point_lane_masks") or manifest.get("rollback_seeded_point_lane_masks")
+            or sample.get("pending_publication")):
+        raise ValueError("旧版不支持已发布的车道掩码或有待发布记录，已阻止降级")
+    masks = sample.get("seeded_point_lane_masks", {})
+    if masks != {}:
+        from lib.data_ANS.experience_release import _canonical_hash, _validated_masks
+        table = sample.get("rolling_table")
+        if not isinstance(table, dict) or _canonical_hash(table) != manifest.get("active_sha256"):
+            raise ValueError("样本池车道掩码与活动经验不匹配，已阻止降级")
+        _validated_masks(table, masks)
+
+
 def legacy_copy(version, shared, old):
     """停旧后准备隔离的旧布局。保留随包部署工具、独立环境及池选择逻辑，不启动服务。"""
     from tools import experience_review as review
@@ -500,9 +514,7 @@ def legacy_copy(version, shared, old):
             review._validate(live)
             manifest = _read(live / review.MANIFEST)
             sample = _read(live / review.SAMPLES).get("state", {})
-            if (manifest.get("seeded_point_lane_masks") or manifest.get("rollback_seeded_point_lane_masks")
-                    or sample.get("seeded_point_lane_masks") or sample.get("pending_publication")):
-                raise ValueError("旧版不支持车道掩码或有待发布记录，已阻止降级")
+            _check_legacy_pool(manifest, sample)
     root = shared / "config"
     _verify_base(root, old)
     stage, base = _stable(root, _state(shared), {})

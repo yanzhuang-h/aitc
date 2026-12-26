@@ -136,6 +136,20 @@ class UpgradeTests(TestCase):
         self.assertEqual(read(self.version, CODE), {"x": 1})
         self.assertIsNone(b["changes"][CODE]["after"])
 
+    def test_1221_accepts_only_consistent_sample_masks_not_published_masks(self):
+        table = {"100": {"U": {"60": [0, 1] + [0] * 8}}}
+        masks = {"100/U/60": [1]}
+        active = {"active_sha256": review._canonical_hash(table)}
+        sample = {"rolling_table": table, "seeded_point_lane_masks": masks}
+        upgrade._check_legacy_pool(active, sample)
+        for state in (dict(sample, rolling_table={}), dict(sample, pending_publication=True),
+                      dict(sample, seeded_point_lane_masks={"100/U/60": [10]})):
+            with self.assertRaises(ValueError):
+                upgrade._check_legacy_pool(active, state)
+        for key in ("seeded_point_lane_masks", "rollback_seeded_point_lane_masks"):
+            with self.assertRaises(ValueError):
+                upgrade._check_legacy_pool({**active, key: masks}, sample)
+
     def test_timeline_and_deletion_on_legacy_reupgrade(self):
         old = self.parent / "AITC-V3.0.1221.0"
         release(old, OLD)
