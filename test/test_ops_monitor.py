@@ -212,6 +212,28 @@ class OpsMonitorTests(unittest.TestCase):
         self.assertEqual(row["result"], "sent")
         self.assertEqual(row["steps"][-1]["pending_tools"], ["diagnose_round"])
 
+    def test_monitor_retains_known_tokens_after_summary_timeout(self):
+        from agents.ops_trace import query_trace, step
+
+        monitor = OpsMonitor()
+        with query_trace() as trace:
+            with step("model.select", invoked=True, usage={"total_tokens": 14}):
+                pass
+            with step("tool", tool="query_round_send", result_status="sent"):
+                pass
+            with self.assertRaises(TimeoutError):
+                with step("model.summary", invoked=True, degradation="use_tool_result"):
+                    raise TimeoutError
+            with step("return", result_status="sent", summary_source="tool"):
+                pass
+        monitor.record("user", dict(meta=dict(trace=trace)))
+        report = monitor.snapshot("user")
+        row = report["traces"][0]
+        self.assertEqual((report["stats"]["known_tokens"], report["stats"]["missing_tokens"]), (14, 1))
+        self.assertEqual((row["calls"], row["tokens"], row["known_tokens"]), (2, None, 14))
+        self.assertEqual((row["tools"], row["summary_source"]), (["query_round_send"], "tool"))
+        self.assertEqual(monitor.snapshot("other")["stats"]["known_tokens"], 0)
+
     def test_monitor_window_and_unknown_usage(self):
         monitor = OpsMonitor()
         for i in range(201):
