@@ -1,9 +1,17 @@
 """从已通过 daily_package.verify 的日包按真实批次分段，不加载宿主配置。"""
 from bisect import bisect_right
+from collections import Counter
+from contextlib import closing
 from dataclasses import dataclass
 import json
+import math
 from pathlib import Path
 import re
+import sqlite3
+from tempfile import NamedTemporaryFile
+
+from infra.logging import plan_fingerprint
+from infra.send_evidence import sent_timestamp, socket_timestamp
 
 from tools.daily_logs import CONFIG, PREFIX, _clock
 from tools.daily_sources import _plain, _stamp
@@ -47,44 +55,51 @@ def _record(line):
         return row["batch_id"], row["event"][5:], None
 
 
-def _scan(path, boot, day, batches, selected):
+def _lines(path):
     before = _stamp(path)
-    invalid = 0
     with path.open("rb") as stream:
         while line := stream.readline(_MAX_LINE):
             if len(line) == _MAX_LINE and not line.endswith(b"\n"):
                 while line and not line.endswith(b"\n"):
                     line = stream.readline(_MAX_LINE)
-                invalid += 1
-                continue
-            try:
-                record = _record(line)
-                if not record:
-                    continue
-                identity, kind, refs = record
-                if selected is not None and selected != identity:
-                    continue
-                prefix = PREFIX.match(line)
-                if not _plain(identity) or not prefix or prefix[1].decode() != day:
-                    raise ValueError
-                batch = batches.get(identity)
-                if batch is None:
-                    batch = batches[identity] = _Batch(boot, _clock(prefix[0].decode()))
-                if batch.boot != boot:
-                    batch.conflict = True
-                if kind == "config":
-                    if batch.at is not None:
-                        batch.conflict = True
-                    else:
-                        batch.at, batch.refs = _clock(prefix[0].decode()), refs
-                elif kind == "decision_batch":
-                    batch.inputs += 1
-                else:
-                    batch.decided = True
-            except (ValueError, TypeError, KeyError, RecursionError):
-                invalid += 1
+                yield None
+            else:
+                yield line
     if before != _stamp(path):
-        raise ValueError("分段期间运行日志发生变化")
+        raise ValueError("扫描期间日志发生变化")
+
+
+def _scan(path, boot, day, batches, selected):
+    invalid = 0
+    for line in _lines(path):
+        try:
+            if line is None:
+                raise ValueError
+            record = _record(line)
+            if not record:
+                continue
+            identity, kind, refs = record
+            if selected is not None and selected != identity:
+                continue
+            prefix = PREFIX.match(line)
+            if not _plain(identity) or not prefix or prefix[1].decode() != day:
+                raise ValueError
+            batch = batches.get(identity)
+            if batch is None:
+                batch = batches[identity] = _Batch(boot, _clock(prefix[0].decode()))
+            if batch.boot != boot:
+                batch.conflict = True
+            if kind == "config":
+                if batch.at is not None:
+                    batch.conflict = True
+                else:
+                    batch.at, batch.refs = _clock(prefix[0].decode()), refs
+            elif kind == "decision_batch":
+                batch.inputs += 1
+            else:
+                batch.decided = True
+        except (ValueError, TypeError, KeyError, RecursionError):
+            invalid += 1
     return invalid
 
 
@@ -147,3 +162,173 @@ def select_batches(root: Path, manifest: dict, start: float, end: float,
     if not groups and not gaps:
         gaps.append("所选时段或批号未找到历史批次")
     return groups, gaps
+
+
+def _label(value):
+    # 不回显例外文本中的现场路径、请求或未识别的结构。
+    if isinstance(value, str) and re.fullmatch(r"[\w. :+-]{1,128}", value):
+        return value
+
+
+def _digest(value):
+    return value if isinstance(value, str) and re.fullmatch("[a-f0-9]{64}", value) else None
+
+
+def _summary(row):
+    def fingerprint(key):
+        return plan_fingerprint(row[key]) if row.get(key) is not None else None
+
+    formatted = row.get("formatted_plan")
+    reasons = row.get("fallback_reason")
+    dispatch = row.get("flow_dispatch")
+    if not isinstance(reasons, list) or any(_label(reason) is None for reason in reasons):
+        reasons = None
+    return dict(
+        candidate_sha256=fingerprint("candidate_legacy"), candidate_signal_sha256=fingerprint("candidate_signal_plan"),
+        final_sha256=fingerprint("final_legacy"), final_signal_sha256=fingerprint("final_signal_plan"),
+        status=_label(row.get("status")), publication_target=_label(row.get("publication_target")),
+        plan_sha256=plan_fingerprint(formatted) if isinstance(formatted, dict) else _digest(row.get("plan_sha256")),
+        fallback_reason=reasons,
+        dispatch_mode=_label(dispatch.get("mode")) if isinstance(dispatch, dict) else None,
+        dispatch_reason=_label(dispatch.get("reason")) if isinstance(dispatch, dict) else None,
+        send_allowed=row.get("send_allowed") if type(row.get("send_allowed")) is bool else None,
+        send_reason=_label(row.get("send_reason")),
+        send_plan_sha256=_digest(row.get("send_plan_sha256")),
+    )
+
+
+def _targets(db, groups, output):
+    logs, selected = {}, {}
+    for index, group in enumerate(groups, 1):
+        if not group:
+            continue
+        path = output / f"{index:04d}/replay/batch_evidence.jsonl"
+        if not path.exists():
+            continue
+        if path.resolve() != path:
+            raise ValueError("复算输出路径包含链接")
+        boot = group["boot_id"]
+        expected = dict(zip(group["batch_ids"], group["decision_times"], strict=True))
+        for name in group["server_files"]:
+            logs[name] = boot
+        with path.open("rb") as stream:
+            for line in stream:
+                row = json.loads(line)
+                batch = row["historical_batch_id"]
+                if (not _plain(batch) or batch not in expected or row["decision_time"] != expected[batch]
+                        or batch in selected):
+                    raise ValueError("复算批次与历史分段不一致")
+                selected[batch] = boot
+                for road, trace in row["roads"].items():
+                    if not _plain(road):
+                        raise ValueError("复算路口标识异常")
+                    db.execute("INSERT INTO pairs VALUES(?,?,?,?,NULL,0)",
+                               (batch, road, row["decision_time"], json.dumps(_summary(trace))))
+    return logs, selected
+
+
+def _index_history(db, root, logs, selected, send_path, stats):
+    # 每个启动段只扫一次。仅把复算所选批次、路口的摘要写入临时索引。
+    for name, boot in list(logs.items()) + ([(send_path, None)] if send_path else []):
+        path = root / name
+        if not path.is_relative_to(root):
+            raise ValueError("证据路径越界")
+        for line in _lines(path):
+            try:
+                if line is None:
+                    raise ValueError
+                if boot is not None:
+                    if b'"aitc.decision"' not in line:
+                        continue
+                    record = _record(line)
+                    if not record or record[1] != "decision" or selected.get(record[0]) != boot:
+                        continue
+                    row = json.loads(line[line.index(b"{"):])
+                    summary = json.dumps(_summary(row))
+                    db.execute("""UPDATE pairs SET conflict=conflict OR (history IS NOT NULL AND history != ?),
+                               history=? WHERE batch=? AND road=?""",
+                               (summary, summary, row["batch_id"], str(row["intersection_id"])))
+                else:
+                    row = json.loads(line)
+                    batch = row["AITC_DECISION_BATCH_ID"]
+                    if batch not in selected:
+                        continue
+                    plan = row["additional"]["tlLogic"]
+                    road = str(plan["id"])
+                    stamp = _clock(sent_timestamp(row))
+                    if not math.isfinite(stamp):
+                        raise ValueError
+                    basis = "AITC_SOCKET_SENT_AT_MS" if socket_timestamp(row) is not None else "AITC_SYS_TS"
+                    db.execute("""INSERT INTO sends SELECT ?,?,?,?,?
+                               WHERE EXISTS(SELECT 1 FROM pairs WHERE batch=? AND road=?)""",
+                               (batch, road, plan_fingerprint(plan), stamp, basis, batch, road))
+            except (KeyError, ValueError, TypeError, AttributeError, RecursionError, OverflowError):
+                stats["invalid_lines"] += 1
+
+
+def _report(db, target, stats):
+    for batch, road, stamp, replay, history, conflict in db.execute("SELECT * FROM pairs ORDER BY rowid"):
+        replay = json.loads(replay)
+        historical = json.loads(history) if history and not conflict else None
+        stats["rows"] += 1
+        stats["conflicting_decisions" if conflict else "compared" if historical else "missing_decisions"] += 1
+        differences, unknown = [], []
+        for key, value in replay.items():
+            prior = (historical or {}).get(key)
+            if value is None or prior is None:
+                unknown.append(key)
+            elif value != prior:
+                differences.append(key)
+        # 多连接广播和同批重发均保留记录数。日志时间不可冒充 socket 成功时刻。
+        sends = []
+        omitted = 0
+        send_mismatch = False
+        historical_plan = (historical or {}).get("plan_sha256")
+        published_matches_send = True
+        for digest, basis, count, first, last in db.execute(
+            """SELECT digest,basis,count(*),min(stamp),max(stamp) FROM sends
+               WHERE batch=? AND road=? GROUP BY digest,basis ORDER BY min(stamp),digest,basis""", (batch, road)
+        ):
+            stats["send_records"] += count
+            send_mismatch |= digest != replay["send_plan_sha256"]
+            published_matches_send &= digest == historical_plan
+            if len(sends) < 16:
+                sends.append(dict(plan_sha256=digest, basis=basis, records=count, first=first, last=last))
+            else:
+                omitted += 1
+        if not sends:
+            unknown.append("actual_send")
+        elif replay["send_allowed"] is False:
+            differences.append("send_observed_despite_replay_block")
+        elif replay["send_plan_sha256"] is None:
+            unknown.append("actual_send_plan")
+        elif send_mismatch:
+            differences.append("actual_send_plan")
+        if differences:
+            stats["changed"] += 1
+            stats["differences"].update(differences)
+        item = dict(batch_id=batch, intersection_id=road, decision_time=stamp, historical=historical,
+                    replay=replay, actual_send=sends or None, conflicting_decisions=bool(conflict),
+                    historical_plan_matches_send=published_matches_send if sends and historical_plan else None,
+                    differences=differences, unknown=unknown, omitted_send_groups=omitted)
+        target.write(json.dumps(item, ensure_ascii=False, allow_nan=False) + "\n")
+
+
+def compare_history(root: Path, groups: list[dict], output: Path, send_path: str | None) -> dict:
+    """只接收已验日包及其分段。历史发送与虚拟时钟下的准入判断分别报告。"""
+    root, output = Path(root).absolute(), Path(output).absolute()
+    stats = dict(file="history.jsonl", rows=0, compared=0, changed=0, missing_decisions=0,
+                 conflicting_decisions=0, send_records=0, invalid_lines=0, differences=Counter())
+    with NamedTemporaryFile(dir=output, suffix=".sqlite") as temp, closing(sqlite3.connect(temp.name)) as db:
+        db.executescript("""
+            PRAGMA journal_mode=OFF;
+            CREATE TABLE pairs(batch, road, stamp, replay, history, conflict, PRIMARY KEY(batch,road));
+            CREATE TABLE sends(batch, road, digest, stamp, basis);
+            CREATE INDEX by_pair ON sends(batch,road);
+        """)
+        logs, selected = _targets(db, groups, output)
+        if selected:
+            _index_history(db, root, logs, selected, send_path, stats)
+        with (output / stats["file"]).open("x", encoding="utf-8") as target:
+            _report(db, target, stats)
+    return stats

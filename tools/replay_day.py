@@ -111,6 +111,8 @@ def _index(task):
         consumed = sum(1 for row in iter_records(db, start, end) if row.received_at < end)
         if count != consumed:
             raise ValueError("取证时段记录数与索引不一致")
+    with sqlite3.connect(db) as connection:
+        inputs["at_end_excluded"] = connection.execute("SELECT count(*) FROM events WHERE stamp=?", (end,)).fetchone()[0]
     _write(work / "selection.json", dict(root=str(root), groups=groups, gaps=gaps, inputs=inputs,
                                         selected_inputs=count, status=manifest["status"] if sealed else "legacy"))
 
@@ -215,9 +217,26 @@ def _execute(args, work, output):
                 info["gaps"].append(f"第 {index} 段缺少必要材料或复算失败 ({type(exc).__name__})")
                 continue
             info["segments"].append(dict(index=index, **result))
+        if info["segments"]:
+            from tools.day_batches import compare_history
+            success = {item["index"] for item in info["segments"]}
+            checked = [group if index in success else None for index, group in enumerate(groups, 1)]
+            info["history"] = compare_history(root, checked, output, (info["inputs"]["send"] or {}).get("path"))
+            if not info["history"]["rows"]:
+                info["gaps"].append("所选路口没有匹配的复算结果")
+            elif info["history"]["conflicting_decisions"] or info["history"]["invalid_lines"]:
+                info["gaps"].append("存在冲突或无法解析的历史证据")
         if _read(root / "manifest.json") != manifest:
             raise ValueError("归档清单在复算时发生变化")
+    info["program_sha256"] = _code_digest(code)
     return info
+
+
+def _code_digest(code):
+    digest = hashlib.sha256()
+    for path in sorted(code.rglob("*.py")):
+        digest.update(str(path.relative_to(code)).encode() + b"\0" + hashlib.sha256(path.read_bytes()).digest())
+    return digest.hexdigest()
 
 
 def main():
@@ -262,7 +281,8 @@ def main():
             return 2
         return int(any(c["status"] != "identical_in_sample" for c in info.get("comparisons", [])))
     except (ValueError, TypeError, KeyError, OSError, subprocess.CalledProcessError) as exc:
-        print("无法完成回放", str(exc)[:210], file=sys.stderr)
+        detail = "隔离子进程退出，见前述校验错误" if isinstance(exc, subprocess.CalledProcessError) else str(exc)[:210]
+        print("无法完成回放", detail, file=sys.stderr)
         return 2
 
 

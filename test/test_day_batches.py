@@ -5,9 +5,10 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
 
+from infra.logging import plan_fingerprint
 from test.test_daily_logs import DAY
 from tools.daily_logs import ZONE
-from tools.day_batches import select_batches
+from tools.day_batches import compare_history, select_batches
 
 
 A, B, E1, E2 = (key * 64 for key in "ab12")
@@ -100,3 +101,61 @@ class DayBatchTests(TestCase):
         groups, gaps = self.select(batch="shared")
         self.assertEqual(groups, [])
         self.assertIn("跨启动段", gaps[0])
+
+    def test_compare_separates_replay_permission_from_send_and_log_clock(self):
+        name = self.batch("b1", 1)
+        groups, _ = self.select()
+        old = dict(id="100", programID=1)
+        new = dict(id="100", programID=2)
+        history = dict(event="aitc.decision", batch_id="b1", intersection_id="100", status="published",
+                       candidate_legacy=[1], formatted_plan=old, fallback_reason=["legacy:blocked"],
+                       request="/private/field-data")
+        (self.root / name).write_text("INFO " + json.dumps(history) + "\n")
+        send = dict(AITC_DECISION_BATCH_ID="b1", AITC_SYS_TS=self.start + 5, additional={"tlLogic": old})
+        sent = dict(send, AITC_SOCKET_SENT_AT_MS=self.start * 1000 + 1200)
+        path = self.root / f"{DAY}_send.txt"
+        path.write_text("".join(json.dumps(r) + "\n" for r in (sent, send, dict(send, AITC_DECISION_BATCH_ID="b2"))))
+        replay = dict(status="published", candidate_legacy=[2], formatted_plan=new, fallback_reason=[],
+                      send_allowed=True, send_plan_sha256=plan_fingerprint(new))
+        output = Path(self.enterContext(TemporaryDirectory())).resolve()
+        folder = output / "0001/replay"
+        folder.mkdir(parents=True)
+        evidence = dict(historical_batch_id="b1", decision_time=self.start + 1, roads={"100": replay, "101": replay})
+        (folder / "batch_evidence.jsonl").write_text(json.dumps(evidence) + "\n")
+        stats = compare_history(self.root, groups + groups, output, path.name)
+        self.assertEqual(stats["send_records"], 2)
+        self.assertEqual(stats["compared"], 1)
+        self.assertEqual(stats["missing_decisions"], 1)
+        raw = (output / "history.jsonl").read_text()
+        self.assertNotIn("/private", raw)
+        record, missing = map(json.loads, raw.splitlines())
+        self.assertEqual(record["batch_id"], "b1")
+        self.assertEqual(record["historical"]["plan_sha256"], plan_fingerprint(old))
+        self.assertTrue(record["historical_plan_matches_send"])
+        self.assertIsNone(record["historical"]["send_allowed"])
+        self.assertIn("send_allowed", record["unknown"])
+        self.assertTrue(record["replay"]["send_allowed"])
+        self.assertCountEqual(record["differences"], ["candidate_sha256", "plan_sha256", "fallback_reason",
+                                                       "actual_send_plan"])
+        self.assertEqual(record["actual_send"][0]["first"], self.start + 1.2)
+        self.assertEqual(record["actual_send"][1]["basis"], "AITC_SYS_TS")
+        self.assertIsNone(missing["actual_send"])
+        self.assertIsNone(missing["historical"])
+        self.assertFalse(list(output.glob("*.sqlite")))
+
+    def test_compare_rejects_conflicting_decisions_and_does_not_infer_send(self):
+        name = self.batch("b1", 1)
+        groups, _ = self.select()
+        records = [dict(event="aitc.decision", batch_id="b1", intersection_id="100", status=status)
+                   for status in ("published", "withheld")]
+        (self.root / name).write_text("".join("INFO " + json.dumps(r) + "\n" for r in records))
+        output = Path(self.enterContext(TemporaryDirectory())).resolve()
+        folder = output / "0001/replay"
+        folder.mkdir(parents=True)
+        evidence = dict(historical_batch_id="b1", decision_time=self.start + 1, roads={"100": records[0]})
+        (folder / "batch_evidence.jsonl").write_text(json.dumps(evidence) + "\n")
+        stats = compare_history(self.root, groups, output, None)
+        self.assertEqual(stats["conflicting_decisions"], 1)
+        result = json.loads((output / "history.jsonl").read_bytes())
+        self.assertIsNone(result["historical"])
+        self.assertIsNone(result["actual_send"])
