@@ -153,6 +153,13 @@ def historical_report(root, day, start, end, cross_info=None):
         raise ValueError("目录日期与回放日期不符")
     if not root.exists() or root.resolve() != root:
         raise ValueError("归档路径缺失、含链接或越界")
+    # 旧共享归档也可能有整盘 SHA256SUMS 或配置版本库。仅识别明确的 logs_data 布局，
+    # 不让残缺的日期包退回本机配置，亦不跨目录补齐它的文件。
+    if (root.name != str(day) and not (root / "manifest.json").exists()
+            and not (root / "manifest.json").is_symlink() and not (root / "releases").exists()
+            and (root / "logs_data").is_dir() and not (root / f"{day}.tar.gz").exists()
+            and any((root / k).exists() for k in ("SHA256SUMS", "config_versions"))):
+        root = root / "logs_data"
     sealed = any((root / k).exists() or (root / k).is_symlink()
                  for k in ("manifest.json", "SHA256SUMS", "config_versions", "releases"))
     packages = [root] if root.is_file() else list(root.glob("*.tar.gz"))

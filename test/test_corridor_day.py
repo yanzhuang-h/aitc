@@ -49,6 +49,7 @@ class CorridorDayTests(TestCase):
         rows[5].update(ycsb_cthphm="SYNTHETIC_A", ycsb_cpzxd=0.79)
         raw = "".join(json.dumps(r) + "\n" for r in rows)
         flow.write_text(raw)
+        (shared / "SHA256SUMS").write_text("legacy archive inventory")
         legacy = historical_report(shared, self.day, time(0), time(1), self.cross)
         archive = Path(daily_export.export(shared, day)["path"])
         self.assertTrue(daily_export.export(shared, day)["reused"])
