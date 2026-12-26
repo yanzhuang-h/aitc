@@ -19,7 +19,7 @@ FLAGS = {
     "AITC_ENABLE_PREDICTION_SCHEDULER", "AITC_CONTROL_SNAPSHOT_ENABLED", "AITC_DECISION_INTERVAL_SECONDS",
     "AITC_FLOW_ALLOCATOR_PILOT_MODE", "AITC_FLOW_ALLOCATOR_PILOT_ROADS",
     "AITC_FLOW_ALLOCATOR_SHADOW_ENABLED", "AITC_FLOW_ALLOCATOR_SHADOW_ROADS",
-    "AITC_CONFIG_SYNC_TASKS", "AITC_CONFIG_SYNC_ENABLED", "AITC_EXPERIENCE_POOL_ENABLED",
+    "AITC_CONFIG_SYNC_TASKS", "AITC_ENABLE_CONFIG_SYNC", "AITC_EXPERIENCE_POOL_ENABLED",
     "AITC_GREEN_WAVE_SHADOW_ENABLED",
 }
 RUN_KEYS = {"boot_id", "started_ns", "stopped_ns", "release", "pool", "flags", "config_id", "experience_id"}
@@ -165,6 +165,15 @@ def _runs(shared, start, end, gap):
                 raise ValueError("启动段边界异常")
             if begin >= end or (stop is not None and stop <= start):
                 continue
+            boundary = _checked(directory / "stop_bound.json")
+            if stop is None and boundary.is_file():
+                upper = _object(boundary)["not_running_by_ns"]
+                if type(upper) is not int or upper <= begin:
+                    raise ValueError("启动段上界异常")
+                if upper <= start:
+                    continue
+                if upper < end:
+                    gap(f"启动段 {directory.name} 异常结束，仅有停止上界 {upper}")
             if (not _plain(directory.name) or data["boot_id"] != directory.name or data.keys() - RUN_KEYS
                     or not isinstance(data["release"], dict) or set(data["release"]) != {"version", "commit"}
                     or not all(_plain(v) for v in data["release"].values())

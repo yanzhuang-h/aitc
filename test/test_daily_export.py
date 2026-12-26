@@ -24,9 +24,10 @@ def prepare(parent, day):
         shutil.copyfile(daily_export.ROOT / "tools" / name, release / "tools" / name)
     (release / "app").mkdir()
     (release / "infra").mkdir()
-    shutil.copyfile(daily_export.ROOT / "infra/send_evidence.py", release / "infra/send_evidence.py")
-    for name in ("__init__.py", "config_store.py"):
-        shutil.copyfile(daily_export.ROOT / "app" / name, release / "app" / name)
+    for module in ("infra/send_evidence", "app/__init__", "app/config_store"):
+        for src in (daily_export.ROOT / module).parent.glob(Path(module).name + ".*"):
+            if src.suffix in (".py", ".so"):
+                shutil.copyfile(src, release / src.relative_to(daily_export.ROOT))
     (release / ".venv/bin").mkdir(parents=True)
     (release / ".venv/bin/python").symlink_to(sys.executable)
     (shared / ".aitc-upgrade").mkdir()
