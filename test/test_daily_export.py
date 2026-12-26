@@ -131,6 +131,15 @@ class DailyExport(TestCase):
             daily_export.export(self.shared, self.day)
         self.assertEqual(daily_export._hash(Path(result["path"])), result["sha256"])
 
+    def test_skipped_learning_report_still_passes_through_security_check(self):
+        path = next((self.shared / "experience_pool/runs").glob("*.json"))
+        record = json.loads(path.read_bytes())
+        record.update(status="skipped_missing_source_data", password="hidden-example")
+        path.write_text(json.dumps(record))
+        with self.assertRaisesRegex(ValueError, "敏感"):
+            daily_export.export(self.shared, self.day)
+        self.assertFalse(list(self.shared.rglob("*.tar.gz")))
+
     def test_full_disk_and_interruption_do_not_replace(self):
         original = daily_export.export(self.shared)
         directory = self.shared / "daily_exports"

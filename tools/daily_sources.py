@@ -272,45 +272,44 @@ def _learning(shared, day, runs, emit, gap, warn):
                 continue
             prefix = "" if not results else f"learning_pools/{len(results)}/"
             run_file = prefix + f"experience_pool/runs/{day}.json"
-            if status in ("skipped_missing_source_data", "waiting_complete_source_pair"):
-                # 有跳过记录但没有本次学习产物，避免把同名旧结果归到本次。
-                warn(f"{day} 日更未产出，仅影响学习核对，无需补交")
-                emit(report, run_file)
-                results.append(dict(pool=pool, run=run_file, status=status))
-                continue
-            if status not in COMPLETED:
-                gap(f"{day} 日更状态异常")
             inputs.append((report, run_file))
-            row = dict(pool=pool, run=run_file, status=status if status in COMPLETED else "pending",
-                       samples_as_of="collection_time")
+            row = dict(pool=pool, run=run_file, status=status)
             results.append(row)
-            local = root / "daily" / day
-            if pool != "." and _checked(local).is_dir():
-                artifacts = data.get("artifacts", {})
-                local_source = isinstance(artifacts, dict) and str(artifacts.get("observations", "")).endswith(
-                    f"/{pool}/daily/{day}/observations.json")
-                source = local if local_source or not daily.is_dir() else daily
+            if status in ("skipped_missing_source_data", "waiting_complete_source_pair"):
+                # 只收录跳过记录，避免归入同名旧结果。所有文件统一在下方通过安全检查。
+                warn(f"{day} 日更未产出，仅影响学习核对，无需补交")
+            elif not isinstance(status, str) or status not in COMPLETED:
+                row["status"] = "pending"
+                gap(f"{day} 日更状态异常")
             else:
-                source = daily
-            updated = status in COMPLETED and status != "completed_no_qualified_samples"
-            for name in ("observations", "normalization_report", "near_capacity_candidates", "pool_update_report"):
-                path = source / f"{name}.json"
-                if _checked(path).is_file():
-                    if name == "pool_update_report" and not updated:
-                        continue
-                    inputs.append((path, prefix + f"logs_data/experience_pool/daily/{day}/{name}.json"))
-                elif status in COMPLETED and (name != "pool_update_report" or updated):
-                    warn(f"{day} 日更缺少 {name}.json")
-            for name in ("online_experience_samples", "online_experience_rolling"):
-                path = root / "experience_pool" / f"{name}.json"
-                if _checked(path).is_file():
-                    # 采集时点的可变样本不冒充历史活动表；大文件由 add 流式处理。
-                    if name == "online_experience_samples" and _pending_publication(path):
-                        gap("样本池仍有待发布记录，请稍后重试")
-                    row[name + "_mtime_ns"] = path.stat().st_mtime_ns
-                    inputs.append((path, prefix + f"experience_pool/{name}.json"))
-                elif updated:
-                    warn(f"{day} 日更缺少 {name}.json")
+                row["samples_as_of"] = "collection_time"
+                local = root / "daily" / day
+                if pool != "." and _checked(local).is_dir():
+                    artifacts = data.get("artifacts", {})
+                    local_source = isinstance(artifacts, dict) and str(artifacts.get("observations", "")).endswith(
+                        f"/{pool}/daily/{day}/observations.json")
+                    source = local if local_source or not daily.is_dir() else daily
+                else:
+                    source = daily
+                updated = status != "completed_no_qualified_samples"
+                for name in ("observations", "normalization_report", "near_capacity_candidates", "pool_update_report"):
+                    path = source / f"{name}.json"
+                    if _checked(path).is_file():
+                        if name == "pool_update_report" and not updated:
+                            continue
+                        inputs.append((path, prefix + f"logs_data/experience_pool/daily/{day}/{name}.json"))
+                    elif name != "pool_update_report" or updated:
+                        warn(f"{day} 日更缺少 {name}.json")
+                for name in ("online_experience_samples", "online_experience_rolling"):
+                    path = root / "experience_pool" / f"{name}.json"
+                    if _checked(path).is_file():
+                        # 采集时点的可变样本不冒充历史活动表；大文件由 add 流式处理。
+                        if name == "online_experience_samples" and _pending_publication(path):
+                            gap("样本池仍有待发布记录，请稍后重试")
+                        row[name + "_mtime_ns"] = path.stat().st_mtime_ns
+                        inputs.append((path, prefix + f"experience_pool/{name}.json"))
+                    elif updated:
+                        warn(f"{day} 日更缺少 {name}.json")
         except (ValueError, OSError, RuntimeError, TypeError):
             gap(f"{day} 日更证据异常，需重新核实")
         for path, relative in inputs:
