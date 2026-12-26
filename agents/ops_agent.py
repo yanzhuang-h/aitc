@@ -293,6 +293,10 @@ class OpsAgent:
         if self.review is not None:
             from .ops_specialists import review_latest
             result["meta"]["review"] = review_latest(self.review, investigation, result, trace)
+        elif plan["request"]["goals"] == [ops_plan.GENERATED]:
+            with step("specialist", role="SingleIntersectionAgent", tool=ops_plan.GENERATED,
+                      status="skipped", review_status="disabled"):
+                pass
         return result
 
     def _execute(self, name, args, turn, *, call_id=None):

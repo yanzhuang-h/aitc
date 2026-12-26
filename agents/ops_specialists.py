@@ -148,12 +148,12 @@ def _bind(role, model, turn, reply, deadline, token_budget):
         raise ValueError
     source = None
     facts = result_facts(data)
-    if name == GENERATED:
+    if name == GENERATED and data["status"] == "published":
         source = (data.get("sources") or {}).get("plan")
         if (source != "result_warehouse" or event["sources"].get("plan") != source
                 or data.get("cross_id") != turn.arguments["cross_id"]
                 or not data.get("batch_id") or event.get("batch_id") != data["batch_id"]
-                or data["status"] != "published" or event.get("result_facts") != facts
+                or event.get("result_facts") != facts
                 or not facts.keys() >= {"program", "greens"}):
             raise _Stopped("scope")
     args = {k: tuple(v) if isinstance(v, list) else v for k, v in turn.arguments.items()}
@@ -180,15 +180,20 @@ def _authorize(run):
 async def _judge(policy, run, task):
     instructions = prompt("single_review")
     payload = {"facts": dict(task.facts), "claim": dict(task.claim)}
-    used = policy.count_tokens(run.messages(instructions, payload))
-    if type(used) is not int or not 0 < used < task.token_budget:
-        raise _Stopped("budget")
-    _authorize(run)
+    call = dict(invoked=False, network_attempted=False)
+
+    def invoke():
+        used = policy.count_tokens(run.messages(instructions, payload))
+        if type(used) is not int or not 0 < used < task.token_budget:
+            raise _Stopped("budget")
+        # 等待线程、计算模板长度期间也可能撤权。在发起推理前使用原请求上下文核验。
+        _authorize(run)
+        return run.invoke(policy.gateway, instructions, payload, call, deadline=task.deadline,
+                          max_tokens=min(64, task.token_budget - used))
+
     with step("model.review", degradation="use_tool_result") as event:
-        call = dict(invoked=False, network_attempted=False)
         try:
-            future = _WORKERS.submit(copy_context().run, run.invoke, policy.gateway, instructions, payload, call,
-                                     deadline=task.deadline, max_tokens=min(64, task.token_budget - used))
+            future = _WORKERS.submit(copy_context().run, invoke)
             result = await asyncio.wrap_future(future)
         except asyncio.CancelledError:
             event.update(status="timeout", error="TimeoutError")
@@ -200,7 +205,8 @@ async def _judge(policy, run, task):
             event["action_error"] = "invalid_object"
             raise _Stopped("invalid")
         usage = call.get("usage") or {}
-        if usage.get("total_tokens", 0) > task.token_budget:
+        if max(usage.get("total_tokens", 0),
+               usage.get("prompt_tokens", 0) + usage.get("completion_tokens", 0)) > task.token_budget:
             raise _Stopped("budget")
         event["degradation"] = None
     _authorize(run)
@@ -223,6 +229,13 @@ def review_latest(policy: ReviewPolicy, run, reply, trace):
         return skip("budget")
     if not policy.gateway or not policy.gateway.enabled or model_label(policy.gateway.model) == "unknown":
         return skip("unavailable")
+
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        pass
+    else:
+        return skip("unavailable")  # 同步宿主不嵌套启动事件循环。
 
     async def judge(task):
         return await _judge(policy, run, task)

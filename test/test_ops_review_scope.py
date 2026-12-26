@@ -4,6 +4,7 @@ from dataclasses import replace
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from threading import Event
 from time import monotonic
 import unittest
 from unittest.mock import Mock, patch
@@ -58,6 +59,8 @@ class ReviewScopeTests(unittest.TestCase):
         self.assertEqual(pending["data"]["status"], "confirmation_required")
         self.expert.invoke.assert_not_called()
         self.core.invoke.assert_not_called()
+        if goals == (GENERATED,):
+            self.assertIn("单口专家", str(pending["data"]["plan"]["notices"]))
         ref = pending["meta"]["memory"]
         confirm = dict(memory=dict(conversation_id=ref["conversation_id"], after_turn=ref["turn"]),
                        approval=dict(pending["data"]["approval"], action="confirm"))
@@ -136,6 +139,38 @@ class ReviewScopeTests(unittest.TestCase):
                 self.assertIn(reply["meta"]["review"]["status"], ("scope", "not_applicable"))
                 self.core.invoke.assert_called_once_with(GENERATED, ARGS)
                 self.expert.invoke.assert_not_called()
+
+    def test_policy_changed_while_waiting_invalidates_plan(self):
+        body = dict(request_text=f"{ROAD} 最近生成的配时", memory={"new": True})
+        self.plan.invoke = Mock(return_value=ModelResponse(content=json.dumps(dict(goals=[GENERATED]))))
+        with patch.object(self.agent.ops_agent, "review", None):
+            pending = handle_conversation(self.agent, body, self.store, "operator")
+        ref = pending["meta"]["memory"]
+        reply = handle_conversation(self.agent, dict(
+            memory=dict(conversation_id=ref["conversation_id"], after_turn=ref["turn"]),
+            approval=dict(pending["data"]["approval"], action="confirm")), self.store, "operator")
+        self.assertEqual(reply["data"]["status"], "clarify")
+        self.core.invoke.assert_not_called()
+        self.expert.invoke.assert_not_called()
+
+    def test_late_model_cannot_change_the_delivered_trace(self):
+        release, done = Event(), Event()
+        self.addCleanup(release.set)
+
+        def slow(_):
+            release.wait(3)
+            done.set()
+            return ModelResponse(content='{"verdict":"conflict"}')
+
+        self.expert.invoke.side_effect = slow
+        agent = self.agent.ops_agent
+        agent.review = replace(agent.review, timeout=.25)
+        reply = self.check_review("timeout", 1)
+        self.assertFalse(done.is_set())
+        before = json.dumps(reply["meta"]["trace"])
+        release.set()
+        self.assertTrue(done.wait(1))
+        self.assertEqual(json.dumps(reply["meta"]["trace"]), before)
 
     def test_prompt_exhausts_budget(self):
         self.count.return_value = 1024

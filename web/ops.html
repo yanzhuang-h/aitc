@@ -352,6 +352,8 @@ async function run(body){
    $('resume').hidden=!(m.can_resume&&session);
    if(!$('resume').hidden)$('resume').textContent='继续补查 · '+(reply.meta.pending_tools||[]).map(toolName).join('、');
    show('result',reply.summary||reply.message||'无结果');
+   const check=reply.meta?.review;
+   if(check&&check.status!=='not_applicable')showReview($('result'),{...check,name:'specialist',review_status:check.status});
    review(data,body.request_text);
    if(body.request_text&&data.status!=='clarify')$('question').value='';
    show('extra',data.status==='confirmation_required'?'确认后才会读取业务证据。':JSON.stringify(data,null,2));$('topics').replaceChildren();

@@ -59,6 +59,9 @@ def _arm(stack, folder, count, enabled):
     frame = dict(id=ROAD, programID=PLAN["program"], phase=[{"duration": n} for n in PLAN["greens"]])
     service.result_snapshot.return_value = ([dict(additional=dict(tlLogic=frame))], "batch-private")
     tools = authorized_diagnostics(service, allowed_tools=scope.tools)
+    # 在计时之前加载与两组查询相同的工具签名，只编译，不执行调查。
+    from agents.ops_runtime import evidence_agent
+    evidence_agent(tuple((s.name, s.description) for s in tools.all_specs()))
     reviewer = _Reviewer(model="stub-review")
     policy = ReviewPolicy(gateway=ModelGateway(reviewer), count_tokens=lambda messages: 100,
                           token_budget=1024, timeout=1.0) if enabled else None
