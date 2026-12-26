@@ -1,0 +1,481 @@
+"""在现有部署锁内完成配置预演、停旧后的最终复核与回切副本准备。"""
+
+import argparse
+from datetime import datetime, timezone
+import hashlib
+from http.client import HTTPConnection, HTTPException
+import json
+import os
+from pathlib import Path
+import shutil
+import sys
+from tempfile import mkdtemp, NamedTemporaryFile
+
+ROOT = Path(__file__).resolve().parents[1]
+if __name__ == "__main__":
+    sys.path.insert(0, str(ROOT))
+
+from app import config_store
+
+STATE = ".aitc-upgrade"
+ACTIVE = "active.json"
+PLAN = ".aitc-config-plan.json"
+COMPAT = ".aitc-compat.json"
+SINGLE = {
+    "AITC_ROAD_INFO_PATH": "lib/road_info.json",
+    "AITC_GREEN_WAVE_CORRIDORS_PATH": "lib/green_wave_corridors.json",
+    "AITC_INTERSECTION_RESULT_CONFIG_PATH": "intersection_result_config.json",
+}
+BASELINES = ("lib/plan_id_overrides.json", "lib/offline_experience.json")
+
+
+def _now():
+    return datetime.now(timezone.utc).isoformat()
+
+
+def _regular(path):
+    if not path.is_symlink():
+        path.stat()
+    if path.resolve() != path or path.is_symlink() or not path.is_file():
+        raise ValueError(f"需要独立普通文件，路径不得含链接：{path}")
+    return path
+
+
+def _read(path):
+    return json.loads(_regular(path).read_bytes())
+
+
+def _write(path, data):
+    if path.is_symlink() or path.parent.resolve() != path.parent:
+        raise ValueError(f"禁止向链接路径写入：{path}")
+    with NamedTemporaryFile(dir=path.parent, delete=False) as handle:
+        handle.write(data)
+        handle.flush()
+        os.fsync(handle.fileno())
+    os.replace(handle.name, path)
+    fd = os.open(path.parent, os.O_DIRECTORY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def _save(path, data):
+    _write(path, (json.dumps(data, ensure_ascii=False, sort_keys=True) + "\n").encode())
+
+
+def _release(version):
+    info = _read(version / "release-info.json")
+    if not info.get("version") or not info.get("commit"):
+        raise ValueError(f"缺少版本或提交信息：{version}")
+    return {k: info[k] for k in ("version", "commit")}
+
+
+def _env(version):
+    from app.config import _strip_inline_comment
+    result = {}
+    for raw in _regular(version / ".env").read_text(encoding="utf-8").splitlines():
+        key, sep, value = raw.strip().partition("=")
+        if sep and not key.startswith("#"):
+            result.setdefault(key.strip(), _strip_inline_comment(value))
+    return result
+
+
+def _root(version, env, shared):
+    if (version / env.get("AITC_DATA_ROOT", "")).resolve() != shared:
+        raise ValueError(f"{version.name} 数据根与本实例不一致")
+    root = Path(os.path.abspath(version / env.get("AITC_CONFIG_ROOT", "")))
+    if root not in (version, shared / "config") or root.resolve() != root:
+        raise ValueError(f"实例配置根异常：{root}")
+    return root
+
+
+def _overrides(version, root, env):
+    result = {}
+    for key, name in SINGLE.items():
+        if value := env.get(key, "").strip():
+            path = Path(os.path.abspath(version / value))
+            if root != version and path != root / name:
+                raise ValueError(f"{key} 与共享配置冲突")
+            result[name] = str(_regular(path))
+    return result
+
+
+def running(parent):
+    """只关联同一安装目录下的服务。以实际 argv、cwd 和环境判别，不能从版本号排序。"""
+    found = []
+    for proc in Path("/proc").glob("[0-9]*"):
+        try:
+            args = (proc / "cmdline").read_bytes().split(b"\0")
+            if len(args) < 2 or not any(arg.rsplit(b"/", 1)[-1] == b"Server_AITC.py" for arg in args[1:]):
+                continue
+            version = (proc / "cwd").readlink()
+            if version.parent != parent:
+                continue
+            if not any((version / os.fsdecode(arg)).resolve() == version / "Server_AITC.py"
+                       for arg in args[1:] if arg.rsplit(b"/", 1)[-1] == b"Server_AITC.py"):
+                raise ValueError(f"服务进程 {proc.name} 入口和工作目录不一致")
+            env = _env(version)
+            for pair in (proc / "environ").read_bytes().split(b"\0"):
+                key, sep, value = os.fsdecode(pair).partition("=")
+                if sep and key.startswith("AITC_"):
+                    env[key] = value
+        except (FileNotFoundError, ProcessLookupError):
+            if proc.exists() and (proc / "cwd").exists():
+                raise
+            continue
+        found.append((int(proc.name), version, env))
+    if len(found) > 1:
+        raise ValueError("检测到多个服务写入者，禁止迁移")
+    return found[0] if found else None
+
+
+def _inventory(root, overrides=None):
+    if root.resolve() != root or not root.is_dir():
+        raise ValueError(f"配置目录异常：{root}")
+    overrides = overrides or {}
+    result = {}
+    schedule = root / config_store.SCHEDULE
+    if schedule.resolve() != schedule or (schedule.exists() and not schedule.is_dir()):
+        raise ValueError(f"时段目录异常：{schedule}")
+    names = [*config_store.FILES, *sorted(str(p.relative_to(root)) for p in schedule.glob("*.json"))]
+    for name in names:
+        path = Path(overrides.get(name, root / name))
+        if path.resolve() != path or path.is_symlink():
+            raise ValueError(f"配置路径含链接：{name}")
+        if not path.exists() and name not in config_store.REQUIRED and name not in BASELINES:
+            continue
+        raw = _regular(path).read_bytes()
+        try:
+            obj = json.loads(raw)
+        except ValueError:
+            raise ValueError(f"配置 JSON 无法读取：{name}") from None
+        if not isinstance(obj, (dict, list)):
+            raise ValueError(f"配置结构不兼容：{name}")
+        if name == f"{config_store.SCHEDULE}/time_schedule_manifest.json":
+            if not isinstance(obj, dict) or obj.get("schema_version") != 1 or not isinstance(obj.get("items"), dict):
+                raise ValueError("时段清单结构不兼容")
+            # HTTP 可独立删除工作日或周末表，不能由旧清单把已删文件补回来。
+            if not all(road.isdigit() for road in obj["items"]):
+                raise ValueError("时段清单路口编号无效")
+        result[name] = hashlib.sha256(raw).hexdigest()
+    return result
+
+
+def _copy(root, dest, files, overrides):
+    for name in files:
+        src = _regular(Path(overrides.get(name, root / name)))
+        out = dest / name
+        out.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(src, out)
+
+
+def _stable(root, state, overrides):
+    with_exception = None
+    for _ in range(3):
+        try:
+            files = _inventory(root, overrides)
+            stage = Path(mkdtemp(prefix="copy-", dir=state))
+            _copy(root, stage, files, overrides)
+            if files == _inventory(stage) == _inventory(root, overrides):
+                config_store.validate(stage)
+                return stage, files
+        except FileNotFoundError as exc:
+            with_exception = exc
+    raise ValueError("预演期间配置持续变化或缺项，请重试") from with_exception
+
+
+def _changes(before, after):
+    return {k: {"before": before.get(k), "after": after.get(k)}
+            for k in sorted(before.keys() | after.keys()) if before.get(k) != after.get(k)}
+
+
+def _active(shared):
+    path = shared / STATE / ACTIVE
+    return _read(path) if path.exists() or path.is_symlink() else None
+
+
+def _source(version, shared):
+    live = running(version.parent)
+    active = _active(shared)
+    dest = shared / "config"
+    if live:
+        pid, origin, env = live
+        root = _root(origin, env, shared)
+        if active and (origin.name != active["directory"] or active["release"] != _release(origin)):
+            if not (origin / COMPAT).is_file() or _read(origin / COMPAT)["active"] != active:
+                raise ValueError("运行进程与最近成功启动的版本冲突")
+    elif active:
+        pending = shared / STATE / "legacy.json"
+        if pending.exists() and _read(pending)["active"] == active:
+            raise ValueError("已生成旧版回切副本，请核实实际写入者，不能猜选在用目录")
+        origin = shared.parent / active["directory"]
+        if origin.parent != shared.parent or _release(origin) != active["release"]:
+            raise ValueError("最近成功启动的版本身份不符")
+        pid, root, env = None, dest, {}
+    else:
+        older = [p for p in version.parent.iterdir()
+                 if p != version and p != shared and (p / "release-info.json").exists()]
+        unexpected = [p for p in shared.iterdir() if p.name not in (STATE, ".aitc-start.lock")]
+        if older or unexpected:
+            raise ValueError("未查到唯一在用版本，已有部署不能按空环境初始化")
+        pid, origin, root, env = None, version, version, {}
+    return dict(pid=pid, directory=origin.name, release=_release(origin),
+                source=str(root), overrides=_overrides(origin, root, env))
+
+
+def _verify_base(root, version):
+    # 不用旧目录永久遮蔽新基准，也不自动覆盖现场维护值。
+    for name in BASELINES:
+        if _read(root / name) != _read(version / name):
+            raise ValueError(f"随包基准存在差异，需先核实转换方案：{name}")
+
+
+def _state(shared):
+    if shared.resolve() != shared:
+        raise ValueError("shared 不允许使用链接")
+    state = shared / STATE
+    if state.is_symlink():
+        raise ValueError("配置迁移目录不允许使用链接")
+    state.mkdir(mode=0o700, exist_ok=True)
+    for p in (shared, state):
+        if p.stat().st_uid != os.geteuid() or not os.access(p, os.W_OK | os.X_OK):
+            raise ValueError(f"请核实目录归属和写入权限：{p}")
+    return state
+
+
+def preflight(version, shared):
+    state = _state(shared)
+    cfg = shared / "config"
+    if _root(version, os.environ, shared) != cfg:
+        raise ValueError("目标版本配置路径与本实例不一致")
+    _overrides(version, cfg, os.environ)
+    source = _source(version, shared)
+    root = Path(source["source"])
+    origin = version.parent / source["directory"]
+    launcher = shared / "export_daily.sh"
+    if launcher.is_symlink() or (launcher.exists() and _regular(launcher).read_bytes() != _LAUNCHER):
+        raise ValueError("固定导出入口已有其他内容，已保留")
+    if cfg.is_symlink() or (shared / "config_versions").is_symlink():
+        raise ValueError("共享配置及历史不得使用链接")
+    if (shared / "config_versions/pending.json").exists() and root == cfg and not source["pid"]:
+        # 预检不写在用配置。只在停旧、持锁的 start 交接点恢复上个事务。
+        raise ValueError("存在中断的配置写入，须按最近成功版本的启动计划恢复")
+    required = sum(Path(source["overrides"].get(name, root / name)).stat().st_size
+                   for name in config_store.REQUIRED)
+    if shutil.disk_usage(shared).free < required * 4:
+        raise ValueError("磁盘空间不足，无法保留迁移副本及配置历史")
+    stage, files = _stable(root, state, source["overrides"])
+    if shutil.disk_usage(shared).free < sum((stage / name).stat().st_size for name in files) * 3:
+        raise ValueError("磁盘空间不足，无法保留副本及历史")
+    _verify_base(stage, version)
+    target = files if root == cfg else (_inventory(cfg) if cfg.exists() else None)
+    if root != cfg and target is not None and target != files:
+        if not (origin / COMPAT).exists() or _read(origin / COMPAT)["base"] != target:
+            raise ValueError(f"源和共享目标冲突：{sorted(_changes(target, files))}")
+    plan = dict(**source, target=target, before=files, backup=str(stage), prepared_at=_now(),
+                release_target=_release(version), active=_active(shared))
+    _save(version / PLAN, plan)
+    print(f"配置预检 {root} → {cfg}，{len(files)} 项，副本 {stage}，指纹 {version / PLAN}")
+    return stage
+
+
+def handover(version, shared):
+    """仅在原启动互斥锁内、两端口预检通过后调用。停旧后的源目录才是最终修订。"""
+    if running(version.parent):
+        raise ValueError("仍有在用服务，禁止启动第二个写入进程")
+    plan = _read(version / PLAN)
+    state = _state(shared)
+    active = _active(shared)
+    dest = shared / "config"
+    if plan["release_target"] != _release(version):
+        raise ValueError("待启动版本已变，请重新部署预检")
+    if plan["active"] != active:
+        if not active or active["directory"] != version.name or active["release"] != _release(version):
+            raise ValueError("活动版本已变，请重新部署预检")
+        plan.update(source=str(dest), directory=version.name, overrides={}, release=_release(version))
+    root = Path(plan["source"])
+    origin = version.parent / plan["directory"]
+    if (state / "legacy.json").exists():
+        rollback = _read(state / "legacy.json")
+        if rollback["active"] == active and rollback["directory"] != origin.name:
+            raise ValueError("旧版回切后须在其运行期间重新部署预检，防止丢失后续写入")
+    if origin.parent != shared.parent or root not in (origin, dest) or _release(origin) != plan["release"]:
+        raise ValueError("预检来源不再可信")
+    if (shared / "config_versions/pending.json").exists():
+        if root != dest:
+            raise ValueError("共享配置有未闭合事务，禁止跨布局接续")
+        config_store.recover(root, shared)
+    stage, files = _stable(root, state, plan["overrides"])
+    _verify_base(stage, version)
+    changes = _changes(plan["before"], files)
+    journal = state / "handover.json"
+    previous = _read(journal) if journal.exists() else {}
+    if dest.is_symlink():
+        raise ValueError("禁止替换配置链接")
+    target = _inventory(dest) if dest.exists() else None
+    event = dict(directory=version.name, release=_release(version), backup=plan["backup"],
+                 source=str(root), stage=str(stage), files=files, changes=changes, started_at=_now())
+    if root != dest and target != files:
+        recovering = (previous.get("status") == "prepared" and previous.get("files") == files
+                      and previous.get("directory") == version.name and target is None
+                      and previous.get("saved") and _inventory(Path(previous["saved"])) == plan["target"])
+        if target != plan["target"] and not recovering:
+            raise ValueError("停旧后共享目录发生无法解释的变化，已保留原件")
+        saved = state / (stage.name + "-previous")
+        event["saved"] = previous["saved"] if recovering else (str(saved) if target is not None else None)
+        _save(journal, dict(event, status="prepared"))
+        if target is not None:
+            dest.rename(saved)
+        stage.rename(dest)
+    if _inventory(dest) != files:
+        raise ValueError("切换复核失败，保留所有来源和副本")
+    source = "install" if root == version and not active and not plan["pid"] else "upgrade:handover"
+    event["snapshot"] = config_store.snapshot(dest, shared, source)
+    _save(journal, dict(event, status="starting"))
+    print(f"启动前核对 {len(files)} 项，预检后新增、修改或删除 {len(changes)} 项，记录 {journal}")
+    return event
+
+
+_LAUNCHER = b"""#!/usr/bin/env bash
+# AITC managed daily exporter
+set -euo pipefail
+cd "$(dirname "${BASH_SOURCE[0]}")"
+state=.aitc-upgrade/active.json
+[[ -f "$state" && ! -L "$state" ]] || { echo 'AITC exporter unavailable' >&2; exit 1; }
+release=$(python3 -I -B -c 'import json,sys; print(json.load(open(sys.argv[1]))["directory"])' "$state")
+[[ "$release" != . && "$release" != .. && "$release" =~ ^[a-zA-Z0-9._-]+$ ]] || exit 1
+dir="../$release"
+[[ ! -L "$dir" && ! -L "$dir/tools" && -f "$dir/tools/export_daily.sh" && ! -L "$dir/tools/export_daily.sh" ]] || exit 1
+exec bash "$dir/tools/export_daily.sh" "$@"
+"""
+
+
+def check_child(version, shared, pid, pool, settings):
+    from tools import experience_review as review
+    actual = running(version.parent)
+    if not actual or actual[:2] != (pid, version) or _root(version, actual[2], shared) != shared / "config":
+        raise ValueError("子进程路径或有效配置与预期不一致")
+    if pool != shared and any(actual[2].get(k) != str(v) for k, v in review._paths(pool).items()):
+        raise ValueError("子进程使用的经验池与预期不一致")
+    config_store.validate(shared / "config")
+    # 只读直连已校验归属的本机监听口，不用系统代理，不跟随重定向。
+    host = "127.0.0.1" if settings.http_host in ("", "0.0.0.0") else settings.http_host
+    for name in ("road_info", "cross_info"):
+        path = shared / "config" / "lib" / f"{name}.json"
+        for _ in range(3):
+            before = _read(path)
+            connection = HTTPConnection(host, settings.http_port, timeout=5)
+            try:
+                connection.request("GET", f"/{name}?full=true")
+                response = connection.getresponse()
+                result = json.loads(response.read())
+                if response.status != 200 or not isinstance(result, dict) or result.get("status") != "success":
+                    raise ValueError(f"{name} 业务只读检查失败")
+            except (HTTPException, ValueError) as exc:
+                raise ValueError(f"{name} 业务只读检查失败") from exc
+            finally:
+                connection.close()
+            if result.get("items") in (before, _read(path)):
+                break
+        else:
+            raise ValueError(f"{name} 业务回读和落盘不一致，禁止标记启动成功")
+
+
+def finish(version, shared, event, pid, pool):
+    state = shared / STATE
+    record = dict(event, pid=pid, status="listening", at=_now(), experience_root=str(pool))
+    if (version / "tools/export_daily.sh").is_file():
+        launcher = shared / "export_daily.sh"
+        if not launcher.exists():
+            _write(launcher, _LAUNCHER)
+    _save(state / (Path(event["stage"]).name + ".json"), record)
+    _save(state / "handover.json", record)
+    _save(state / ACTIVE, {k: record[k] for k in ("directory", "release", "pid", "at", "snapshot", "experience_root")})
+
+
+def legacy_copy(version, shared, old):
+    """停旧后准备隔离的旧布局。保留随包部署工具、独立环境及池选择逻辑，不启动服务。"""
+    from tools import experience_review as review
+
+    if old.parent != version.parent or old == version or old.resolve() != old:
+        raise ValueError("旧版本必须是同一实例的独立目录")
+    active = _active(shared)
+    if not active or active["directory"] != version.name or active["release"] != _release(version):
+        raise ValueError("请从已确认的当前版本执行回切预演")
+    if running(version.parent):
+        raise ValueError("服务仍在运行，不能冻结回切副本")
+    old_info = _release(old)
+    if old_info["commit"] != "38ae026599f8bd91b5d458287850893705fc4ee3":
+        raise ValueError("此旧版尚无可验证的兼容规则，已阻止降级")
+    old_env, current_env = _env(old), _env(version)
+    if _root(old, old_env, shared) != old or _overrides(old, old, old_env):
+        raise ValueError("旧版存在路径覆盖，不能安全降级")
+    keys = {key for key in old_env.keys() | current_env.keys() if key.startswith(("AITC_", "NACOS_"))}
+    if any(old_env.get(k) != current_env.get(k) for k in keys - {"AITC_CONFIG_ROOT"}):
+        raise ValueError("新旧环境、Nacos 或保护条件不一致，禁止自动降级")
+    for script in ("deploy.sh", "start.sh", "experience_review.py"):
+        _regular(old / "tools" / script)
+    live = review._source(shared)
+    if (live / review.TABLE).exists() or (live / review.MANIFEST).exists():
+        with review._read_locks(live):
+            review._validate(live)
+            manifest = _read(live / review.MANIFEST)
+            sample = _read(live / review.SAMPLES).get("state", {})
+            if (manifest.get("seeded_point_lane_masks") or manifest.get("rollback_seeded_point_lane_masks")
+                    or sample.get("seeded_point_lane_masks") or sample.get("pending_publication")):
+                raise ValueError("旧版不支持车道掩码或有待发布记录，已阻止降级")
+    root = shared / "config"
+    _verify_base(root, old)
+    stage, base = _stable(root, _state(shared), {})
+    copy = Path(mkdtemp(prefix=old.name + "-compat-", dir=old.parent))
+    excludes = shutil.ignore_patterns(".venv", "__pycache__", ".aitc-*", "server.log*", "AITC.log",
+                                      "logs_data", "experience_pool", "experience_versions")
+    def skip(folder, names):
+        ignore = set(excludes(folder, names))
+        for name in set(names) - ignore:
+            path = Path(folder) / name
+            rel = str(path.relative_to(old))
+            if rel in config_store.FILES or rel == config_store.SCHEDULE:
+                ignore.add(name)
+            elif path.is_symlink():
+                raise ValueError(f"旧版目录存在链接：{rel}")
+        return ignore
+
+    shutil.copytree(old, copy, dirs_exist_ok=True, ignore=skip)
+    _copy(stage, copy, base, {})
+    if _inventory(copy) != base or _release(copy) != old_info or _inventory(root) != base:
+        raise ValueError("回切兼容副本校验失败")
+    _save(copy / COMPAT, {"base": base, "active": active, "source": str(old), "backup": str(stage)})
+    _save(shared / STATE / "legacy.json", {"active": active, "directory": copy.name})
+    return copy
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("action", choices=("inspect", "prepare-rollback"))
+    parser.add_argument("--legacy", type=Path)
+    args = parser.parse_args()
+    shared = ROOT.parent / "shared"
+    if args.action == "inspect":
+        live = running(ROOT.parent)
+        print("运行实例", live[:2] if live else "无进程", "最近成功启动", _active(shared))
+        path = shared / STATE / "handover.json"
+        if path.exists():
+            status = _read(path)
+            print("交接", status["status"], status["directory"], "备份", status["backup"])
+        return
+    if not args.legacy:
+        parser.error("prepare-rollback 需要 --legacy 指明待回切版本")
+    import fcntl
+    with (shared / ".aitc-start.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        print("已准备旧布局副本，未启动服务", legacy_copy(ROOT, shared, args.legacy.absolute()))
+
+
+if __name__ == "__main__":
+    os.umask(0o077)
+    try:
+        main()
+    except (OSError, ValueError, KeyError) as exc:
+        sys.exit(f"升级检查失败：{exc}")

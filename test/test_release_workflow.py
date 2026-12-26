@@ -15,7 +15,7 @@ from tools import release
 class ReleaseWorkflowTest(TestCase):
     scripts = (
         "deploy.sh", "backfill.sh", "export_experience.sh", "start.sh",
-        "update_env.sh", "backfill_experience.py", "experience_review.py",
+        "update_env.sh", "backfill_experience.py", "experience_review.py", "config_upgrade.py",
     )
 
     def setUp(self):

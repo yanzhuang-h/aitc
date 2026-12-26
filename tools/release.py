@@ -377,7 +377,7 @@ def prepare_delivery(root: Path, version: str, commit: str) -> None:
     """仅检查归档中实际交付的脚本，避免工作区未提交文件掩盖缺件。"""
     scripts = (
         "deploy.sh", "backfill.sh", "export_experience.sh", "start.sh",
-        "update_env.sh", "backfill_experience.py", "experience_review.py",
+        "update_env.sh", "backfill_experience.py", "experience_review.py", "config_upgrade.py",
     )
     for resource in sorted(RUNTIME_MARKDOWN):
         if not (root / resource).is_file():
