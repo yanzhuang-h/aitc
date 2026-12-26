@@ -247,10 +247,11 @@ def _pool_idle(root):
     return True
 
 
-def _learning(shared, day, runs, emit, gap):
+def _learning(shared, day, runs, emit, gap, warn):
     # 取运行日实际使用的池，学习证据固定为前一来源日。
     pools = list(dict.fromkeys(run["pool"] for run in runs))
     results = []
+    absent = 0
     daily = shared / "logs_data/experience_pool/daily" / day
     for pool in pools:
         inputs = []
@@ -258,6 +259,7 @@ def _learning(shared, day, runs, emit, gap):
         report = root / "experience_pool/runs" / f"{day}.json"
         try:
             if not _checked(report).exists():
+                absent += 1
                 continue
             if not _pool_idle(root):
                 gap("经验发布尚未完成，请稍后重试")
@@ -268,41 +270,46 @@ def _learning(shared, day, runs, emit, gap):
             if data.get("source_date") != day:
                 gap(f"{day} 日更记录来源日不符")
                 continue
-            if status not in COMPLETED:
-                gap(f"{day} 日更状态异常")
             prefix = "" if not results else f"learning_pools/{len(results)}/"
             run_file = prefix + f"experience_pool/runs/{day}.json"
             inputs.append((report, run_file))
-            row = dict(pool=pool, run=run_file, status=status if status in COMPLETED else "pending",
-                       samples_as_of="collection_time")
+            row = dict(pool=pool, run=run_file, status=status)
             results.append(row)
-            local = root / "daily" / day
-            if pool != "." and _checked(local).is_dir():
-                artifacts = data.get("artifacts", {})
-                local_source = isinstance(artifacts, dict) and str(artifacts.get("observations", "")).endswith(
-                    f"/{pool}/daily/{day}/observations.json")
-                source = local if local_source or not daily.is_dir() else daily
+            if status in ("skipped_missing_source_data", "waiting_complete_source_pair"):
+                # 只收录跳过记录，避免归入同名旧结果。所有文件统一在下方通过安全检查。
+                warn(f"{day} 日更未产出，仅影响学习核对，无需补交")
+            elif not isinstance(status, str) or status not in COMPLETED:
+                row["status"] = "pending"
+                gap(f"{day} 日更状态异常")
             else:
-                source = daily
-            updated = status in COMPLETED and status != "completed_no_qualified_samples"
-            for name in ("observations", "normalization_report", "near_capacity_candidates", "pool_update_report"):
-                path = source / f"{name}.json"
-                if _checked(path).is_file():
-                    if name == "pool_update_report" and not updated:
-                        continue
-                    inputs.append((path, prefix + f"logs_data/experience_pool/daily/{day}/{name}.json"))
-                elif status in COMPLETED and (name != "pool_update_report" or updated):
-                    gap(f"日更缺少 {name}.json")
-            for name in ("online_experience_samples", "online_experience_rolling"):
-                path = root / "experience_pool" / f"{name}.json"
-                if _checked(path).is_file():
-                    # 采集时点的可变样本不冒充历史活动表；大文件由 add 流式处理。
-                    if name == "online_experience_samples" and _pending_publication(path):
-                        gap("样本池仍有待发布记录，请稍后重试")
-                    row[name + "_mtime_ns"] = path.stat().st_mtime_ns
-                    inputs.append((path, prefix + f"experience_pool/{name}.json"))
-                elif updated:
-                    gap(f"缺少 {name}.json")
+                row["samples_as_of"] = "collection_time"
+                local = root / "daily" / day
+                if pool != "." and _checked(local).is_dir():
+                    artifacts = data.get("artifacts", {})
+                    local_source = isinstance(artifacts, dict) and str(artifacts.get("observations", "")).endswith(
+                        f"/{pool}/daily/{day}/observations.json")
+                    source = local if local_source or not daily.is_dir() else daily
+                else:
+                    source = daily
+                updated = status != "completed_no_qualified_samples"
+                for name in ("observations", "normalization_report", "near_capacity_candidates", "pool_update_report"):
+                    path = source / f"{name}.json"
+                    if _checked(path).is_file():
+                        if name == "pool_update_report" and not updated:
+                            continue
+                        inputs.append((path, prefix + f"logs_data/experience_pool/daily/{day}/{name}.json"))
+                    elif name != "pool_update_report" or updated:
+                        warn(f"{day} 日更缺少 {name}.json")
+                for name in ("online_experience_samples", "online_experience_rolling"):
+                    path = root / "experience_pool" / f"{name}.json"
+                    if _checked(path).is_file():
+                        # 采集时点的可变样本不冒充历史活动表；大文件由 add 流式处理。
+                        if name == "online_experience_samples" and _pending_publication(path):
+                            gap("样本池仍有待发布记录，请稍后重试")
+                        row[name + "_mtime_ns"] = path.stat().st_mtime_ns
+                        inputs.append((path, prefix + f"experience_pool/{name}.json"))
+                    elif updated:
+                        warn(f"{day} 日更缺少 {name}.json")
         except (ValueError, OSError, RuntimeError, TypeError):
             gap(f"{day} 日更证据异常，需重新核实")
         for path, relative in inputs:
@@ -311,8 +318,9 @@ def _learning(shared, day, runs, emit, gap):
             gap("日更期间证据发生变化，请稍后重试")
     disabled = runs and all(str(r["flags"].get("AITC_EXPERIENCE_POOL_ENABLED", "1")).lower()
                             in ("0", "no", "false", "off") for r in runs)
-    if not results and not disabled:
-        gap(f"缺少来源日 {day} 的日更记录")
+    # 日更只供学习核对。当批实际用过的经验仍由 _snapshot_files 严格校验。
+    if absent and not disabled:
+        warn(f"{absent} 个经验池缺少来源日 {day} 的日更记录，仅影响学习核对，无需补交")
     return results
 
 
@@ -380,7 +388,8 @@ def collect(shared: Path, day: str, add, gap) -> dict:
             for path in paths:
                 emit(path, str(path.relative_to(shared)))
             copied.add(identity)
-    learning = _learning(shared, (source_date - timedelta(days=1)).isoformat(), runs, emit, gap)
+    warnings = []
+    learning = _learning(shared, (source_date - timedelta(days=1)).isoformat(), runs, emit, gap, warnings.append)
     for path, stamp in seen.items():
         try:
             if _stamp(path) == stamp:
@@ -390,4 +399,4 @@ def collect(shared: Path, day: str, add, gap) -> dict:
         gap("收集期间源文件发生变化，请稍后重试")
         break
     return dict(timeline=timeline, config_events=changes, experience_events=pool_changes,
-                learning=learning, boot_ids=[r["boot_id"] for r in runs])
+                learning=learning, warnings=warnings, boot_ids=[r["boot_id"] for r in runs])

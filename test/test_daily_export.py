@@ -38,7 +38,7 @@ def prepare(parent, day):
 
 class DailyExport(TestCase):
     def setUp(self):
-        self.parent = Path(self.enterContext(TemporaryDirectory()))
+        self.parent = Path(self.enterContext(TemporaryDirectory())) / 'home/user/Server_AITC/TLSserver'
         self.day = str(datetime.now(daily_export.ZONE).date() - timedelta(days=1))
         self.shared = prepare(self.parent, self.day)
 
@@ -48,7 +48,7 @@ class DailyExport(TestCase):
         self.assertEqual(proc.returncode, code, proc.stdout + proc.stderr)
         return json.loads(proc.stdout.splitlines()[0])
 
-    def test_one_command_retry_and_pending(self):
+    def test_one_command_retry_and_missing_core_log(self):
         self.assertFalse(self.run_export("--check")["deliverable"])
         self.assertFalse((self.shared/"daily_exports").exists())
         day = self.run_export()
@@ -60,8 +60,7 @@ class DailyExport(TestCase):
         again = self.run_export("--date", self.day)
         self.assertTrue(again["reused"])
         self.assertEqual(day["sha256"], again["sha256"])
-        source = str(datetime.fromisoformat(self.day).date() - timedelta(days=1))
-        (self.shared / "experience_pool/runs" / (source + ".json")).unlink()
+        (self.shared / "logs_data/flow" / (self.day + "_flow.txt")).unlink()
         partial = self.run_export("--date", self.day, "--check", code=2)
         self.assertFalse(partial["deliverable"])
         with self.assertRaisesRegex(ValueError, "完整包已保留"):
@@ -98,6 +97,48 @@ class DailyExport(TestCase):
         self.assertFalse(failed["deliverable"])
         for path in (ext, shadow):
             self.assertTrue(any(path.name in gap and "逆序" in gap for gap in failed["gaps"]))
+
+    def test_missing_previous_learning_is_advisory_only(self):
+        source = str(datetime.fromisoformat(self.day).date() - timedelta(days=1))
+        runs = self.shared / "experience_pool/runs"
+        (runs / (source + ".json")).unlink()
+        (runs / (self.day + ".json")).write_text(json.dumps({"source_date": self.day}))
+        result = self.run_export()
+        self.assertEqual((result["day"], result["status"], result["gaps"]), (self.day, "complete", []))
+        self.assertTrue(result["deliverable"])
+        self.assertIn(source, result["warnings"][0])
+        with tarfile.open(result["path"]) as archive:
+            manifest = json.load(archive.extractfile("manifest.json"))
+            self.assertEqual(manifest["learning"], [])
+            self.assertEqual(manifest["learning_source_date"], source)
+            self.assertEqual(manifest["warnings"], result["warnings"])
+            self.assertFalse(any("experience_pool/runs/" in name for name in archive.getnames()))
+            self.assertIn(self.day + "_flow.txt", archive.getnames())
+            self.assertTrue(any(n.startswith("experience_history/") for n in archive.getnames()))
+        self.assertTrue(self.run_export()["reused"])
+        (self.shared / "logs_data/extend" / (self.day + "_extend.txt")).unlink()
+        self.assertFalse(self.run_export("--check", code=2)["deliverable"])
+        self.assertEqual(daily_export._hash(Path(result["path"])), result["sha256"])
+
+    def test_absent_learning_artifact_is_optional_but_unsafe_data_is_blocked(self):
+        next((self.shared / "logs_data/experience_pool/daily").glob("*/observations.json")).unlink()
+        result = self.run_export()
+        self.assertTrue(result["deliverable"])
+        self.assertIn("observations.json", result["warnings"][0])
+        samples = self.shared / "experience_pool/online_experience_samples.json"
+        samples.write_text('{"password":"hidden-example"}')
+        with self.assertRaisesRegex(ValueError, "敏感"):
+            daily_export.export(self.shared, self.day)
+        self.assertEqual(daily_export._hash(Path(result["path"])), result["sha256"])
+
+    def test_skipped_learning_report_still_passes_through_security_check(self):
+        path = next((self.shared / "experience_pool/runs").glob("*.json"))
+        record = json.loads(path.read_bytes())
+        record.update(status="skipped_missing_source_data", password="hidden-example")
+        path.write_text(json.dumps(record))
+        with self.assertRaisesRegex(ValueError, "敏感"):
+            daily_export.export(self.shared, self.day)
+        self.assertFalse(list(self.shared.rglob("*.tar.gz")))
 
     def test_full_disk_and_interruption_do_not_replace(self):
         original = daily_export.export(self.shared)

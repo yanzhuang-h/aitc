@@ -163,6 +163,18 @@ class DailySourcesTests(TestCase):
         self.assertNotIn("experience_pool/runs/2026-12-24.json", self.copied)
         self.assertNotIn("releases/boot-later/run.json", self.copied)
 
+    def test_missing_source_data_does_not_include_leftover_learning_files(self):
+        for status in ("skipped_missing_source_data", "waiting_complete_source_pair"):
+            with self.subTest(status):
+                self.copied.clear()
+                _write(self.shared / "experience_pool/runs/2026-12-23.json",
+                       dict(source_date="2026-12-23", status=status))
+                result = self.collect()
+                self.assertEqual([], self.gaps)
+                self.assertEqual(result["learning"][0]["status"], status)
+                self.assertIn("未产出", result["warnings"][0])
+                self.assertFalse(any("observations.json" in k for k in self.copied))
+
     def test_pending_samples_block_complete_export(self):
         _write(self.shared / "experience_pool/online_experience_samples.json",
                {"state": {"pending_publication": True}})

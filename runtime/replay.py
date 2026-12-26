@@ -352,10 +352,6 @@ def run_worker(options, mode):
                 stack.enter_context(patch.object(writer, 'write_experience', new=lambda data, road: None))
                 for target in ('datahub.cache_processor.datetime', 'lib.control_functions.schedule_control.datetime'):
                     stack.enter_context(patch(target, ReplayDatetime))
-            else:
-                # 仅旧显式入口走离线试点，按日复算保留程序原有上线范围。
-                from lib import fine_turn_reference
-                stack.enter_context(patch.object(fine_turn_reference, 'REPLAY_ONLY_ROADS', frozenset()))
             # 用函数直接替换，避免 Mock 保存全天逐条时钟调用记录。
             stack.enter_context(patch('time.time', new=lambda: now[0]))
             stack.enter_context(patch('time.localtime', new=lambda stamp=None: real_localtime(now[0] if stamp is None else stamp)))

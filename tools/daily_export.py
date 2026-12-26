@@ -192,8 +192,9 @@ def export(shared, day=None, *, check=False):
                 manifest, size = collect(shared, day, work / "files")
                 path, digest, reused = _publish(work, base, manifest)
                 result.update(path=str(path), size=path.stat().st_size, sha256=digest, reused=reused)
-    warnings = [f"{name} 不同路口交错记录 {info['interleaved']} 次，保留原顺序"
-                for name, info in manifest["logs"]["files"].items() if info.get("interleaved")]
+    warnings = list(manifest["warnings"])
+    warnings.extend(f"{name} 不同路口交错记录 {info['interleaved']} 次，保留原顺序"
+                    for name, info in manifest["logs"]["files"].items() if info.get("interleaved"))
     if warnings:
         result["warnings"] = warnings
     usage = resource.getrusage(resource.RUSAGE_SELF)
