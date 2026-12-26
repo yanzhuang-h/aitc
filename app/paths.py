@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
+from app.config_store import config_path, root_path
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 
@@ -27,18 +28,28 @@ def _load_dotenv_for_paths() -> None:
         value = value.strip().strip("'\"")
         # 这里只提前加载路径根目录，其他配置仍交给 app.config 的 dotenv 处理，
         # 避免测试/默认值被 .env 里的 AITC_TCP_HOST 等覆盖。
-        if key == "AITC_DATA_ROOT" and key not in os.environ:
+        if key in {"AITC_DATA_ROOT", "AITC_CONFIG_ROOT"} and key not in os.environ:
             os.environ[key] = value
 
 
 _load_dotenv_for_paths()
+CONFIG_ROOT = root_path()
+CONFIG_BASE = CONFIG_ROOT or PROJECT_ROOT
+CROSS_INFO_PATH = CONFIG_BASE / "lib/cross_info.json"
+OFFLINE_EXPERIENCE_PATH = CONFIG_BASE / "lib/offline_experience.json"
+SCHEDULE_DIR = CONFIG_BASE / "time_schedule/schedule_json"
 
 
 def _resolve(env_name: str, default: Path) -> Path:
+    if CONFIG_ROOT:
+        default = config_path(str(default.relative_to(PROJECT_ROOT)), default)
     value = os.getenv(env_name)
     if value is None or not value.strip():
         return default
-    return Path(value.strip())
+    override = Path(value.strip())
+    if CONFIG_ROOT and override.absolute() != default:
+        raise ValueError(f"{env_name} 与共享目录冲突，拒绝分流")
+    return override
 
 
 GREEN_WAVE_CORRIDORS_PATH = _resolve(
@@ -48,6 +59,10 @@ GREEN_WAVE_CORRIDORS_PATH = _resolve(
 # 运行期可变状态根目录：默认仍在版本目录，生产通过 AITC_DATA_ROOT 指向 ../shared
 _DATA_ROOT_ENV = os.getenv("AITC_DATA_ROOT", "").strip()
 DATA_ROOT = Path(_DATA_ROOT_ENV) if _DATA_ROOT_ENV else PROJECT_ROOT
+if CONFIG_ROOT:
+    DATA_ROOT = DATA_ROOT.resolve()
+    if DATA_ROOT == PROJECT_ROOT or DATA_ROOT.resolve() == CONFIG_ROOT:
+        raise ValueError("共享配置需要独立的 AITC_DATA_ROOT")
 LOGS_DIR = DATA_ROOT / "logs_data"
 CONTROLLER_TIMETABLE_PATH = DATA_ROOT / "datahub" / "runtime" / "controller_timetable.json"
 # 未配置共享目录时保持旧布局 lib/experience_pool，避免本地/旧部署行为变化

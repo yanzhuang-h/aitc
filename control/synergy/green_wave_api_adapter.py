@@ -14,10 +14,14 @@ from __future__ import annotations
 
 from typing import Any, Mapping
 
-# 文档1 返回示例中的配置文件路径（按部署位置统一为 corridors）
-from app.paths import GREEN_WAVE_CORRIDORS_PATH
+from app import paths
 
-CONFIG_FILE = str(GREEN_WAVE_CORRIDORS_PATH)
+
+# file.path 是旧客户端使用的逻辑标签，切换配置布局不改变其值。
+CONFIG_FILE = str(
+    paths.PROJECT_ROOT / "lib/green_wave_corridors.json"
+    if paths.CONFIG_ROOT is not None else paths.GREEN_WAVE_CORRIDORS_PATH
+)
 
 # 文档1 未提供但 corridor 必须的默认值（与现有 lvbo_01 配置保持一致）
 DEFAULT_CYCLE_SECONDS = 90

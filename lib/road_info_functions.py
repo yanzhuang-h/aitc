@@ -1,6 +1,7 @@
 import copy
 import threading
 
+from app import config_store
 from app.paths import ROAD_INFO_PATH
 from lib.controller_timetable import effective_period_bounds, validate_controller_periods
 from lib.control_functions.global_processors.phase_adapter import phase_bounds
@@ -111,7 +112,7 @@ def validate_and_save_road_info(payload, dry_run=False):
         cross_id = _normalize_cross_id(payload)
         road_info = _normalize_road_info(payload)
 
-        with _write_lock:
+        with config_store.mutation("http.road_info_functions", dry_run), _write_lock:
             data = read_json_object(ROAD_INFO_PATH)
             operation = "updated" if cross_id in data else "created"
             if not dry_run:
@@ -138,7 +139,7 @@ def add_road_info(payload):
         cross_id = _normalize_cross_id(payload)
         road_info = _normalize_road_info(payload)
 
-        with _write_lock:
+        with config_store.mutation("http.road_info_functions", False), _write_lock:
             data = read_json_object(ROAD_INFO_PATH)
             if cross_id in data:
                 raise ValueError(f"Cross_id {cross_id} already exists")
@@ -155,7 +156,7 @@ def update_road_info(payload):
         cross_id = _normalize_cross_id(payload)
         road_info = _normalize_road_info(payload)
 
-        with _write_lock:
+        with config_store.mutation("http.road_info_functions", False), _write_lock:
             data = read_json_object(ROAD_INFO_PATH)
             if cross_id not in data:
                 raise ValueError(f"Cross_id {cross_id} does not exist")
@@ -173,7 +174,7 @@ def delete_road_info(cross_id, dry_run=False):
         if not cross_id.isdigit():
             raise ValueError("Cross_id must be numeric")
 
-        with _write_lock:
+        with config_store.mutation("http.road_info_functions", dry_run), _write_lock:
             data = read_json_object(ROAD_INFO_PATH)
             existed = cross_id in data
             if existed and not dry_run:

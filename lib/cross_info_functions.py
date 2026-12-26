@@ -1,13 +1,14 @@
 import copy
 import os
+from app import config_store
 import threading
 
 from lib._local_json_store import read_json_object, write_json_object
 
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-CROSS_INFO_PATH = os.path.join(BASE_DIR, "cross_info.json")
-CODE_CONFIG_PATH = os.path.join(BASE_DIR, "code_config.json")
+CROSS_INFO_PATH = str(config_store.config_path("lib/cross_info.json", os.path.join(BASE_DIR, "cross_info.json")))
+CODE_CONFIG_PATH = str(config_store.config_path("lib/code_config.json", os.path.join(BASE_DIR, "code_config.json")))
 
 _DIRECTIONS = ("U", "D", "L", "R")
 _GLOBAL_GROUPS = ("aibi_road", "online")
@@ -207,7 +208,7 @@ def validate_and_save_cross_info(payload, dry_run=False):
         cross_info = _normalize_cross_info(payload)
         code_config = _normalize_code_config(payload)
 
-        with _write_lock:
+        with config_store.mutation("http.cross_info_functions", dry_run), _write_lock:
             data = read_json_object(CROSS_INFO_PATH)
             operation = _operation(data, cross_id)
             files = {"cross_info.json": ("lib/cross_info.json", operation)}
@@ -238,7 +239,7 @@ def add_cross_info(payload):
         cross_id = _normalize_cross_id(payload)
         cross_info = _normalize_cross_info(payload)
 
-        with _write_lock:
+        with config_store.mutation("http.cross_info_functions", False), _write_lock:
             data = read_json_object(CROSS_INFO_PATH)
             if cross_id in data:
                 raise ValueError(f"Cross_id {cross_id} already exists")
@@ -255,7 +256,7 @@ def update_cross_info(payload):
         cross_id = _normalize_cross_id(payload)
         cross_info = _normalize_cross_info(payload)
 
-        with _write_lock:
+        with config_store.mutation("http.cross_info_functions", False), _write_lock:
             data = read_json_object(CROSS_INFO_PATH)
             if cross_id not in data:
                 raise ValueError(f"Cross_id {cross_id} does not exist")
@@ -273,7 +274,7 @@ def delete_cross_info(cross_id, dry_run=False, delete_code=True):
         if not cross_id.isdigit():
             raise ValueError("Cross_id must be numeric")
 
-        with _write_lock:
+        with config_store.mutation("http.cross_info_functions", dry_run), _write_lock:
             data = read_json_object(CROSS_INFO_PATH)
             existed = cross_id in data
             if existed and not dry_run:

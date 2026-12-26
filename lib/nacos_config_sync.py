@@ -5,9 +5,12 @@ import json
 import logging
 import os
 import threading
+from pathlib import Path
 from time import monotonic
 from urllib import error, parse, request
 
+from app.config_store import CONTROLLER, SCHEDULE, config_path, http_changes, read_lock, transaction
+from lib._local_json_store import read_json_object, write_json_object
 from lib.floating_value import FLOATING_VALUE_PATH, replace_floating_value_records
 from lib.road_state import ROAD_STATE_PATH, replace_road_state_config
 from phase_check import (
@@ -20,6 +23,8 @@ from time_schedule.nacos_schedule_config import (
     WORKDAY_PREFIX,
     WEEKEND_PREFIX,
     apply_time_schedule_config,
+    load_time_schedule_config,
+    load_time_schedule_manifest,
     save_time_schedule_manifest,
     validate_time_schedule_config,
     validate_time_schedule_manifest,
@@ -30,7 +35,33 @@ LOGGER = logging.getLogger(__name__)
 REPEAT_ERROR_LOG_SECONDS = 300
 
 
+_STATE = "nacos_sync_state.json"
+
+
+def _shared():
+    return bool(os.getenv("AITC_CONFIG_ROOT", "").strip())
+
+
+def _sha256(text):
+    return hashlib.sha256(text.encode()).hexdigest()
+
+
+def _read_state():
+    path = config_path(_STATE, _STATE)
+    return read_json_object(path)
+
+
+def _fingerprint(path):
+    try:
+        with Path(path).open("rb") as stream:
+            return hashlib.file_digest(stream, "sha256").hexdigest()
+    except FileNotFoundError:
+        return None
+
+
 class NacosConfigSync:
+    resource = "lib/floating_value.json"
+
     def __init__(self, path=FLOATING_VALUE_PATH):
         self.path = path
         self.server_url = os.getenv(
@@ -88,35 +119,90 @@ class NacosConfigSync:
         if self._thread and self._thread.is_alive():
             self._thread.join(timeout=self.timeout + 1)
 
+    def _baseline(self):
+        if not _shared():
+            return None
+        with read_lock():
+            baseline = _read_state().get(self.config_name)
+            if baseline is not None and (
+                not isinstance(baseline, dict) or not isinstance(baseline.get("files"), dict)
+                or not isinstance(baseline.get("revision"), str)
+            ):
+                raise ValueError(f"invalid Nacos sync state for {self.config_name}")
+            return baseline
+
+    def _check_files(self, previous, files, revision, incoming=None):
+        """只认可已提交指纹或双方内容一致的变更，删除不能由轮询悄悄撤销。"""
+        from_http = http_changes()
+        for name, path in files.items():
+            current = _fingerprint(path)
+            recorded = previous and name in previous["files"]
+            expected = previous["files"][name] if recorded else None
+            unchanged = current == expected if recorded else name not in from_http
+            if unchanged:
+                continue
+            if current and incoming and name in incoming:
+                if json.loads(Path(path).read_text(encoding="utf-8-sig")) == incoming[name]:
+                    continue
+            source = "http" if name in from_http else "local"
+            raise ValueError(
+                f"Nacos conflict source={source} file={name} expected={expected} "
+                f"local={current} remote_revision={revision}"
+            )
+
+    def _unchanged(self, previous, revision, files):
+        if previous is None or revision != previous["revision"]:
+            return False
+        with read_lock():
+            if _read_state().get(self.config_name) != previous:
+                raise ValueError(f"Nacos conflict: concurrent sync for {self.config_name}")
+            self._check_files(previous, files, revision)
+        return True
+
+    def _publish(self, previous, revision, files, apply, incoming=None):
+        if not _shared():
+            apply()
+            return
+        with transaction(f"nacos:{self.config_name}"):
+            state = _read_state()
+            if state.get(self.config_name) != previous:
+                raise ValueError(f"Nacos conflict: concurrent sync for {self.config_name}")
+            self._check_files(previous, files, revision, incoming)
+            apply()
+            state[self.config_name] = {
+                "revision": revision,
+                "files": {name: _fingerprint(path) for name, path in files.items()},
+            }
+            write_json_object(config_path(_STATE, _STATE), state)
+
+    def _revision(self, content):
+        # 同一 Data ID 可在不同环境出现。不要在状态文件中存储 URL 或令牌。
+        return _sha256(json.dumps([self.server_url, self.context_path, self.namespace,
+                                   self.group, self.data_id, content]))
+
+    def _apply(self, value):
+        replace_floating_value_records(value, path=self.path, check_rules=self.check_rules)
+
     def sync_once(self):
         if not self.configured:
             raise RuntimeError("NACOS_PASSWORD is not set")
-
+        previous = self._baseline()
         response = self._get_config()
         content = response.get("content")
         if not isinstance(content, str):
             raise ValueError("Nacos response does not contain configuration content")
-
-        remote_md5 = response.get("md5") or hashlib.md5(
-            content.encode("utf-8")
-        ).hexdigest()
-        if remote_md5 == self._remote_md5:
+        remote_md5 = response.get("md5") or hashlib.md5(content.encode()).hexdigest()
+        revision = self._revision(content)
+        files = {self.resource: self.path}
+        if self._unchanged(previous, revision, files) or (
+            not _shared() and remote_md5 == self._remote_md5
+        ):
             return False
-
-        records = json.loads(content)
-        replace_floating_value_records(
-            records,
-            path=self.path,
-            check_rules=self.check_rules,
-        )
+        value = json.loads(content)
+        self._publish(previous, revision, files, lambda: self._apply(value), {self.resource: value})
         self._remote_md5 = remote_md5
-        LOGGER.info(
-            "Nacos configuration %s/%s synchronized to %s (md5=%s)",
-            self.group,
-            self.data_id,
-            self.path,
-            remote_md5,
-        )
+        LOGGER.info("Nacos configuration %s/%s synchronized to %s (revision=%s)",
+                    self.group, self.data_id, self.path, revision)
         return True
 
     def _run(self):
@@ -232,6 +318,8 @@ class NacosConfigSync:
 
 
 class NacosIntersectionResultConfigSync(NacosConfigSync):
+    resource = "intersection_result_config.json"
+
     def __init__(self, path=INTERSECTION_CONFIG_PATH):
         super().__init__(path=path)
         self.data_id = os.getenv(
@@ -241,35 +329,13 @@ class NacosIntersectionResultConfigSync(NacosConfigSync):
         self.config_name = "intersection-result"
         self.thread_name = "nacos-intersection-result-sync"
 
-    def sync_once(self):
-        if not self.configured:
-            raise RuntimeError("NACOS_PASSWORD is not set")
-
-        response = self._get_config()
-        content = response.get("content")
-        if not isinstance(content, str):
-            raise ValueError("Nacos response does not contain configuration content")
-
-        remote_md5 = response.get("md5") or hashlib.md5(
-            content.encode("utf-8")
-        ).hexdigest()
-        if remote_md5 == self._remote_md5:
-            return False
-
-        config = json.loads(content)
-        replace_intersection_result_config(config, path=self.path)
-        self._remote_md5 = remote_md5
-        LOGGER.info(
-            "Nacos configuration %s/%s synchronized to %s (md5=%s)",
-            self.group,
-            self.data_id,
-            self.path,
-            remote_md5,
-        )
-        return True
+    def _apply(self, value):
+        replace_intersection_result_config(value, path=self.path)
 
 
 class NacosRoadStateSync(NacosConfigSync):
+    resource = "lib/road_state.json"
+
     def __init__(self, path=ROAD_STATE_PATH):
         super().__init__(path=path)
         self.data_id = os.getenv(
@@ -279,32 +345,8 @@ class NacosRoadStateSync(NacosConfigSync):
         self.config_name = "road-state"
         self.thread_name = "nacos-road-state-sync"
 
-    def sync_once(self):
-        if not self.configured:
-            raise RuntimeError("NACOS_PASSWORD is not set")
-
-        response = self._get_config()
-        content = response.get("content")
-        if not isinstance(content, str):
-            raise ValueError("Nacos response does not contain configuration content")
-
-        remote_md5 = response.get("md5") or hashlib.md5(
-            content.encode("utf-8")
-        ).hexdigest()
-        if remote_md5 == self._remote_md5:
-            return False
-
-        config = json.loads(content)
-        replace_road_state_config(config, path=self.path)
-        self._remote_md5 = remote_md5
-        LOGGER.info(
-            "Nacos configuration %s/%s synchronized to %s (md5=%s)",
-            self.group,
-            self.data_id,
-            self.path,
-            remote_md5,
-        )
-        return True
+    def _apply(self, value):
+        replace_road_state_config(value, path=self.path)
 
 
 class NacosControllerTimetableSync(NacosConfigSync):
@@ -320,15 +362,19 @@ class NacosControllerTimetableSync(NacosConfigSync):
         self.thread_name = "nacos-controller-timetable-sync"
 
     def sync_once(self):
-        from lib._local_json_store import write_json_object
         from lib.platform_timetable import compile_timetable
 
+        previous = self._baseline()
         documents = [self._get_config(data_id=name) for name in (self.data_id, self.schedule_id)]
         contents = [document.get("content") for document in documents]
         if not all(isinstance(content, str) for content in contents):
             raise ValueError("controller plan or schedule content missing")
         revisions = [hashlib.sha256(content.encode()).hexdigest() for content in contents]
-        if revisions == self._remote_md5 and os.path.exists(self.path):
+        revision = self._revision(revisions)
+        files = {CONTROLLER: self.path}
+        if self._unchanged(previous, revision, files) or (
+            not _shared() and revisions == self._remote_md5 and os.path.exists(self.path)
+        ):
             return False
         # 两个独立 Data ID 没有共同版本号。复读第一张，避免跨越它的一次更新。
         if self._get_config(data_id=self.data_id).get("content") != contents[0]:
@@ -336,7 +382,10 @@ class NacosControllerTimetableSync(NacosConfigSync):
         snapshot = compile_timetable(*(json.loads(content) for content in contents))
         snapshot.update(namespace=self.namespace, group=self.group,
                         revisions=dict(zip((self.data_id, self.schedule_id), revisions)))
-        write_json_object(self.path, snapshot)
+        # 个别坏槽位照旧留空并记录 issues。整份不可用时保留上次快照。
+        if _shared() and not any(snapshot["roads"].values()):
+            raise ValueError("controller timetable has no usable periods")
+        self._publish(previous, revision, files, lambda: write_json_object(self.path, snapshot))
         self._remote_md5 = revisions
         LOGGER.info("Controller timetable synchronized: roads=%s usable_periods=%s issues=%s",
                     len(snapshot["roads"]), sum(map(len, snapshot["roads"].values())), snapshot["issues"])
@@ -354,7 +403,8 @@ class NacosTimeScheduleSync(NacosConfigSync):
         self.config_name = "time-schedule"
         self.thread_name = "nacos-time-schedule-sync"
         self._versions = {}
-        self._load_local_versions()
+        if not _shared():
+            self._load_local_versions()
 
     def _load_local_versions(self):
         if not os.path.exists(self.manifest_path):
@@ -372,10 +422,69 @@ class NacosTimeScheduleSync(NacosConfigSync):
         except Exception as exc:
             LOGGER.warning("Local time schedule manifest was ignored: %s", exc)
 
+    def _fetch_schedule(self, cross_id, item):
+        response = self._get_config(data_id=item["data_id"])
+        content = response.get("content")
+        if not isinstance(content, str):
+            raise ValueError(f"configuration content is missing: {item['data_id']}")
+        return validate_time_schedule_config(json.loads(content), expected_cross_id=cross_id)
+
+    def _sync_shared(self, previous, content):
+        # 清单和其引用的所有变更在锁外拉齐。读回清单只检验本轮是否跨版。
+        manifest = validate_time_schedule_manifest(json.loads(content))
+        revision = self._revision(content)
+        files = {f"{SCHEDULE}/time_schedule_manifest.json": self.manifest_path}
+        for road in manifest["items"]:
+            for prefix in (WORKDAY_PREFIX, WEEKEND_PREFIX):
+                name = f"{prefix}{road}.json"
+                files[f"{SCHEDULE}/{name}"] = Path(self.path) / name
+        if self._unchanged(previous, revision, files):
+            return False
+
+        with read_lock():
+            local = load_time_schedule_manifest(self.manifest_path) if Path(self.manifest_path).exists() else None
+        if local and manifest["version"] < local["version"]:
+            raise ValueError(f"Nacos conflict: old manifest version={manifest['version']} local={local['version']}")
+        updates, incoming = {}, {}
+        for road, item in manifest["items"].items():
+            prior = local and local["items"].get(road)
+            if prior and item["version"] < prior["version"]:
+                raise ValueError(f"Nacos conflict: old schedule {road} revision={item['version']}")
+            if previous and prior == item:
+                continue
+            schedule = self._fetch_schedule(road, item)
+            updates[road] = schedule
+            incoming[f"{SCHEDULE}/{WORKDAY_PREFIX}{road}.json"] = schedule["workday"]
+            if schedule["weekend"] is not None:
+                incoming[f"{SCHEDULE}/{WEEKEND_PREFIX}{road}.json"] = schedule["weekend"]
+        if updates and self._get_config().get("content") != content:
+            raise ValueError("Nacos schedule manifest changed while reading the schedules")
+
+        def apply():
+            for road, schedule in updates.items():
+                if local and local["items"].get(road) == manifest["items"][road]:
+                    # 首次迁入时不能只看旧版清单和工作日文件是否存在。
+                    current = load_time_schedule_config(road, self.path)
+                    if not current or any(schedule[key] is not None and schedule[key] != current[key]
+                                          for key in ("workday", "weekend")):
+                        raise ValueError(f"Nacos conflict: local schedule drift road={road} revision={revision}")
+                apply_time_schedule_config(schedule, schedule_dir=self.path)
+            for road in manifest["items"]:
+                if load_time_schedule_config(road, self.path) is None:
+                    raise ValueError(f"missing schedule for {road}")
+            save_time_schedule_manifest(manifest, path=self.manifest_path)
+
+        self._publish(previous, revision, files, apply, incoming)
+        self._versions = {road: item["version"] for road, item in manifest["items"].items()}
+        LOGGER.info("Nacos schedule manifest version=%s revision=%s updates=%s",
+                    manifest["version"], revision, len(updates))
+        return True
+
     def sync_once(self):
         if not self.configured:
             raise RuntimeError("NACOS_PASSWORD is not set")
 
+        previous = self._baseline()
         response = self._get_config()
         content = response.get("content")
         if not isinstance(content, str):
@@ -384,6 +493,11 @@ class NacosTimeScheduleSync(NacosConfigSync):
         remote_md5 = response.get("md5") or hashlib.md5(
             content.encode("utf-8")
         ).hexdigest()
+        if _shared():
+            if not self._sync_shared(previous, content):
+                return False
+            self._remote_md5 = remote_md5
+            return True
         if remote_md5 == self._remote_md5:
             return False
 
@@ -394,14 +508,7 @@ class NacosTimeScheduleSync(NacosConfigSync):
             if self._versions.get(cross_id) == item["version"]:
                 continue
             try:
-                config_response = self._get_config(data_id=item["data_id"])
-                config_content = config_response.get("content")
-                if not isinstance(config_content, str):
-                    raise ValueError("configuration content is missing")
-                schedule = validate_time_schedule_config(
-                    json.loads(config_content),
-                    expected_cross_id=cross_id,
-                )
+                schedule = self._fetch_schedule(cross_id, item)
                 apply_time_schedule_config(schedule, schedule_dir=self.path)
                 self._versions[cross_id] = item["version"]
                 changed_count += 1

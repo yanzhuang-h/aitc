@@ -11,6 +11,7 @@
 
 import copy
 import os
+from app import config_store
 from contextlib import nullcontext
 
 from lib._local_json_store import read_json_object, unique_keys, write_json_object
@@ -18,7 +19,7 @@ from lib.data_ANS.experience_pool import pool_update_lock as file_update_lock
 
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-ONLINE_CONFIG_PATH = os.path.join(BASE_DIR, "online_intersection_config.json")
+ONLINE_CONFIG_PATH = str(config_store.config_path("lib/online_intersection_config.json", os.path.join(BASE_DIR, "online_intersection_config.json")))
 
 
 class OnlineConfigReadError(ValueError):
@@ -62,6 +63,8 @@ def _normalize_rid_list(value, *, stored=False):
 
 
 def _file_label():
+    if config_store.root_path():
+        return "lib/online_intersection_config.json"
     return os.path.relpath(ONLINE_CONFIG_PATH, os.path.dirname(BASE_DIR)).replace(os.sep, "/")
 
 
@@ -158,7 +161,7 @@ def validate_and_save_online_config(payload, dry_run=False):
         cross_id = _normalize_cross_id(payload.get("Cross_id"))
         rid_list = _normalize_rid_list(payload.get("rid_list"))
 
-        with _mutation_lock(dry_run):
+        with config_store.mutation("http.online", dry_run), _mutation_lock(dry_run):
             data = _read_for_api()
             if not dry_run:
                 data[cross_id] = rid_list
@@ -184,7 +187,7 @@ def validate_and_save_online_config(payload, dry_run=False):
 def delete_online_config(cross_id, dry_run=False):
     try:
         cross_id = _normalize_cross_id(cross_id)
-        with _mutation_lock(dry_run):
+        with config_store.mutation("http.online", dry_run), _mutation_lock(dry_run):
             data = _read_for_api()
             existed = cross_id in data
             if existed and not dry_run:

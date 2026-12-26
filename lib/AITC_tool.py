@@ -73,6 +73,7 @@ def generate_rl_report(road_id, base_schedule, num_proposals=100, output_dir="ou
             f.write(f"样例 {idx}  {sch}  模拟得分 {scr}\n")
 
 
+from app.config_store import config_path
 from chinese_calendar import is_workday
 import random
 
@@ -83,7 +84,7 @@ def Get_time_map(Cross_id):
     else:
         time_path = 'time_schedule/schedule_json/Time_schedule_weekend_' + str(Cross_id) + '.json'
     try:
-        with open(time_path, 'r') as f:
+        with open(config_path(time_path, time_path), 'r') as f:
             schedule = json.load(f)
         if uses_platform_phase_timing(Cross_id):
             # 平台路口按方案号匹配时段表，避免沿用旧阶段的位置时间。
@@ -103,7 +104,7 @@ def Get_Fine_map():
     else:
         time_path = 'time_schedule/schedule_json/FIne_turn_weekend.json'
     try:
-        with open(time_path, 'r') as f:
+        with open(config_path(time_path, time_path), 'r') as f:
             schedule = json.load(f)
             return schedule
     except:

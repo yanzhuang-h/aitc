@@ -82,7 +82,7 @@ def roads_for(host):
         return host.roads
     file = Path(os.getenv("AITC_DIAGNOSTIC_LOG_DIR", paths.DATA_ROOT)) / "cross_info.json"
     if not file.is_file():
-        file = paths.PROJECT_ROOT / "lib" / "cross_info.json"
+        file = paths.CONFIG_BASE / "lib" / "cross_info.json"
     try:
         raw = json.loads(file.read_bytes())
         return {k: v.get("cross_name") or v.get("crossName") or "" for k, v in raw.items()}

@@ -6,6 +6,7 @@ online_intersection_config / floating_value。
 失败统一返回 status=error + reason。
 """
 
+from app.config_store import read_lock
 from urllib.parse import parse_qs, unquote, urlparse
 
 from lib import cross_info_functions as cross_info
@@ -262,7 +263,8 @@ def handle_config_request(method, path, body=None):
 
     method = str(method).upper()
     if method == "GET":
-        return _handle_get(segments, query)
+        with read_lock():
+            return _handle_get(segments, query)
     if method == "POST":
         return _handle_post(segments, body)
     if method == "DELETE":

@@ -13,11 +13,12 @@ except ModuleNotFoundError:
 import json
 import bisect
 import os
+from app import config_store
 from collections import defaultdict
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 JIYAN_PATH = os.path.join(BASE_DIR, "sorted_jiyan_result3.json")
-CROSS_INFO_PATH = os.path.join(BASE_DIR, "cross_info.json")
+CROSS_INFO_PATH = str(config_store.config_path("lib/cross_info.json", os.path.join(BASE_DIR, "cross_info.json")))
 
 # 工具函数
 import faulthandler

@@ -10,7 +10,7 @@ from .dqn_control import validate_control_plan
 from .types import ControlResult
 
 
-DEFAULT_SCHEDULE_DIR = Path(__file__).resolve().parents[2] / "time_schedule" / "schedule_json"
+from app.paths import SCHEDULE_DIR as DEFAULT_SCHEDULE_DIR
 
 
 def load_intersection_timetable(cross_id, target_time=None, *,

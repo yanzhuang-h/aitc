@@ -47,6 +47,8 @@ from lib.data_ANS.raw_feedback_normalizer import (
 
 LOGGER = logging.getLogger("ExperiencePoolRuntime")
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
+from app.paths import CROSS_INFO_PATH
+
 LIB_DIR = PROJECT_ROOT / "lib"
 # Persistent pool memory belongs with the deployed model assets. Large daily
 # diagnostics remain under logs_data and can be cleaned independently.
@@ -256,7 +258,7 @@ def _observation_signature(period):
 
 def _learning_inputs(roads):
     """固定该日采样使用的配置。绿时上下限不参与灯态识别，不因它们变化重算。"""
-    path = _configured_path("AITC_EXPERIENCE_CROSS_INFO", LIB_DIR / "cross_info.json")
+    path = _configured_path("AITC_EXPERIENCE_CROSS_INFO", CROSS_INFO_PATH)
     crosses = _load_json(str(path), default={})
     periods, digests = {}, {}
     for road in roads:

@@ -60,10 +60,12 @@ DEFAULT_SAFE_FALLBACK_GREEN_TIME = 30
 # 运行参考用两个相邻稳定周期比较；学习入池仍要求三个完整稳定周期。
 MIN_COLD_START_REFERENCE_CYCLES = 2
 
+from app.paths import CROSS_INFO_PATH
+
 LIB_DIR = Path(__file__).resolve().parents[1]
 from app.paths import EXPERIENCE_POOL_DIR, ROAD_INFO_PATH
 DEFAULT_EXPERIENCE_PATH = EXPERIENCE_POOL_DIR / "online_experience.json"
-DEFAULT_CROSS_INFO_PATH = LIB_DIR / "cross_info.json"
+DEFAULT_CROSS_INFO_PATH = CROSS_INFO_PATH
 
 
 

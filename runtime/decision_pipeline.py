@@ -10,6 +10,7 @@ import json
 import logging
 import os
 import threading
+from app.config_store import read_lock, current_id
 import time
 from concurrent.futures import ThreadPoolExecutor
 from contextvars import copy_context
@@ -105,7 +106,7 @@ class PeriodicDecisionPipeline(LoggingMixin):
             self._current_cross_info()
 
     def _current_cross_info(self):
-        with self._batch_lock:
+        with self._batch_lock, read_lock():
             return self._refresh_cross_info()
 
     def _refresh_cross_info(self):
@@ -130,11 +131,13 @@ class PeriodicDecisionPipeline(LoggingMixin):
 
     def run_once(self) -> list[dict[str, Any]]:
         """聚合当前窗口数据，执行路口决策并更新结果仓库。"""
-        with self._batch_lock:
+        with self._batch_lock, read_lock():
             return self._run_locked()
 
     def _run_locked(self):
         batch_id = uuid4().hex
+        if revision := current_id():
+            self._info("aitc.config_batch batch_id=%s config_snapshot_id=%s", batch_id, revision)
         traces = {
             road: DecisionTrace(batch_id=batch_id, intersection_id=road,
                                 control_policy=type(self.control_policy).__name__)

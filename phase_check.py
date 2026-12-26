@@ -360,6 +360,11 @@ class PeriodDispatchGuard:
         return self.select_frame(payload, batch_id, checked_at=checked_at) is payload
 
     def select_frame(self, payload, batch_id=None, *, checked_at=None):
+        from app.config_store import read_lock
+        with read_lock():
+            return self._select_frame(payload, batch_id, checked_at=checked_at)
+
+    def _select_frame(self, payload, batch_id=None, *, checked_at=None):
         try:
             plan = payload["additional"]["tlLogic"]
             road, program = str(plan["id"]), str(plan["programID"])

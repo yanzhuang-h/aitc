@@ -4,8 +4,10 @@ import os
 import tempfile
 from pathlib import Path
 
+from app.config_store import read_lock, transaction
+from app.paths import SCHEDULE_DIR
 
-SCHEDULE_DIR = Path(__file__).resolve().parent / "schedule_json"
+
 MANIFEST_PATH = SCHEDULE_DIR / "time_schedule_manifest.json"
 WORKDAY_PREFIX = "Time_schedule_"
 WEEKEND_PREFIX = "Time_schedule_weekend_"
@@ -153,6 +155,7 @@ def _write_json_atomic(data, path):
     return True
 
 
+@read_lock()
 def build_time_schedule_configs(schedule_dir=SCHEDULE_DIR):
     schedule_dir = Path(schedule_dir)
     configs = {}
@@ -178,6 +181,7 @@ def build_time_schedule_configs(schedule_dir=SCHEDULE_DIR):
     return configs
 
 
+@read_lock()
 def load_time_schedule_config(cross_id, schedule_dir=SCHEDULE_DIR):
     """读取单个路口的时段方案，不存在时返回 None。"""
     cross_id = str(cross_id)
@@ -217,24 +221,27 @@ def apply_time_schedule_config(data, schedule_dir=SCHEDULE_DIR):
     normalized = validate_time_schedule_config(data)
     schedule_dir = Path(schedule_dir)
     cross_id = normalized["cross_id"]
-    _write_json_atomic(
-        normalized["workday"],
-        schedule_dir / f"{WORKDAY_PREFIX}{cross_id}.json",
-    )
-    if normalized["weekend"] is not None:
+    with transaction("schedule:apply"):
         _write_json_atomic(
-            normalized["weekend"],
-            schedule_dir / f"{WEEKEND_PREFIX}{cross_id}.json",
+            normalized["workday"],
+            schedule_dir / f"{WORKDAY_PREFIX}{cross_id}.json",
         )
+        if normalized["weekend"] is not None:
+            _write_json_atomic(
+                normalized["weekend"],
+                schedule_dir / f"{WEEKEND_PREFIX}{cross_id}.json",
+            )
     return normalized
 
 
 def save_time_schedule_manifest(data, path=MANIFEST_PATH):
     normalized = validate_time_schedule_manifest(data)
-    _write_json_atomic(normalized, path)
+    with transaction("schedule:manifest"):
+        _write_json_atomic(normalized, path)
     return normalized
 
 
+@read_lock()
 def load_time_schedule_manifest(path=MANIFEST_PATH):
     """读取并校验时段方案清单。"""
     return validate_time_schedule_manifest(_read_json(path))

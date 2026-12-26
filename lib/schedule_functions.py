@@ -13,6 +13,7 @@ import json
 import os
 import tempfile
 
+from app.config_store import mutation
 from time_schedule.nacos_schedule_config import (
     SCHEDULE_DIR,
     WEEKEND_PREFIX,
@@ -171,40 +172,42 @@ def list_schedules():
 
 def validate_and_save_schedule(payload, dry_run=False):
     try:
-        if not isinstance(payload, dict):
-            raise ValueError("payload must be a JSON object")
-        cross_id = _normalize_cross_id(payload.get("Cross_id"))
-        day_type = _normalize_day_type(payload.get("day_type"))
-        schedule = _normalize_schedule(payload.get("schedule"))
+        with mutation("http.schedule", dry_run):
+            if not isinstance(payload, dict):
+                raise ValueError("payload must be a JSON object")
+            cross_id = _normalize_cross_id(payload.get("Cross_id"))
+            day_type = _normalize_day_type(payload.get("day_type"))
+            schedule = _normalize_schedule(payload.get("schedule"))
 
-        path = schedule_path(cross_id, day_type)
-        operation = "updated" if os.path.exists(path) else "created"
+            path = schedule_path(cross_id, day_type)
+            operation = "updated" if os.path.exists(path) else "created"
 
-        if not dry_run:
-            _write_schedule(path, schedule)
+            if not dry_run:
+                _write_schedule(path, schedule)
 
-        return _success(cross_id, day_type, path, operation, dry_run)
+            return _success(cross_id, day_type, path, operation, dry_run)
     except Exception as error:
         return _error(error, dry_run=dry_run)
 
 
 def delete_schedule(cross_id, day_type="workday", dry_run=False):
     try:
-        cross_id = _normalize_cross_id(cross_id)
-        day_type = _normalize_day_type(day_type)
-        path = schedule_path(cross_id, day_type)
-        existed = os.path.exists(path)
+        with mutation("http.schedule", dry_run):
+            cross_id = _normalize_cross_id(cross_id)
+            day_type = _normalize_day_type(day_type)
+            path = schedule_path(cross_id, day_type)
+            existed = os.path.exists(path)
 
-        if existed and not dry_run:
-            os.remove(path)
+            if existed and not dry_run:
+                os.remove(path)
 
-        return {
-            "status": "validated" if dry_run else "success",
-            "saved": not dry_run,
-            "deleted": existed,
-            "Cross_id": cross_id,
-            "day_type": day_type,
-            "file": _file_label(path),
-        }
+            return {
+                "status": "validated" if dry_run else "success",
+                "saved": not dry_run,
+                "deleted": existed,
+                "Cross_id": cross_id,
+                "day_type": day_type,
+                "file": _file_label(path),
+            }
     except Exception as error:
         return _error(error, dry_run=dry_run)

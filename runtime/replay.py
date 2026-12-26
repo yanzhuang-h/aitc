@@ -180,11 +180,11 @@ def _configuration_at_start(settings):
 
     files = {
         'intersection_result_config.json': paths.INTERSECTION_RESULT_CONFIG_PATH,
-        'lib/offline_experience.json': paths.PROJECT_ROOT / 'lib/offline_experience.json',
-        'lib/cross_info.json': paths.PROJECT_ROOT / 'lib/cross_info.json',
+        'lib/offline_experience.json': (paths.CONFIG_ROOT or paths.PROJECT_ROOT) / 'lib/offline_experience.json',
+        'lib/cross_info.json': (paths.CONFIG_ROOT or paths.PROJECT_ROOT) / 'lib/cross_info.json',
         'lib/road_info.json': paths.ROAD_INFO_PATH,
-        'lib/road_state.json': paths.PROJECT_ROOT / 'lib/road_state.json',
-        'lib/floating_value.json': paths.PROJECT_ROOT / 'lib/floating_value.json',
+        'lib/road_state.json': (paths.CONFIG_ROOT or paths.PROJECT_ROOT) / 'lib/road_state.json',
+        'lib/floating_value.json': (paths.CONFIG_ROOT or paths.PROJECT_ROOT) / 'lib/floating_value.json',
         'lib/green_wave_corridors.json': paths.GREEN_WAVE_CORRIDORS_PATH,
         'lib/experience_pool/online_experience.json': runtime_experience_path(),
         'datahub/runtime/controller_timetable.json': paths.CONTROLLER_TIMETABLE_PATH,
