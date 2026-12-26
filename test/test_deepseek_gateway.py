@@ -86,7 +86,7 @@ class DeepSeekGatewayTest(unittest.TestCase):
             self.assertEqual(ModelSettings(provider="deepseek", enabled=False).effective_provider, "disabled")
 
     def test_application_shares_deepseek_gateway_and_disabled_skips_network(self):
-        with patch("runtime.application.OpenAICompatibleLLMClient") as factory:
+        with patch("models.OpenAICompatibleLLMClient") as factory:
             with deepseek_application() as app:
                 self.assertIsInstance(app.model_gateway.provider, DeepSeekProvider)
                 self.assertEqual(app.model_gateway.provider_name, "deepseek")

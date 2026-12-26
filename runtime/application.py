@@ -20,7 +20,7 @@ from phase_check import PeriodDispatchGuard, get_intersection_result_config, pha
 
 from app.config import RuntimeSettings
 from app.paths import LOGS_DIR, PROJECT_ROOT
-from models.usage import endpoint_id, model_label
+from app.core.tools import SingleIntersectionSignalTimingTool
 from lib.data_ANS.experience_reader import runtime_experience_path
 from control.policies import BaselineController
 from safety.service import ControlSafetyEngine
@@ -53,10 +53,6 @@ from .prediction_service import FlowPredictionService, QueuePredictionService
 from .result_formatter import format_result
 from .tcp_server import TcpRuntimeServer
 from control.synergy.green_wave_service import GreenWaveDataService
-from models import (
-    DeepSeekProvider, DisabledProvider, MockProvider, ModelGateway, OpenAICompatibleLLMClient, QwenProvider,
-    ModelGatewayError, as_model_gateway,
-)
 from lib.control_functions.dqn_control import call_dqn_select
 from lib.data_ANS.experience_runtime import ExperiencePoolScheduler
 
@@ -85,10 +81,10 @@ class AITCApplication(LoggingMixin):
     ):
         self.datahub = datahub
         self.experts = experts if experts is not None else {}
-        self.model_gateway = (
-            model_gateway if model_gateway is not None
-            else as_model_gateway(llm_client) if llm_client is not None else None
-        )
+        if model_gateway is None and llm_client is not None:
+            from models import as_model_gateway
+            model_gateway = as_model_gateway(llm_client)
+        self.model_gateway = model_gateway
         self.config_sync_manager = config_sync_manager
         self.http_server = http_server
         self.tcp_server = tcp_server
@@ -136,6 +132,12 @@ class AITCApplication(LoggingMixin):
 
     def _check_llm_ready(self, *, strict: bool = True) -> None:
         """单独验收模型时遵守 required；控制服务的后台探测只报告故障。"""
+        if self.model_gateway is None or (self.llm_required and not self.model_gateway.enabled):
+            if strict and self.llm_required:
+                raise RuntimeError("LLM service is required but unavailable")
+            return
+        from models import ModelGatewayError
+        from models.usage import endpoint_id, model_label
         try:
             self.model_gateway.check_ready()
             if self._stop_event.is_set():
@@ -188,7 +190,10 @@ class AITCApplication(LoggingMixin):
             self._stop_event.wait(max(0.0, self.decision_interval - (time.monotonic() - started_at)))
 
 
-def _build_model_gateway(settings: RuntimeSettings) -> ModelGateway:
+def _build_model_gateway(settings: RuntimeSettings):
+    from models import (
+        DeepSeekProvider, DisabledProvider, MockProvider, ModelGateway, OpenAICompatibleLLMClient, QwenProvider,
+    )
     model_settings = settings.model_settings
     if model_settings.effective_provider == "disabled":
         return ModelGateway(DisabledProvider())
@@ -206,7 +211,7 @@ def _build_model_gateway(settings: RuntimeSettings) -> ModelGateway:
     )))
 
 
-def _build_agents(settings, datahub, query_service, model_gateway, green_wave_service, logger):
+def _build_agents(settings, datahub, query_service, model_gateway, green_wave_service, signal_timing_tool, logger):
     """可选模块在此延迟导入，核心服务启动不依赖 Agent 或 MCP。"""
     from models.usage_log import ModelUsageLog
     from .ops_session import dev_session
@@ -215,7 +220,6 @@ def _build_agents(settings, datahub, query_service, model_gateway, green_wave_se
     from agents.harness import AgentHarness
     from agents.experts import EVExpert, InternetExpert, RadarExpert, VideoExpert
     from agents.tools import DataQueryTools
-    from app.core.tools import SingleIntersectionSignalTimingTool
 
     experts = {
         "video": VideoExpert(datahub, flow_duration_seconds=settings.flow_duration_seconds),
@@ -223,7 +227,6 @@ def _build_agents(settings, datahub, query_service, model_gateway, green_wave_se
         "internet": InternetExpert(datahub),
         "ev": EVExpert(datahub),
     }
-    signal_timing_tool = SingleIntersectionSignalTimingTool()
     # 全局控制函数会更新共享路况，模型路由和符号查询不得调用。单口试算只供专用接口。
     data_tools = DataQueryTools(query_service, read_only=True)
     # llm_client 是旧装配属性；生产代理与启动检查均使用同一个 gateway。
@@ -305,28 +308,34 @@ def create_application(logger=None, settings: RuntimeSettings | None = None) -> 
     queue_predictor = QueuePredictionService(Queue_predict, prediction_repository)
     control_processor = RuntimeDataProcessor(cache, datahub.lambdas, datahub=datahub)
     green_wave_service = GreenWaveDataService(logger=logger)
-    # ── ② 可选查询组件：模型异常时仍提供确定性工具，Agent 装配失败也不阻断控制 ──
-    log = logger or logging.getLogger("aitc.runtime")
-    try:
-        model_gateway = _build_model_gateway(settings)
-    except Exception as error:
-        log.warning("模型网关初始化失败，关闭模型连接: %s", type(error).__name__)
-        model_gateway = ModelGateway(DisabledProvider())
-    try:
-        agent_harness, experts, ops_memory, session_scope = _build_agents(
-            settings, datahub, query_service, model_gateway, green_wave_service, logger,
-        )
-    except Exception as error:
-        # 仅隔离可选依赖的导入/构造，不屏蔽接收、控制、校验或发送模块的错误。
-        log.warning("智能体初始化失败，相关接口暂停，交通服务独立运行: %s", type(error).__name__)
-        agent_harness, experts, ops_memory, session_scope = None, {}, None, None
-        model_gateway = ModelGateway(DisabledProvider())
-    qwen_client = model_gateway if model_gateway.enabled else None
+    signal_timing_tool = SingleIntersectionSignalTimingTool()
+    # ── ② 只有整包装配才导入可选组件；回放不触发模型或会话初始化。 ──
+    model_gateway, agent_harness, experts, ops_memory, session_scope = None, None, {}, None, None
+    if not settings.core_only:
+        log = logger or logging.getLogger("aitc.runtime")
+        try:
+            from models import DisabledProvider, ModelGateway
+            try:
+                model_gateway = _build_model_gateway(settings)
+            except Exception as error:
+                log.warning("模型网关初始化失败，关闭模型连接: %s", type(error).__name__)
+                model_gateway = ModelGateway(DisabledProvider())
+            agent_harness, experts, ops_memory, session_scope = _build_agents(
+                settings, datahub, query_service, model_gateway, green_wave_service, signal_timing_tool, logger,
+            )
+        except Exception as error:
+            # 仅隔离可选依赖的导入/构造，不屏蔽接收、控制、校验或发送模块的错误。
+            log.warning("智能体初始化失败，相关接口暂停，交通服务独立运行: %s", type(error).__name__)
+            model_gateway = None
+    qwen_client = model_gateway if model_gateway is not None and model_gateway.enabled else None
+    # 显式要求就绪的网关若构造失败，单独验收仍需报告失败。后台启动不等待它。
+    required = (not settings.core_only and settings.llm_required and settings.llm_enabled
+                and settings.model_provider != "disabled")
     # ── ③ 服务与调度：HTTP / TCP 服务、周期决策管线、预测与经验池调度 ──
     http_server = HttpRuntimeServer(
         host=settings.http_host, port=settings.http_port, ingestor=ingestor, config_service=config_service,
         query_service=query_service, agent_harness=agent_harness, green_wave_service=green_wave_service,
-        ops_memory=ops_memory, session_scope=session_scope, logger=logger,
+        signal_timing_tool=signal_timing_tool, ops_memory=ops_memory, session_scope=session_scope, logger=logger,
     )
     tcp_server = TcpRuntimeServer(host=settings.tcp_host, port=settings.tcp_port, buffer_size=settings.tcp_buffer_size, ingestor=ingestor, result_warehouse=warehouse, result_sender=sender, send_interval=settings.result_send_interval_seconds, logger=logger)
     control_policy = BaselineController(selector=call_dqn_select, coordinator=coordinate)
@@ -357,4 +366,4 @@ def create_application(logger=None, settings: RuntimeSettings | None = None) -> 
         if settings.enable_experience_pool_scheduler
         else None
     )
-    return AITCApplication(config_sync_manager=ConfigSyncManager(), http_server=http_server, tcp_server=tcp_server, decision_pipeline=pipeline, prediction_scheduler=prediction_scheduler, experience_pool_scheduler=experience_pool_scheduler, decision_interval=settings.decision_interval_seconds, enable_config_sync=settings.enable_config_sync, enable_prediction_scheduler=settings.enable_prediction_scheduler, llm_client=qwen_client, llm_required=settings.llm_required and model_gateway.enabled, logger=logger, datahub=datahub, experts=experts, model_gateway=model_gateway)
+    return AITCApplication(config_sync_manager=ConfigSyncManager(), http_server=http_server, tcp_server=tcp_server, decision_pipeline=pipeline, prediction_scheduler=prediction_scheduler, experience_pool_scheduler=experience_pool_scheduler, decision_interval=settings.decision_interval_seconds, enable_config_sync=settings.enable_config_sync, enable_prediction_scheduler=settings.enable_prediction_scheduler, llm_client=qwen_client, llm_required=required, logger=logger, datahub=datahub, experts=experts, model_gateway=model_gateway)

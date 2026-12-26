@@ -27,7 +27,7 @@ class ReplayIntegrationTest(unittest.TestCase):
 
     def test_workers_disable_deepseek_before_validating_credentials(self):
         env = dict(os.environ, AITC_LLM_ENABLED='true', AITC_LLM_REQUIRED='true',
-                   AITC_MODEL_PROVIDER='deepseek', AITC_MODEL_NAME='deepseek-flash',
+                   AITC_MODEL_PROVIDER='deepseek', AITC_MODEL_NAME='deepseek-flash', AITC_LLM_TIMEOUT_SECONDS='invalid',
                    AITC_MODEL_BASE_URL='https://example.invalid/v1',
                    AITC_MODEL_API_KEY='', AITC_LLM_API_KEY='', MODEL_API_KEY='', LLM_API_KEY='')
         with tempfile.TemporaryDirectory() as directory:

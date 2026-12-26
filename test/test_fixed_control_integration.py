@@ -26,7 +26,7 @@ class FixedControlIntegrationTest(unittest.TestCase):
         return datahub_tests.DataHubIntegrationTest()._make_pipeline(selector)
 
     def test_composition_shares_hub_policy_and_experts_without_any_llm_objects(self):
-        with patch("runtime.application.OpenAICompatibleLLMClient") as client, patch(
+        with patch("models.OpenAICompatibleLLMClient") as client, patch(
             "agents.qwen_agent.QwenSignalTimingAgent",
         ) as qwen, patch("agents.qwen_agent.QwenToolRouterAgent") as router, patch(
             "agents.control_agent.ControlProcessAgent",

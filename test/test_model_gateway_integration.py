@@ -71,7 +71,7 @@ class ModelGatewayIntegrationTest(unittest.TestCase):
     def test_disabled_flag_and_provider_never_construct_or_check_network_client(self):
         for provider, enabled in (("qwen", False), ("mock", False), ("disabled", True)):
             with self.subTest(provider=provider, enabled=enabled), patch(
-                "runtime.application.OpenAICompatibleLLMClient",
+                "models.OpenAICompatibleLLMClient",
                 side_effect=AssertionError("disabled must not construct a client"),
             ), model_application(provider, enabled=enabled, required=True) as app:
                 self.assertIsInstance(app.model_gateway.provider, DisabledProvider)
@@ -92,7 +92,7 @@ class ModelGatewayIntegrationTest(unittest.TestCase):
                     ))
 
     def test_mock_startup_and_symbolic_queries_need_no_model_service(self):
-        with patch("runtime.application.OpenAICompatibleLLMClient") as client, patch(
+        with patch("models.OpenAICompatibleLLMClient") as client, patch(
             "models.openai_compatible.request.urlopen",
             side_effect=AssertionError("mock must not use a model service"),
         ) as network, model_application("mock", required=True) as app:
@@ -323,7 +323,7 @@ class ModelGatewayIntegrationTest(unittest.TestCase):
         outputs = []
         cases = {
             "none": nullcontext(),
-            "gateway": patch("runtime.application.OpenAICompatibleLLMClient", side_effect=ConnectionError),
+            "gateway": patch("models.OpenAICompatibleLLMClient", side_effect=ConnectionError),
             "agent": patch("agents.harness.AgentHarness", side_effect=RuntimeError),
             "missing_modules": patch.dict(sys.modules, {"agents.harness": None, "agents.mcp_server": None, "mcp": None}),
             "mcp_disconnect": nullcontext(),

@@ -335,7 +335,7 @@ class RuntimeSettings:
     experience_release: ExperienceReleaseSettings = field(default_factory=ExperienceReleaseSettings)
 
     @classmethod
-    def from_environment(cls, *, optional_model: bool = False) -> "RuntimeSettings":
+    def from_environment(cls, *, optional_model: bool = False, core_only: bool = False) -> "RuntimeSettings":
         """从环境变量加载配置，未设置时沿用字段默认值。
 
         先加载项目根目录 ``.env``（不覆盖已存在的环境变量）；
@@ -343,7 +343,9 @@ class RuntimeSettings:
         """
         _load_dotenv()
         try:
-            model = ModelSettings()
+            # 预检和离线回放不构造模型客户端，也无需解析部署机上的模型参数。
+            model = (ModelSettings.model_construct(enabled=False, provider="disabled")
+                     if core_only else ModelSettings())
         except ValueError as error:
             if not optional_model:
                 raise
@@ -375,7 +377,7 @@ class RuntimeSettings:
             },
         }[run_mode]
         return cls(
-            run_mode=run_mode,
+            run_mode=run_mode, core_only=core_only,
             tcp_host=_read_value("AITC_TCP_HOST", mode_defaults["tcp_host"], str, "字符串"),
             tcp_port=_read_value("AITC_TCP_PORT", cls.tcp_port, int, "整数"),
             tcp_buffer_size=_read_value("AITC_TCP_BUFFER_SIZE", cls.tcp_buffer_size, int, "整数"),
@@ -443,3 +445,4 @@ class RuntimeSettings:
             "required": self.llm_required,
         })
     run_mode: RunMode = RunMode.DEVELOPMENT
+    core_only: bool = False  # 显式装配选项。关闭模型仍应保留整包中的只读 Agent。
