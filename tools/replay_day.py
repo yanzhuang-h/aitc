@@ -1,5 +1,6 @@
 """按北京日期核对录制输入、同批决策和 SEND。只运行测试端已有源码，从不执行包内代码。"""
 import argparse
+from contextlib import closing
 from datetime import date, datetime, time
 import hashlib
 import json
@@ -48,19 +49,22 @@ def _private_code(target):
     target.mkdir()
     for name in ("app", "agents", "datahub", "runtime", "infra", "control", "models", "lib",
                  "safety", "time_schedule", "tools", "legacy", "offline_tools"):
-        for src in (ROOT / name).rglob("*.py"):
+        for src in (ROOT / name).rglob("*"):
+            if src.suffix not in (".py", ".so"):
+                continue
             dst = target / src.relative_to(ROOT)
             dst.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(src, dst)
-    for src in ROOT.glob("*.py"):
-        shutil.copyfile(src, target / src.name)
+    for src in ROOT.iterdir():
+        if src.suffix in (".py", ".so"):
+            shutil.copyfile(src, target / src.name)
 
 
 def _process(code, function, params, work, **env):
     # 只把经过筛选的运行参数传入新解释器，不能沿用机器上的经验表、网络、代理或模型配置。
     clean = dict(TZ="Asia/Shanghai", HOME=str(work), TMPDIR=str(work), OPENBLAS_NUM_THREADS="1",
                  OMP_NUM_THREADS="1", AITC_LLM_ENABLED="false", AITC_LLM_REQUIRED="false",
-                 AITC_CONFIG_SYNC_ENABLED="false", AITC_EXPERIENCE_POOL_ENABLED="false",
+                 AITC_ENABLE_CONFIG_SYNC="false", AITC_EXPERIENCE_POOL_ENABLED="false",
                  AITC_ENABLE_PREDICTION_SCHEDULER="false", **env)
     cmd = [sys.executable, "-I", "-B", "-c",
            "import sys,json;sys.path.insert(0,sys.argv[1]);from tools import replay_day;"
@@ -72,13 +76,9 @@ def _process(code, function, params, work, **env):
 def _index(task):
     _offline(Path(task["work"]))
     # 仅验包和读输入时，不能让包的 __init__ 预先装配在线应用和本机默认配置。
-    from types import ModuleType
-    for name in ("runtime", "datahub"):
-        package = ModuleType(name)
-        package.__path__ = [str(ROOT / name)]
-        sys.modules[name] = package
-    from datahub.daily_package import unpack, verify
-    from runtime.day_inputs import build_index, iter_records
+    sys.path[:0] = [str(ROOT / "datahub"), str(ROOT / "runtime")]
+    from daily_package import unpack, verify
+    from day_inputs import build_index, iter_records
     from tools.day_batches import select_batches
 
     root, work = Path(task["folder"]), Path(task["work"])
@@ -105,14 +105,13 @@ def _index(task):
         if info and (info["invalid_lines"] or info["missing_timestamps"] or info["inferred_records"]):
             gaps.append(info["kind"] + " 存在坏行、时钟缺失或推断时刻")
     # 旧目录也实际顺序读取有效时段，不为缺失配置拼造历史决策。
-    with sqlite3.connect(db) as connection:
+    with closing(sqlite3.connect(db.as_uri()+"?mode=ro&immutable=1", uri=True)) as connection:
+        inputs["at_end_excluded"] = connection.execute("SELECT count(*) FROM events WHERE stamp=?", (end,)).fetchone()[0]
         count = connection.execute("SELECT count(*) FROM events WHERE stamp>=? AND stamp<?", (start, end)).fetchone()[0]
     if not groups:
         consumed = sum(1 for row in iter_records(db, start, end) if row.received_at < end)
         if count != consumed:
             raise ValueError("取证时段记录数与索引不一致")
-    with sqlite3.connect(db) as connection:
-        inputs["at_end_excluded"] = connection.execute("SELECT count(*) FROM events WHERE stamp=?", (end,)).fetchone()[0]
     _write(work / "selection.json", dict(root=str(root), groups=groups, gaps=gaps, inputs=inputs,
                                         selected_inputs=count, status=manifest["status"] if sealed else "legacy"))
 
@@ -234,7 +233,7 @@ def _execute(args, work, output):
 
 def _code_digest(code):
     digest = hashlib.sha256()
-    for path in sorted(code.rglob("*.py")):
+    for path in sorted(f for f in code.rglob("*") if f.suffix in (".py", ".so")):
         digest.update(str(path.relative_to(code)).encode() + b"\0" + hashlib.sha256(path.read_bytes()).digest())
     return digest.hexdigest()
 

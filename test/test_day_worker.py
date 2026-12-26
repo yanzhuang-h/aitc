@@ -15,7 +15,11 @@ from app.config import RuntimeSettings
 from datahub.result_warehouse import ResultWarehouse
 from infra.logging import plan_fingerprint
 from runtime.day_inputs import build_index
-from runtime.replay import ReplayError, _day_window, _dispatch_evidence, load_capture, main, run_worker
+from runtime.replay import ReplayError, load_capture, main, run_worker
+# 发布版 -m 包装器仅导出公开函数。内部断言和桩应始终指向真正的实现。
+from importlib import import_module
+implementation = import_module(run_worker.__module__)
+_day_window, _dispatch_evidence = implementation._day_window, implementation._dispatch_evidence
 
 DAY = '2026-12-24'
 START = datetime.fromisoformat(DAY + 'T00:00:00+08:00').timestamp()
@@ -37,7 +41,7 @@ class DayWorkerTests(TestCase):
                             batch_ids=['original-1', 'original-2'])
         self.enterContext(patch.object(paths, 'CONFIG_ROOT', self.root / 'config'))
         self.enterContext(patch.object(paths, 'SCHEDULE_DIR', self.root / 'config/time_schedule/schedule_json'))
-        self.enterContext(patch('runtime.replay._configuration_at_start', return_value=({'test': 'a' * 64}, [])))
+        self.enterContext(patch.object(implementation, '_configuration_at_start', return_value=({'test': 'a' * 64}, [])))
         self.enterContext(patch.object(RuntimeSettings, 'from_environment', return_value=RuntimeSettings(llm_enabled=False)))
         self.enterContext(patch('runtime.application.create_application', side_effect=self.application))
         for target in ('socket.socket.connect', 'socket.socket.bind', 'socket.socket.sendall'):

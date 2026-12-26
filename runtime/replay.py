@@ -5,7 +5,7 @@ Usage: python -m runtime.replay --tcp PATH --http PATH --output logs_data/replay
 
 from collections import Counter
 from contextlib import ExitStack, redirect_stdout
-from dataclasses import dataclass, replace
+from dataclasses import replace
 from datetime import date, datetime
 from decimal import Decimal
 from itertools import zip_longest
@@ -25,34 +25,11 @@ from zoneinfo import ZoneInfo
 
 from app import paths
 from safety.coverage import PublishedBounds
-
-
-@dataclass(frozen=True)
-class ReplayRecord:
-    received_at: float
-    source: str
-    payload: dict
-    timestamp_basis: str
+from runtime.day_inputs import ReplayRecord, timestamp as _timestamp
 
 
 class ReplayError(ValueError):
     """可直接给操作员显示的采集位置/调用预算错误，不包含原始报文或凭证。"""
-
-
-def _timestamp(value):
-    iso_timestamp = isinstance(value, str) and not value.replace('.', '', 1).isdigit()
-    if iso_timestamp:
-        parsed = datetime.fromisoformat(value.replace('Z', '+00:00'))
-        if parsed.tzinfo is None:
-            raise ValueError('ISO received_at requires a timezone')
-        result = parsed.timestamp()
-    else:
-        if isinstance(value, bool):
-            raise ValueError('invalid timestamp')
-        result = float(value)
-    if not math.isfinite(result) or result < 0:
-        raise ValueError('invalid timestamp')
-    return result / 1000 if not iso_timestamp and result >= 100_000_000_000 else result
 
 
 def load_capture(path, source, *, limit=10000, skip_invalid=False):

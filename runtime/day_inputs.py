@@ -4,7 +4,7 @@ from __future__ import annotations
 from collections import Counter
 from contextlib import ExitStack, closing
 from datetime import date, datetime, time, timedelta
-from functools import cache
+from dataclasses import dataclass
 import hashlib
 import json
 import math
@@ -13,13 +13,10 @@ from pathlib import Path
 import re
 import sqlite3
 import tempfile
-from typing import TYPE_CHECKING, Iterator
+from typing import Iterator
 from zoneinfo import ZoneInfo
 
 from infra.send_evidence import sent_timestamp
-
-if TYPE_CHECKING:
-    from runtime.replay import ReplayRecord
 
 
 _ZONE = ZoneInfo("Asia/Shanghai")
@@ -29,10 +26,28 @@ _MAX_LINE = 16 * 1024 * 1024
 _INSERT = "INSERT INTO events VALUES(?,?,?,?,?,?)"
 
 
-@cache
-def _types():
-    from runtime.replay import ReplayRecord, _timestamp
-    return ReplayRecord, _timestamp
+@dataclass(frozen=True)
+class ReplayRecord:
+    received_at: float
+    source: str
+    payload: dict
+    timestamp_basis: str
+
+
+def timestamp(value):
+    iso_timestamp = isinstance(value, str) and not value.replace('.', '', 1).isdigit()
+    if iso_timestamp:
+        parsed = datetime.fromisoformat(value.replace('Z', '+00:00'))
+        if parsed.tzinfo is None:
+            raise ValueError('ISO received_at requires a timezone')
+        result = parsed.timestamp()
+    else:
+        if isinstance(value, bool):
+            raise ValueError('invalid timestamp')
+        result = float(value)
+    if not math.isfinite(result) or result < 0:
+        raise ValueError('invalid timestamp')
+    return result / 1000 if not iso_timestamp and result >= 100_000_000_000 else result
 
 
 class _MissingClock(ValueError):
@@ -41,7 +56,6 @@ class _MissingClock(ValueError):
 
 def parse_row(line: str | bytes, source: str, *, limit=None) -> list[ReplayRecord]:
     """复用原镜像契约。数组中一条异常时整行失败，不改传感器时间和编号。"""
-    record, timestamp = _types()
     row = json.loads(line)
     pending = []
     for item in row if isinstance(row, list) else [row]:
@@ -62,7 +76,7 @@ def parse_row(line: str | bytes, source: str, *, limit=None) -> list[ReplayRecor
             if key is None:
                 raise _MissingClock("record has no replay timestamp")
             stamp, basis = timestamp(payload[key]), f"inferred:{key}"
-        pending.append(record(stamp, source, payload, basis))
+        pending.append(ReplayRecord(stamp, source, payload, basis))
     return pending
 
 
@@ -109,7 +123,6 @@ def _source_file(root, day, kind, manifest):
 
 
 def _evidence(line, kind):
-    _, timestamp = _types()
     row = json.loads(line)
     if not isinstance(row, dict):
         raise ValueError
