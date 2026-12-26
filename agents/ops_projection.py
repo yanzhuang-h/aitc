@@ -188,6 +188,8 @@ def _step(item):
                    batch_ref=_link(item.get("batch_id")) or _match(item.get("batch_ref"), r"[0-9a-f]{20}"),
                    decision_ref=_link(item.get("decision_trace_id")) or _match(item.get("decision_ref"), r"[0-9a-f]{20}"),
                    result_facts=result_facts(item.get("result_facts")),
+                   purpose=_choice(item.get("purpose"), ("retry", "refresh")),
+                   snapshot_ref=_match(item.get("snapshot_ref"), r"[0-9a-f]{64}"),
                    result_state="recorded" if result else "redacted" if kind is not None else
                    _choice(item.get("result_state"), _ID_KINDS[1:]) or "not_collected",
                    source=_choice(item.get("source"), ("registry",)),
@@ -231,6 +233,7 @@ def _step(item):
 def _request(trace):
     steps = [_step(s) for s in (trace.get("steps") or []) if isinstance(s, dict)]
     return dict(query_trace_id=_id(trace.get("query_trace_id")), kind=_choice(trace.get("kind"), _KINDS) or "unknown",
+                status=_choice(trace.get("status"), RESULTS),
                 turn_id=_number(trace.get("turn_id")), plan_ref=_match(trace.get("plan_ref"), r"[a-f0-9]{20}"),
                 plan_version=_number(trace.get("plan_version")), usage=_usage(trace.get("model_usage", trace.get("usage"))),
                 steps=[s for s in steps if s], **_timing(trace))

@@ -112,7 +112,10 @@ class OpsMonitorTests(unittest.TestCase):
         self.assertNotEqual(a["meta"]["trace"]["query_trace_id"], b["meta"]["trace"]["query_trace_id"])
 
     def test_dashboard_report_and_scoped_trace(self):
-        self.assertIn("总控运行观测", self.send(path="/ops", auth=False))
+        html = self.send(path="/ops", auth=False)
+        for marker in ("总控运行观测", "评测对照", "caseId", "compareRun", "against", "audit_comparable"):
+            self.assertIn(marker, html)
+        self.assertNotIn("innerHTML", html)
         self.send(auth=False, expected=401)
         self.assertEqual(self.send()["evaluations"]["offline"]["status"], "missing")
         f = self.reports / "latest.json"
@@ -182,7 +185,8 @@ class OpsMonitorTests(unittest.TestCase):
         secret = "不应导出的内容"
         trace = dict(query_trace_id="q", elapsed_ms=1, steps=[
             dict(name="model.summary", status="ok", skill_status="unavailable", prompt_sha256=secret,
-                 action=secret, response_format=secret, prompt=secret, answer=secret),
+                 action=secret, response_format=secret, prompt=secret, answer=secret,
+                 model="Qwen/"+secret, error=secret, action_error=secret),
             dict(name="model.summary", status="ok", skill=secret, skill_section=secret, tool=secret),
             dict(name="tool", status="ok", tool="query_round_send", arguments={"batch_id": "REQUEST_ONLY"},
                  batch_id=secret, decision_trace_id=secret, prompt_sha256="f" * 64, sources=[secret]),

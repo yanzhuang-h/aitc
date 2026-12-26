@@ -28,6 +28,11 @@ class ExperimentTests(unittest.TestCase):
         self.assertIn("逐题定位", (path / "report.md").read_text())
         self.assertEqual(report["seen"], report["cases"])
         self.assertEqual(report["cases"], 92)
+        # 复用本次矩阵落盘的报告，验证观测页读取路径。不得在这里另跑一轮。
+        from agents import ops_reports
+        saved = ops_reports.load(path.parent, dict(key=path.name, origin="retest", format="report"))
+        self.assertEqual(saved["status"], "completed")
+        self.assertEqual({c["id"]: c["scores"]["passed"] for c in saved["cases"]}, report["outcomes"])
         self.assertTrue(all(report["outcomes"].values()))
         self.assertEqual(len(report["dataset"]["sha256"]), 64)
         self.assertEqual(len(report["original_sha256"]), 6)

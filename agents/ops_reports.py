@@ -127,6 +127,7 @@ def _case(row, original=None):
         if original and not raw.get("trace"):
             if ([i for t in group for i in t.get("trace_ids", [])] != row["trace_ids"]
                     or [s for t in group for s in t.get("calls", [])] != row["calls"]
+                    or ("models" in row and [s for t in group for s in t.get("model_stages", [])] != row["models"])
                     or raw.get("summary") != row.get("summary")):
                 raise ValueError("分轮原件不一致")
         detail = [_older_turn(t, i+1, checks[i] if len(checks) == len(group) else {})
@@ -169,7 +170,8 @@ def _report(root, key):
     audit = r.get("audit", {})
     return dict(status="completed", completed=len(cases), total=r["cases"], run_id=r["run_id"],
                 version=_version(r), mode=r["mode"], cases=cases,
-                audit={k: _number(audit.get(k)) for k in ("passed", "total")},
+                audit=(dict(passed=_number(audit.get("passed")), total=_number(audit.get("total")),
+                            has_failures=bool(audit.get("failures"))) if "audit" in r else None),
                 exposure=_choice(r.get("exposure"), ("first", "repeat")))
 
 

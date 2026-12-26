@@ -153,6 +153,22 @@ class ReportTests(unittest.TestCase):
         p.write_text(json.dumps(r))
         self.get("?run=ci", 404)
 
+    def test_historical_model_disagreement_cannot_change_reference(self):
+        raw = self.root/"second/raw/beta.json"
+        d = json.loads(raw.read_bytes())
+        d["cases"]["investigation-030"]["model_stages"][0]["reference"] = "road"
+        raw.write_text(json.dumps(d))
+        self.get("?run=second", 404)
+
+    def test_failed_independent_audit_preserves_score_but_blocks_acceptance(self):
+        path = self.root/"second/report.json"
+        d = json.loads(path.read_bytes())
+        d["audit"]["passed"] = 0
+        path.write_text(json.dumps(d))
+        report = self.get("?run=second&against=first")
+        self.assertFalse(report["current"]["metrics"]["accepted"])
+        self.assertEqual(report["comparison"]["fixed"], ["investigation-030"])
+
     def test_report_without_raw_keeps_unlinked_ids_and_rejects_cross_run(self):
         (self.root/"second/raw/beta.json").unlink()
         case = self.get("?run=second&case=investigation-030")["current"]["detail"]

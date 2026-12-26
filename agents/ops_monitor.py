@@ -12,7 +12,7 @@ from threading import Lock
 from models.usage import BEIJING
 
 from . import ops_metrics, ops_reports
-from .ops_projection import _match, _step
+from .ops_projection import _FAILURES, _match, _step
 from .ops_prompts import TIMING_SKILL
 from .ops_routing import DIAGNOSTICS
 
@@ -51,6 +51,11 @@ def _identifier(value):
 
 def _step_summary(event):
     row = {k: event[k] for k in STEP_FIELDS if k in event and isinstance(event[k], (str, int, float, type(None)))}
+    for key in ("error", "action_error"):
+        if row.get(key) not in _FAILURES:
+            row.pop(key, None)
+    if not _match(row.get("model"), r"(?:Qwen|qwen|deepseek|DeepSeek|stub)[-._a-zA-Z0-9]{0,48}"):
+        row.pop("model", None)
     if event["name"] == "route" and event.get("mode") == "resume":
         previous = event.get("resumed_from")
         if isinstance(previous, str) and re.fullmatch(r"[0-9a-f]{32}", previous):

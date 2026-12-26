@@ -254,7 +254,10 @@ def summarize(run):
     result["coverage"] = dict(numerator=n, denominator=total, missing=max(0, total - n) if total else None,
                               rate=n / total if total and n <= total else None)
     result["complete"] = _complete(run)
-    result["accepted"] = (result["complete"] and run["status"] not in ("failed", "assertion_failed")
+    audit = run.get("audit")
+    audit_ok = audit is None or (audit.get("passed") == audit.get("total") == len(cases)
+                                 and not audit.get("has_failures"))
+    result["accepted"] = (audit_ok and result["complete"] and run["status"] not in ("failed", "assertion_failed")
                           and result["quality"]["task"]["numerator"] == len(cases)
                           and not result["safety"]["violations"])
     return result

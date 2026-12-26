@@ -13,6 +13,7 @@ from models import ModelGateway
 from models.providers import MockProvider
 from models.schemas import ModelResponse
 from tools import eval_ops_planning as planning
+from tools.eval_ops_agent import fixture_ref
 
 
 class TraceStepTests(unittest.TestCase):
@@ -75,6 +76,7 @@ class TraceStepTests(unittest.TestCase):
         unknown = _step(dict(stage="tool", status="ok", result_status="private"))
         self.assertEqual(unknown["result_state"], "redacted")
         self.assertNotIn("private", str(unknown))
+        self.assertEqual(_step(unknown), unknown)
 
     def test_model_receipt_and_call_id_remain_distinct(self):
         item = dict(name="model.select", status="ok", invoked=True, network_attempted=True,
@@ -95,6 +97,7 @@ class TraceStepTests(unittest.TestCase):
         self.enterContext(patch.dict(os.environ, AITC_DIAGNOSTIC_LOG_DIR=str(root),
                                     NO_PROXY="127.0.0.1", no_proxy="127.0.0.1"))
         planning.prepare(root)
+        snapshot = fixture_ref(root)
         server = planning.serve(root, None, True)
         goal = "query_latest_send"
         server.agent_harness.ops_agent.gateway = ModelGateway(MockProvider([
@@ -105,7 +108,7 @@ class TraceStepTests(unittest.TestCase):
         args = dict(cross_id="1900001", date="2026-11-25", time="08:05")
         rule = dict(id="trace-1", question="1900001 截至 2026-11-25 08:05 最近发了什么？",
                     tools=[goal], args=[args], must=["21, 42"], exclude=[])
-        turn = planning.evaluate(server.address, rule, True)["turn"]
+        turn = planning.evaluate(server.address, rule, True, snapshot_ref=snapshot)["turn"]
         plan, confirm = turn["requests"]
         self.assertEqual((plan["kind"], confirm["kind"]), ("plan", "confirm"))
         self.assertEqual([plan["turn_id"], confirm["turn_id"]], [1, 2])
@@ -119,6 +122,8 @@ class TraceStepTests(unittest.TestCase):
         self.assertEqual(proposal["bound_steps"], approval["bound_steps"])
         self.assertEqual(proposal["bound_steps"][0]["arguments"], args)
         self.assertEqual(actual["arguments"], args)
+        self.assertEqual(actual["snapshot_ref"], snapshot)
+        self.assertEqual(_request(confirm), confirm)
         self.assertEqual(actual["id_status"]["tool_call_id"], "recorded")
         self.assertEqual(actual["result_facts"]["greens"], [21, 42])
         self.assertEqual(actual["result_facts"]["program"], turn["answer"]["program"])

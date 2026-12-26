@@ -30,8 +30,10 @@ def _finish_ids(event):
     if event["name"] == "tool":
         event["id_status"] = {
             "tool_call_id": "recorded" if event.get("tool_call_id") else "not_generated",
-            "decision_trace_id": "recorded" if event.get("decision_trace_id") else "not_collected"
-                                 if event.get("tool") == "diagnose_round" else "not_applicable",
+            "decision_trace_id": "recorded" if event.get("decision_trace_id") else "not_applicable"
+                                 if event.get("tool") in ("query_round_send", "query_latest_send",
+                                                          "query_latest_report", "query_flow_passages")
+                                 else "not_collected",
         }
         if event.get("result_status") is None:
             event["result_state"] = "not_generated" if event["status"] == "failed" else "not_collected"
@@ -111,6 +113,11 @@ def query_trace(case_id=None):
         started = perf_counter()
         try:
             yield value
+        except Exception as exc:
+            value["status"] = failure(exc)["status"]
+            raise
+        else:
+            value["status"] = "ok"
         finally:
             _parent.reset(parent)
             _current.reset(key)

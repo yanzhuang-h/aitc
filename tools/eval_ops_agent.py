@@ -268,6 +268,17 @@ def install_inputs(root, available, fixtures):
                     out.write(json.dumps(row, ensure_ascii=False) + "\n")
 
 
+def fixture_ref(folder):
+    """仅在临时目录装入固定评测输入后、生成会话和输出文件前计算。"""
+    manifest = []
+    for entry in sorted(folder.rglob("*")):
+        if entry.is_symlink():
+            return None
+        digest = hashlib.sha256(entry.read_bytes()).hexdigest() if entry.is_file() else None
+        manifest.append((entry.relative_to(folder).as_posix(), digest))
+    return hashlib.sha256(json.dumps(manifest).encode()).hexdigest()
+
+
 def configured_agent():
     from app.config import RuntimeSettings
     from models.openai_compatible import OpenAICompatibleLLMClient
@@ -354,6 +365,7 @@ def run(output, live=False, *, loop=False, multi=False, observer=None):
                 patch.dict(os.environ, {"AITC_DIAGNOSTIC_LOG_DIR": tmp}),
             ):
                 install_inputs(Path(tmp), case["available"], fixtures)
+                snapshot = fixture_ref(Path(tmp))
                 server.agent_harness.ops_agent = live_agent or make_agent(case["model"])
                 # 注册表在生产绑定稳定实例。测试仅替换本例的网关、工具桩。
                 server.agent_harness.intent_registry.register(
@@ -377,6 +389,9 @@ def run(output, live=False, *, loop=False, multi=False, observer=None):
                     assertions, unsupported, trace = {"endpoint": False}, False, {}
                     response = {"summary": type(exc).__name__}
                 steps = trace.get("steps", [])
+                for event in steps:
+                    if event["name"] == "tool":
+                        event["snapshot_ref"] = snapshot
                 usage = trace.get("model_usage", {})
                 results[key] = {
                     "http_ok": http_ok,
