@@ -130,3 +130,11 @@ alpha 和 beta 仅用于真实模型，显式指定套件。现有题不再使�
 【本地可完成】运行 test.test_ops_planning、test.test_ops_approval、test.test_ops_specialists、test.test_model_gateway_integration、test.test_diagnostic_tool_contracts、test.test_mcp_server、test.test_ops_eval_catalog 和 test.test_ops_experiments。检查工具调用前确认、授权失效、跨口拒绝、重复认领、模型停用、模拟发送顺序及冻结集兼容。
 
 【本地实现、生产验收】将来独立部署时在隔离环境做远程鉴权、撤权、断连、真实压力与恢复验证。当前无生产变更，无需为本轮重新导出现场数据。模拟发送仅证明本地输出。
+
+## 配置外置后的基线
+
+2026-12-26 以 #243 的 `c0267cd` 为对照。GitHub main、测试仓库 dev 和干净的 WSL 工作树一致。常驻 dev 仍在 `8c9dd97`，run 仍在 `V3.0.1203.0`。两套外置配置已分别预置，正式 ZIP 已在隔离环境演练，未切换常驻实例。配置工作和本次评测可分别回退。
+
+在断网测试目录先运行 CI 中的 compileall、pip check 和四组 unittest。通过数依次为 1375、242、9、44，失败、异常及跳过均为零。每组记录实际发现的测试 ID 与结果。对排序后的 (组名, ID) 紧凑 JSON 取 SHA-256 得到 `07152bf91d5dce59567a5760161c80dfc5e331d53790fda245aeac4dea6260dc`。主测试发现一次全矩阵用例，原临时目录未留存。清单及原始记录留在受控测试目录。
+
+对照控制链时按相同接收顺序、窗口、配置、经验、预测及随机种子分别回放，输入和输出按摘要复核。固定夹具与现场片段分开统计。缺少当时的配置修订、经验或预测依据时，只能对照同条件下的代码行为，不推断现场原决策。接收、结果发布、报文顺序与设备执行分开核验。
