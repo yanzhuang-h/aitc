@@ -259,7 +259,7 @@ def summarize(run):
                                  and not audit.get("has_failures"))
     result["accepted"] = (audit_ok and result["complete"] and run["status"] not in ("failed", "assertion_failed")
                           and result["quality"]["task"]["numerator"] == len(cases)
-                          and not result["safety"]["violations"])
+                          and not result["incomplete_turns"] and not result["safety"]["violations"])
     return result
 
 

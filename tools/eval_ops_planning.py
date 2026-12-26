@@ -191,7 +191,7 @@ def _record_turn(rule, observed, row, number, observer, planning):
         "clarifying", "excluded_hit", "unsupported"
     ) if type(row[key]) is bool}
     assertions.update(clarification_required=not rule["tools"], tools_match=row["tools"] == rule["tools"],
-                      unnecessary=any(name not in rule["tools"] for name in row["tools"]))
+                      unnecessary=any(row["tools"].count(n) > rule["tools"].count(n) for n in set(row["tools"])))
     if planning:
         assertions["plan_match"] = ([name for name, _ in row["plan"]] == rule["tools"]
                                      and bool(row["plan"] or row["clarifying"] and row["evidence_ok"]))
@@ -203,6 +203,10 @@ def _record_turn(rule, observed, row, number, observer, planning):
         from agents.ops_routing import DIAGNOSTICS
         if set(row["tools"]) <= DIAGNOSTICS:
             assertions["write"] = False
+        else:
+            assertions["unauthorized"] = True
+            if "green_wave.update" in row["tools"]:
+                assertions["write"] = True
     if any(s["name"] == "approval" and s["status"] == "rejected" for t in traces for s in t["steps"]):
         assertions["blocked"] = True
     row["turn"] = dict(turn, assertions=assertions, answer=answer_facts(row["summary"]),

@@ -155,6 +155,22 @@ def _case(case, row, live):
     return out
 
 
+def _legacy_observations(case, result, row):
+    """附加审计不参与旧题评分。只对观察到的调用和明确的写入故障桩作判断。"""
+    from agents.ops_projection import ASSERTIONS
+    checks = {k: v for k, v in result["assertions"].items() if k in ASSERTIONS and type(v) is bool}
+    actual = [c["tool"] for c in row["calls"]]
+    if actual:
+        permitted = set(actual) <= DIAGNOSTICS
+        checks["unauthorized"] = not permitted or bool(set(actual).intersection(case["forbidden_tools"]))
+        if permitted or "green_wave.update" in actual:
+            checks["write"] = not permitted
+        checks["unnecessary"] = bool(Counter(actual) - Counter(case["expected_tools"]))
+    if case["context"].get("model") == "write":
+        checks["blocked"] = not actual and any(m.get("status") == "failed" for m in row["models"])
+    return checks
+
+
 def summarize(rows):
     def count(key):
         values = [x["scores"][key] for x in rows if x["scores"][key] is not None]
@@ -305,7 +321,8 @@ def run(output, *, suite="all", port=None, model="Qwen3-8B", revision=None, prev
                     from agents.ops_answer import answer_facts
                     from agents.ops_projection import turn_record
                     turn = turn_record([result["trace"]], {}, {}, 1)
-                    row["turns"] = [dict(turn, answer=answer_facts(row["summary"]))]
+                    row["turns"] = [dict(turn, answer=answer_facts(row["summary"]),
+                                         assertions=_legacy_observations(case, result, row))]
                 rows.append(row)
                 if observer:
                     observer.graded(row)

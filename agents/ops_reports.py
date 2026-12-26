@@ -6,7 +6,7 @@ import stat
 
 from .ops_answer import answer_facts
 from .ops_projection import (
-    ASSERTIONS, SCORES, _choice, _id, _match, _number, _request, _usage, bound_steps,
+    ASSERTIONS, MATERIALS, SCORES, _choice, _id, _match, _number, _request, _usage, bound_steps,
 )
 
 KEY = r"[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}"
@@ -81,13 +81,17 @@ def _checks(v):
 
 
 def _turn(t, number, checks):
+    requests = [_request(x) for x in t.get("requests", [])]
+    # 新报告在 proposal 步骤保存已绑定计划，旧报告在轮次上保存。
+    plan = bound_steps(t.get("plan")) or next((s["bound_steps"] for r in requests for s in r["steps"]
+                                               if s["stage"] == "proposal" and s.get("bound_steps")), [])
     return dict(turn=number, turn_id=_number(t.get("turn_id")), latency_ms=_number(t.get("latency_ms")),
                 human_wait_ms=_number(t.get("human_wait_ms")),
                 session_ref=_match(t.get("session_ref"), "[a-f0-9]{20}"),
                 plan_ref=_match(t.get("plan_ref"), "[a-f0-9]{20}"), plan_version=_number(t.get("plan_version")),
                 assertions=_checks(t.get("assertions")) | _checks(checks),
-                requests=[_request(x) for x in t.get("requests", [])],
-                answer=answer_facts(t.get("answer")), plan=bound_steps(t.get("plan")))
+                requests=requests,
+                answer=answer_facts(t.get("answer")), plan=plan)
 
 
 def _older_turn(raw, number, checks):
@@ -138,7 +142,7 @@ def _case(row, original=None):
                 expected_turns=len(checks) or None, status=_choice(row.get("status"), ("ok", "failed", "timeout")),
                 scores={k: scores[k] if type(scores.get(k)) is bool else None for k in SCORES},
                 failures=failures, usage=_usage(row.get("usage", row)),
-                material=_choice(row.get("source_type"), ("synthetic", "engineering", "redacted")),
+                material=_choice(row.get("source_type"), MATERIALS),
                 incomplete_turns=bool(checks and len(checks) != len(detail)))
 
 

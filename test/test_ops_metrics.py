@@ -160,6 +160,7 @@ class MetricsTests(unittest.TestCase):
         self.assertEqual(s["quality"]["facts"]["missing"], 2)
         self.assertIsNone(s["quality"]["planning"]["rate"])
         self.assertEqual(s["incomplete_turns"], 1)
+        self.assertFalse(s["accepted"])
         self.assertIsNone(summarize(dict(status="not_run", total=None, completed=0))["coverage"]["rate"])
 
     def test_prioritize_plan_assertion_over_action_match_and_omit_clarification_facts(self):

@@ -10,8 +10,7 @@ from tempfile import NamedTemporaryFile
 
 from tools.ops_eval_catalog import SUITES
 from agents.ops_projection import (
-    ASSERTIONS, SCORES, STAGES, RESULTS, _args, _id, _link, _match, _number, _refs, _request,
-    _step, _usage, turn_record,
+    ASSERTIONS, MATERIALS, SCORES, _choice, _match, _number, _usage, turn_record,
 )
 
 
@@ -110,7 +109,12 @@ class Capture:
     def graded(self, row):
         scores = row["scores"]
         mode = row["mode"]
-        self.rows[row["id"]].update(mode=mode if mode in ("mock", "deterministic") else None,
+        if row.get("turns") and row["suite"] in ("base", "loop", "multi"):
+            for t, saved in zip(row["turns"], self.rows[row["id"]]["turns"], strict=True):
+                saved["assertions"] = {k: v for k, v in t.get("assertions", {}).items()
+                                       if k in ASSERTIONS and type(v) is bool}
+        self.rows[row["id"]].update(source_type=_choice(row.get("source_type"), MATERIALS),
+                                    mode=mode if mode in ("mock", "deterministic") else None,
                                     scores={k: scores[k] if type(scores.get(k)) is bool else None for k in SCORES},
                                     usage=_usage(row))
 

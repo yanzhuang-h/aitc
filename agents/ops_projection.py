@@ -4,6 +4,7 @@ from hashlib import sha256
 from math import isfinite
 import re
 
+MATERIALS = ("real_redacted", "engineered", "synthetic")
 SCORES = ("http_ok", "intent", "arguments", "selection", "tools_ok", "evidence_available",
           "evidence_consistent", "authorized", "resilience", "passed", "unsupported_cause")
 ASSERTIONS = set("""

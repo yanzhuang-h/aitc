@@ -32,6 +32,12 @@ class ExperimentTests(unittest.TestCase):
         from agents import ops_reports
         saved = ops_reports.load(path.parent, dict(key=path.name, origin="retest", format="report"))
         self.assertEqual(saved["status"], "completed")
+        from agents import ops_metrics
+        stats = ops_metrics.summarize(saved)
+        self.assertTrue(stats["accepted"])
+        self.assertEqual(stats["tools"]["calls"], sum(r["tool_calls"] for r in (
+            json.loads(line) for line in (path/"cases.jsonl").read_text().splitlines())))
+        self.assertTrue(all(c["material"] for c in saved["cases"]))
         self.assertEqual({c["id"]: c["scores"]["passed"] for c in saved["cases"]}, report["outcomes"])
         self.assertTrue(all(report["outcomes"].values()))
         self.assertEqual(len(report["dataset"]["sha256"]), 64)
