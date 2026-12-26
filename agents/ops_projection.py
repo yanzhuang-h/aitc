@@ -154,7 +154,7 @@ def result_facts(data):
             out["program"] = number
     greens = plan.get("greens")
     if isinstance(greens, list) and 1 <= len(greens) <= 10 and all(type(i) is int and 0 <= i < 86400 for i in greens):
-        out["greens"] = greens
+        out["greens"] = greens.copy()
     return out
 
 

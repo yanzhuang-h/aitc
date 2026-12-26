@@ -131,6 +131,28 @@ class TraceStepTests(unittest.TestCase):
         self.assertEqual((row["calls"], row["tokens"]), (1, 13))
         self.assertNotIn("private", str((row, request, receipt)))
 
+    def test_late_review_usage_is_recorded_once_without_mutating_the_trace(self):
+        from contextvars import copy_context
+        from types import SimpleNamespace
+        from models.usage import capture_usage, model_attempt, response_fields
+        from models.usage_log import ModelUsageLog
+
+        ledger = ModelUsageLog(Path(self.enterContext(TemporaryDirectory())))
+        mock = SimpleNamespace(model="stub-review", api_style="qwen", base_url="http://localhost/private")
+        with capture_usage(ledger, "ops_query"), query_trace() as trace:
+            with step("model.review", invoked=True, status="timeout", degradation="use_tool_result"):
+                worker = copy_context()
+                receipt = model_attempt(mock, 1)
+                row = worker.run(receipt.__enter__)
+        snapshot = json.dumps(trace)
+        response_fields(row, {"usage": {"total_tokens": 15}})
+        worker.run(receipt.__exit__, None, None, None)
+        self.assertEqual(json.dumps(trace), snapshot)
+        self.assertIsNone(trace["model_usage"]["total_tokens"])
+        saved, = ledger.query({"stage": "model.review"}, details=True)["calls"]
+        self.assertEqual(saved["query_trace_id"], trace["query_trace_id"])
+        self.assertEqual(saved["usage"]["total_tokens"], 15)
+
     def test_review_projection_filters_untrusted_fields_and_ignores_expected_skips(self):
         from agents.ops_monitor import OpsMonitor
 

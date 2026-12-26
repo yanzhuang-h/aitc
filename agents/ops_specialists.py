@@ -149,6 +149,11 @@ def _bind(role, model, turn, reply, deadline, token_budget):
     source = None
     facts = result_facts(data)
     if name == GENERATED and data["status"] == "published":
+        # 复核只承认结果仓的 plan。混合发送或上报字段时，不猜测事实来源。
+        if (not isinstance(data.get("plan"), dict) or "sent" in data or "report" in data
+                or turn.arguments != approved[0]["arguments"]):
+            raise _Stopped("scope")
+        facts = result_facts({"plan": data["plan"]})
         source = (data.get("sources") or {}).get("plan")
         if (source != "result_warehouse" or event["sources"].get("plan") != source
                 or data.get("cross_id") != turn.arguments["cross_id"]
@@ -209,7 +214,8 @@ async def _judge(policy, run, task):
                usage.get("prompt_tokens", 0) + usage.get("completion_tokens", 0)) > task.token_budget:
             raise _Stopped("budget")
         event["degradation"] = None
-    _authorize(run)
+    # 外部目录也可能失联，复查不能阻塞事件循环或延长授权。
+    await asyncio.wrap_future(_WORKERS.submit(copy_context().run, _authorize, run))
     return result["verdict"]
 
 
@@ -225,7 +231,8 @@ def review_latest(policy: ReviewPolicy, run, reply, trace):
     if not run.turn.approved_until or monotonic() >= run.turn.approved_until:
         return skip("expired")
     if (type(policy.token_budget) is not int or policy.token_budget <= 0
-            or not isfinite(policy.timeout) or policy.timeout <= 0 or run.deadline <= monotonic()):
+            or type(policy.timeout) not in (int, float) or not isfinite(policy.timeout)
+            or policy.timeout <= 0 or run.deadline <= monotonic()):
         return skip("budget")
     if not policy.gateway or not policy.gateway.enabled or model_label(policy.gateway.model) == "unknown":
         return skip("unavailable")

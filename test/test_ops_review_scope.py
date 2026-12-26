@@ -172,6 +172,37 @@ class ReviewScopeTests(unittest.TestCase):
         self.assertTrue(done.wait(1))
         self.assertEqual(json.dumps(reply["meta"]["trace"]), before)
 
+    def test_hung_post_review_scope_does_not_hold_the_main_answer(self):
+        started, release, finished = Event(), Event(), Event()
+        self.addCleanup(release.set)
+
+        def stalled():
+            started.set()
+            release.wait(3)
+            finished.set()
+            return self.scope
+
+        def reviewed(_):
+            self.backend.scope = stalled
+            return VERDICT
+
+        self.expert.invoke.side_effect = reviewed
+        agent = self.agent.ops_agent
+        agent.review = replace(agent.review, timeout=.25)
+        reply = self.check_review("timeout", 1)
+        self.assertTrue(started.is_set())
+        self.assertFalse(finished.is_set())
+        release.set()
+        self.assertTrue(finished.wait(1))
+        self.assertNotIn("verdict", reply["meta"]["review"])
+
+    def test_mixed_or_unbound_result_never_becomes_warehouse_evidence(self):
+        for other in ({"sent": [dict(program=8, greens=[40, 40])]}, {"report": dict(program=8)},
+                      {"plan": None, "program": 3, "greens": [28, 53]}):
+            with self.subTest(fields=list(other)), patch.dict(self.published["data"], other):
+                self.core.invoke.reset_mock()
+                self.check_review("scope", 0)
+
     def test_prompt_exhausts_budget(self):
         self.count.return_value = 1024
         self.check_review("budget", 0)

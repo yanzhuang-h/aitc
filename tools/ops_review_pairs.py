@@ -42,10 +42,12 @@ class _Reviewer(MockProvider):
             raise TimeoutError
         payload = json.loads(request.messages[-1].content)
         facts, claim = payload["facts"], payload["claim"]
-        if not all(key in facts and key in claim for key in ("program", "greens")):
-            verdict = "insufficient"
+        if any(facts[key] != claim[key] for key in facts.keys() & claim.keys()):
+            verdict = "conflict"
+        elif facts.keys() == claim.keys() == {"program", "greens"}:
+            verdict = "consistent"
         else:
-            verdict = "consistent" if facts == claim else "conflict"
+            verdict = "insufficient"
         usage = {"prompt_tokens": 100}
         if self.fault != "missing_usage":
             usage.update(completion_tokens=7, total_tokens=107)
