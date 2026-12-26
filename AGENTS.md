@@ -42,8 +42,10 @@ DSH 的 `write` / `edit` 工具在这个共享上不可用：
 wsl.exe -d Ubuntu --cd /home/finn/projects/aitc -- bash -lc "<command>"
 ```
 
-- Python：`.venv/bin/python`（3.11.16）
-- 测试：`.venv/bin/python -m unittest discover -s test -p 'test_*.py'`
+- 解释器版本以 `.python-version` 为准。本机可用 `.venv/bin/python`，测试机使用与待测代码匹配的开发环境。
+- 本机 WSL 负责开发、看 diff 和提交。每轮先把短分支推到 GitHub，再把同一提交同步到测试机，在隔离目录完成编译、测试、评测和回放。
+- 先核对 GitHub 与测试机待测 SHA，记录版本、数据依据、失败与复测结果。测试机不可用时说明阻塞，等用户明确同意再用本机替代。
+- 测试、合并后同步代码、切换常驻服务是独立操作。不要在运行目录测试或因同步自动重启服务。详见 [协作流程](docs/CONTRIBUTING.md)。
 - Windows git 是 `core.autocrlf=true`；`.gitattributes` 已固定 `* text=auto eol=lf`。git 操作优先在 WSL 内执行。
 
 ## 3. 背景
@@ -94,7 +96,7 @@ Windows DSH 宿主无法用原生文件工具改这个 9p 工作区；`workspace
 
 ## 6. 当前两条开发主线与路口范围
 
-- 固定配时主线：修复、整合和精简19组及49组；1700125为重点样例，同时处理两组其他路口的共性问题。
+- 固定配时主线：按 lib/road_groups.py 的 TONGZHOU 逐路口核对，分开报告登记、策略开关、实际命中、入仓与发送。首批分组只作历史追溯。
   更早历史路口暂不迁移到统一配时链路，保留其现有规则。
 - 总控智能体主线：优先使用 LangChain 有界工具循环按证据续查，明确查询直调工具。确需持久化暂停和恢复时再评估显式 LangGraph。固定配时链保持独立运行。
   架构细节按实际交付逐步明确，不为尚未确定的策略形式预建复杂框架。
@@ -104,5 +106,5 @@ Windows DSH 宿主无法用原生文件工具改这个 9p 工作区；`workspace
 
 需对方核对的供数、配置与现场语义问题统一维护飞书
 [《AITC 运维与问题》](https://dkrg-heu.feishu.cn/wiki/MYYgwcG52iK4rjk0gTkcTaddnCc)：
-每条1–2行，注明登记日期、19/49组与路口编号，区分对方已知限制、日志事实和待核对结论。
+每条1–2行，注明登记日期、路口编号和适用批次，区分对方已知限制、日志事实和待核对结论。
 不在不同开发文档重复维护问题清单，也不把候选发送记录当作信号机执行记录。
