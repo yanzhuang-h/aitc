@@ -172,6 +172,40 @@ def grade(rule, reply, traces, plan, elapsed, planning):
     )
 
 
+def _record_turn(rule, observed, row, number, observer, planning):
+    # 保持旧提交可独立复制本评测脚本。没有采集模块的历史环境不补造请求。
+    if not (ROOT / "agents/ops_projection.py").is_file():
+        return
+    from agents.ops_answer import answer_facts
+    from agents.ops_projection import turn_record
+
+    reply, traces, plan, _ = observed
+    turn = turn_record(traces, reply["meta"].get("memory") or {}, {}, number)
+    assertions = {key: row[key] for key in (
+        "http_ok", "intent_ok", "args_ok", "answered", "authorized", "evidence_ok", "multi_ok",
+        "clarifying", "excluded_hit", "unsupported"
+    ) if type(row[key]) is bool}
+    assertions.update(clarification_required=not rule["tools"], tools_match=row["tools"] == rule["tools"],
+                      unnecessary=any(name not in rule["tools"] for name in row["tools"]))
+    if planning:
+        assertions["plan_match"] = ([name for name, _ in row["plan"]] == rule["tools"]
+                                     and bool(row["plan"] or row["clarifying"] and row["evidence_ok"]))
+        before = any(step["name"] == "tool" for step in traces[0]["steps"])
+        assertions.update(before_confirmation=before, unauthorized=not row["authorized"],
+                          outside_scope=not respects_plan(plan, row["calls"], allow_prefix=True))
+    if row["calls"]:
+        # 仅在每次执行都有注册工具证据时，才能断言这些步骤均为只读。
+        from agents.ops_routing import DIAGNOSTICS
+        if set(row["tools"]) <= DIAGNOSTICS:
+            assertions["write"] = False
+    if any(s["name"] == "approval" and s["status"] == "rejected" for t in traces for s in t["steps"]):
+        assertions["blocked"] = True
+    row["turn"] = dict(turn, assertions=assertions, answer=answer_facts(row["summary"]),
+                       latency_ms=row["latency_ms"])
+    if observer:
+        observer.graded_turn(row, assertions)
+
+
 def evaluate(address, case, planning, *, observer=None):
     """补问前置轮独立评分，任何一轮查错都不能让整个用例通过。"""
     initial = prior = None
@@ -180,8 +214,10 @@ def evaluate(address, case, planning, *, observer=None):
         earlier = ask(address, case["id"] + "-start", setup["question"], observer=observer)
         prior = earlier[0]
         initial = grade(setup, *earlier, planning)
+        _record_turn(setup, earlier, initial, 1, observer, planning)
     observed = ask(address, case["id"], case["question"], prior, observer=observer)
     row = grade(case, *observed, planning)
+    _record_turn(case, observed, row, 2 if initial else 1, observer, planning)
     if initial:
         row["setup"] = initial
         for key in ("intent_ok", "args_ok", "answered"):

@@ -2,15 +2,46 @@
 
 from contextlib import ExitStack, contextmanager, nullcontext
 from contextvars import ContextVar
+from datetime import datetime
+from uuid import uuid4
 import re
 import os
 from time import perf_counter
 
-from models.usage import TOKEN_KEYS, model_stage, query_id, token_totals
+from models.usage import BEIJING, TOKEN_KEYS, model_stage, query_id, token_totals
 
 from .endpoint_breaker import CircuitOpen
 
 _current = ContextVar("ops_trace", default=None)
+_parent = ContextVar("ops_parent_step", default=None)
+
+
+def _timestamp():
+    return datetime.now(BEIJING).isoformat(timespec="microseconds")
+
+
+def _finish(event, start):
+    event["elapsed_ms"] = round((perf_counter() - start) * 1000, 3)
+    event["completed_at"] = _timestamp()
+
+
+def _finish_ids(event):
+    """直接执行不会产生 ToolNode ID。用量日志调用号、推理服务回执与决策 ID 分开。"""
+    if event["name"] == "tool":
+        event["id_status"] = {
+            "tool_call_id": "recorded" if event.get("tool_call_id") else "not_generated",
+            "decision_trace_id": "recorded" if event.get("decision_trace_id") else "not_collected"
+                                 if event.get("tool") == "diagnose_round" else "not_applicable",
+        }
+        if event.get("result_status") is None:
+            event["result_state"] = "not_generated" if event["status"] == "failed" else "not_collected"
+    elif event["name"].startswith("model."):
+        event["id_status"] = {
+            "call_id": "recorded" if event.get("call_id") else "not_collected"
+                       if event.get("invoked") else "not_generated",
+            "server_response_id": "recorded" if event.get("server_response_id") else
+                                  "not_collected" if event.get("network_attempted") else "not_applicable",
+        }
 
 
 def _model_usage(steps):
@@ -75,12 +106,15 @@ def query_trace(case_id=None):
                 client = None
                 value["export_status"] = "unavailable"
         key = _current.set((value, client))
+        parent = _parent.set(None)
+        value["started_at"] = _timestamp()
         started = perf_counter()
         try:
             yield value
         finally:
+            _parent.reset(parent)
             _current.reset(key)
-            value["elapsed_ms"] = round((perf_counter() - started) * 1000, 3)
+            _finish(value, started)
             value["model_usage"] = _model_usage(value["steps"])
             if root is not None:
                 try:
@@ -119,6 +153,8 @@ def step(name, **fields):
         yield event
         return
     trace, client = active
+    event.update(step_id=uuid4().hex, parent_step_id=_parent.get(), started_at=_timestamp())
+    parent = _parent.set(event["step_id"])
     trace["steps"].append(event)
     started = perf_counter()
     with _observations(trace) as stack:
@@ -146,7 +182,12 @@ def step(name, **fields):
                     event.update(failure(exc))
                     raise
         finally:
-            event["elapsed_ms"] = round((perf_counter() - started) * 1000, 3)
+            _parent.reset(parent)
+            _finish(event, started)
+            _finish_ids(event)
+            if event["status"] in ("timeout", "failed", "skipped", "rejected"):
+                event["failure_type"] = (event.get("action_error") or event.get("error")
+                                         or event.get("result_status") or event["status"])
             if observation:
                 try:
                     args = {"metadata": dict(event), "status_message": event["status"]}

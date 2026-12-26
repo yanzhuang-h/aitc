@@ -16,9 +16,10 @@ from .ops_routing import (
     DIAGNOSTICS, MERGED_FIELDS, SEND, WHY, WAVE, QueryTurn, linked_send_batch, missing_fields, tool_arguments, validate_request,
     verified_round,
 )
-from models.usage import model_label, reported_usage
+from models.usage import model_label, reported_usage, safe_response_id
 from .ops_prompts import TIMING_SKILL, prompt
 from . import ops_plan
+from .ops_projection import _args, bound_steps, result_facts
 from .ops_trace import query_trace, step
 from .endpoint_breaker import endpoint_id, shared_breakers
 from .qwen_agent import _parse_json_response
@@ -160,6 +161,7 @@ class OpsAgent:
     def __init__(self, gateway=None, backup=None, registry=None, *, breakers=None, query_service=None,
                  planning=True, roads=None, ops_backend=None):
         self.planning = planning
+        self._execution = "custom" if registry is not None else "backend" if ops_backend is not None else "local"
         self.roads = roads
         self.registry = (
             registry
@@ -216,6 +218,10 @@ class OpsAgent:
                 decision_trace_id=data.get("decision_trace_id") or (data.get("decision") or {}).get("trace_id"),
             ):
                 pass
+            trace["kind"] = ("confirm" if turn.confirmed is not None else "clarify" if data.get("status") == "clarify"
+                             else "plan" if data.get("status") == "confirmation_required"
+                             else "resume" if turn.route.get("mode") == "resume"
+                             else "direct" if turn.route.get("mode") == "direct" else "execute")
             result.setdefault("meta", {})["trace"] = trace
         return result
 
@@ -247,6 +253,7 @@ class OpsAgent:
                 check["status"] = "rejected"
                 return _clarify("工具、权限或路口范围已变化，请重新提交查询并确认。")
             check["goals"] = plan["request"]["goals"]
+            check["bound_steps"] = bound_steps(plan["steps"])
         return _Investigation(self, turn).run_plan(plan)
 
     def _execute(self, name, args, turn, *, call_id=None):
@@ -254,7 +261,7 @@ class OpsAgent:
             raise ValueError("仅支持只读诊断工具")
         # 工具选择可能改变查询时间，保存实际参数供会话追问使用。
         turn.tool, turn.arguments = name, dict(args)
-        with step("tool", tool=name, arguments=dict(args)) as event:
+        with step("tool", tool=name, arguments=dict(args), source="registry", execution=self._execution) as event:
             if call_id:
                 event["tool_call_id"] = call_id
             try:
@@ -271,6 +278,7 @@ class OpsAgent:
             event.update(
                 status="failed" if _tool_failed(result) else "ok",
                 result_status=data.get("status"),
+                result_facts=result_facts(data),
                 sources=data.get("sources", {}),
                 batch_id=_trace_batch(data),
                 decision_trace_id=data.get("decision_trace_id") or (data.get("decision") or {}).get("trace_id"),
@@ -307,6 +315,8 @@ class _Investigation:
         )
         raw = reply.raw or {}
         event["model"] = model_label(raw.get("model") or gateway.model)
+        if response_id := safe_response_id(raw.get("id")):
+            event["server_response_id"] = response_id
         # 返回格式损坏也可能已产生用量，先记录计数再解析模型的选择。
         event["usage"] = reported_usage(raw.get("usage"))
         if self.host.planning:
@@ -361,7 +371,8 @@ class _Investigation:
                         raise
                     proposal = candidate
                     event.update(degradation=None, goals=proposal.goals, reference=proposal.reference,
-                                 excluded=proposal.excluded, issue=proposal.issue)
+                                 excluded=proposal.excluded, conditional=proposal.conditional, issue=proposal.issue,
+                                 proposed_arguments=_args(proposal.model_dump(exclude_defaults=True)))
                     if proposal.goals:
                         event["tool"] = proposal.goals[0]
                 break
@@ -384,7 +395,8 @@ class _Investigation:
                 plan["request"]["round_anchor"] = anchor
         if plan["cross_id"]:
             self.turn.arguments = {"cross_id": plan["cross_id"]}
-        with step("proposal", goals=proposal.goals, cross_id=plan["cross_id"]):
+        with step("proposal", goals=proposal.goals, cross_id=plan["cross_id"],
+                  bound_steps=bound_steps(plan["steps"])):
             return ToolResponse.ok(
                 summary="请确认以下只读调查范围，尚未查询业务数据。",
                 data={"status": "confirmation_required", "plan": plan},

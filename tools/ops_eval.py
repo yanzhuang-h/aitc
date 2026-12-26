@@ -214,7 +214,7 @@ def _provenance(suites, live, model, revision):
     if not live and set(suites) - set(LEGACY):
         hashes["replayed_proposals"] = sha256((frozen.DATASET / "catalog/replies.json").read_bytes()).hexdigest()
     return dict(
-        schema=1, mode="real" if live else "offline", code=code, working_diff_sha256=diff,
+        schema=1, concurrency=1, mode="real" if live else "offline", code=code, working_diff_sha256=diff,
         dataset=dict(version="ops-v1", suites=hashes, sha256=_hash(hashes)),
         grading=dict(version="ops-scores-v1", sha256=_hash([sorted(AVAILABLE)] + [
             getsource(fn) for fn in (frozen.grade, frozen._sequence_checks, planning.grade,
@@ -298,6 +298,14 @@ def run(output, *, suite="all", port=None, model="Qwen3-8B", revision=None, prev
                 if investigation:
                     extra.score(case, result, row)
                     row["audit_failures"] = extra.audit(case, result)
+                # 扩展明细放在原评分之后。跨轮时保留两份独立请求，不再从扁平列表猜边界。
+                if result.get("turn"):
+                    row["turns"] = [v["turn"] for v in (result.get("setup", {}), result) if v.get("turn")]
+                elif result.get("trace"):
+                    from agents.ops_answer import answer_facts
+                    from agents.ops_projection import turn_record
+                    turn = turn_record([result["trace"]], {}, {}, 1)
+                    row["turns"] = [dict(turn, answer=answer_facts(row["summary"]))]
                 rows.append(row)
                 if observer:
                     observer.graded(row)

@@ -1,0 +1,126 @@
+"""追踪协议专项。使用小夹具和模拟模型，不另跑默认矩阵。"""
+from datetime import datetime
+import json
+import os
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import unittest
+from unittest.mock import patch
+
+from agents.ops_projection import _request, _step
+from agents.ops_trace import query_trace, step
+from models import ModelGateway
+from models.providers import MockProvider
+from models.schemas import ModelResponse
+from tools import eval_ops_planning as planning
+
+
+class TraceStepTests(unittest.TestCase):
+    def setUp(self):
+        self.enterContext(patch.dict(os.environ, LANGFUSE_PUBLIC_KEY="", LANGSMITH_TRACING="false",
+                                    LANGCHAIN_TRACING_V2="false", AITC_OPS_FALLBACK_MODEL=""))
+
+    def test_direct_step_is_identifiable_without_toolnode_or_model(self):
+        with query_trace() as trace:
+            with step("tool", tool="query_round_send", source="registry", execution="local") as tool:
+                with step("archive_lookup"):
+                    pass
+                tool.update(status="failed", result_status="parse_failed")
+            with step("return"):
+                pass
+        request = _request(trace)
+        tool, archive, final = request["steps"]
+        self.assertEqual(len({x["step_id"] for x in request["steps"]}), 3)
+        self.assertIsNone(tool["parent_step_id"])
+        self.assertIsNone(final["parent_step_id"])
+        self.assertEqual(archive["parent_step_id"], tool["step_id"])
+        self.assertEqual(tool["result"], "parse_failed")
+        self.assertEqual(tool["failure_type"], "parse_failed")
+        self.assertIsNone(tool["tool_call_id"])
+        self.assertEqual(tool["id_status"]["tool_call_id"], "not_generated")
+        self.assertEqual(tool["id_status"]["decision_trace_id"], "not_applicable")
+        self.assertEqual(request["usage"]["total_tokens"], 0)
+        for item in [request, *request["steps"]]:
+            self.assertLessEqual(datetime.fromisoformat(item["started_at"]), datetime.fromisoformat(item["completed_at"]))
+
+    def test_nested_query_and_failed_tool_restore_parent(self):
+        with query_trace() as outer:
+            with step("route") as route:
+                with query_trace() as nested, step("route") as other:
+                    self.assertIsNone(other["parent_step_id"])
+                with self.assertRaises(OSError), step("tool", tool="query_round_send"):
+                    raise OSError("sensitive-data")
+        self.assertNotEqual(outer["query_trace_id"], nested["query_trace_id"])
+        request = _request(outer)
+        last = request["steps"][-1]
+        self.assertEqual(last["parent_step_id"], route["step_id"])
+        self.assertEqual(last["result_state"], "not_generated")
+        self.assertNotIn("result", last)
+        self.assertEqual(last["failure_type"], "OSError")
+        self.assertNotIn("sensitive-data", str(request))
+
+    def test_old_rows_have_no_retroactive_ids_and_projection_is_stable(self):
+        for status in ("read_failed", "parse_failed", "missing", "file_missing", "no_match"):
+            item = dict(name="tool", tool="diagnose_round", status="ok", result_status=status,
+                        arguments={"cross_id": "1700035", "batch_id": "private", "key": "private"},
+                        batch_id="private", decision_trace_id="private", sources=["/private/2026-11-25_send.txt#L2"])
+            row = _step(item)
+            self.assertEqual(row["id_status"]["decision_trace_id"], "redacted")
+            self.assertEqual(row["id_status"]["tool_call_id"], "not_collected")
+            self.assertNotIn("private", str(row))
+            self.assertIsNone(row["step_id"])
+            self.assertIsNone(row["parent_step_id"])
+            self.assertEqual(row["result"], status)
+            self.assertEqual(_step(row), row)
+        unknown = _step(dict(stage="tool", status="ok", result_status="private"))
+        self.assertEqual(unknown["result_state"], "redacted")
+        self.assertNotIn("private", str(unknown))
+
+    def test_model_receipt_and_call_id_remain_distinct(self):
+        item = dict(name="model.select", status="ok", invoked=True, network_attempted=True,
+                    step_id="1" * 32, call_id="2" * 32, server_response_id="chatcmpl-" + "3" * 24,
+                    goals=["query_latest_send", "private"], reference="cutoff",
+                    prompt="private", proposed_arguments={"cross_id": "private"},
+                    raw="private", usage={"total_tokens": 12, "private": 1})
+        projected = _step(item)
+        self.assertEqual(len({projected[k] for k in ("step_id", "call_id", "server_response_id")}), 3)
+        self.assertNotIn("private", str(projected))
+        self.assertEqual(_step(projected), projected)
+        row = _step(dict(item, server_response_id="private"))
+        self.assertIsNone(row["server_response_id"])
+        self.assertEqual(row["id_status"]["server_response_id"], "redacted")
+
+    def test_new_plan_and_confirmation_retain_bound_scope_and_request_ids(self):
+        root = Path(self.enterContext(TemporaryDirectory()))
+        self.enterContext(patch.dict(os.environ, AITC_DIAGNOSTIC_LOG_DIR=str(root),
+                                    NO_PROXY="127.0.0.1", no_proxy="127.0.0.1"))
+        planning.prepare(root)
+        server = planning.serve(root, None, True)
+        goal = "query_latest_send"
+        server.agent_harness.ops_agent.gateway = ModelGateway(MockProvider([
+            ModelResponse(content=json.dumps(dict(goals=[goal], reference="new")))
+        ]))
+        server.start()
+        self.addCleanup(server.stop)
+        args = dict(cross_id="1900001", date="2026-11-25", time="08:05")
+        rule = dict(id="trace-1", question="1900001 截至 2026-11-25 08:05 最近发了什么？",
+                    tools=[goal], args=[args], must=["21, 42"], exclude=[])
+        turn = planning.evaluate(server.address, rule, True)["turn"]
+        plan, confirm = turn["requests"]
+        self.assertEqual((plan["kind"], confirm["kind"]), ("plan", "confirm"))
+        self.assertEqual([plan["turn_id"], confirm["turn_id"]], [1, 2])
+        self.assertTrue(plan["plan_ref"])
+        self.assertEqual(plan["plan_ref"], confirm["plan_ref"])
+        self.assertNotEqual(plan["query_trace_id"], confirm["query_trace_id"])
+        self.assertFalse(any(s["stage"] == "tool" for s in plan["steps"]))
+        proposal = next(s for s in plan["steps"] if s["stage"] == "proposal")
+        approval = next(s for s in confirm["steps"] if s["stage"] == "approval")
+        actual = next(s for s in confirm["steps"] if s["stage"] == "tool")
+        self.assertEqual(proposal["bound_steps"], approval["bound_steps"])
+        self.assertEqual(proposal["bound_steps"][0]["arguments"], args)
+        self.assertEqual(actual["arguments"], args)
+        self.assertEqual(actual["id_status"]["tool_call_id"], "recorded")
+        self.assertEqual(actual["result_facts"]["greens"], [21, 42])
+        self.assertEqual(actual["result_facts"]["program"], turn["answer"]["program"])
+        self.assertTrue(turn["assertions"]["plan_match"])
+        self.assertFalse(turn["assertions"]["before_confirmation"])
