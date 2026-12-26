@@ -11,6 +11,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 from app import paths
+from .ops_backend import current_scope
 from .observation_queries import BJ, GENERATED, KINDS, LATEST, LEARNING, MEMBER, PASSAGES, SENT, archive_limit
 from .ops_routing import (
     DIAGNOSTICS, SEND, WHY, WAVE, _ARCHIVE, _fields, _unsupported_passage_window,
@@ -77,7 +78,16 @@ class Missing(Ask):
     pass
 
 
+def scope_for(host):
+    try:
+        return current_scope(getattr(host, "backend", None))
+    except ValueError as error:
+        raise Ask(str(error)) from None
+
+
 def roads_for(host):
+    if scope := scope_for(host):
+        return scope.roads
     from datahub.archive import day_snapshot, verified_day
     root = Path(os.getenv("AITC_DIAGNOSTIC_LOG_DIR", paths.DATA_ROOT))
     if package := verified_day():
@@ -137,8 +147,7 @@ def literals(body, text):
     return fields, normalized
 
 
-def _resolve_road(host, proposal, args, text):
-    roads = roads_for(host)
+def _resolve_road(roads, proposal, args, text):
     name = proposal.cross_name
     # 完整登记名优先。两个地点并列时禁止只采用模型选出的一个。
     exact = {v for v in roads.values() if v and len(v) >= 3 and v in text}
@@ -239,7 +248,7 @@ def _excluded_literal(text, match):
             or re.match(r"\s*(?:以外|除外|之外)", text[match.end():]))
 
 
-def prepare(host, proposal, body, text, previous, turn, fields, normalized):
+def prepare(host, proposal, body, text, previous, turn, fields, normalized, *, scope=None):
     draft, turn.pending_plan = turn.pending_plan, None
     issues = {"unclear": "请说明要查询的业务目标。", "conflict": "条件冲突，请明确唯一的路口、时刻和批次。",
               "scope": "请按单路口、单时间范围分别调查。", "write": "仅支持只读查证，未执行变更。"}
@@ -251,6 +260,10 @@ def prepare(host, proposal, body, text, previous, turn, fields, normalized):
     if _ARCHIVE.search(text) and not set(proposal.goals) <= {PASSAGES, LEARNING}:
         raise Ask(issues["scope"])
     explicit = fields
+    if proposal.reference != "new":
+        source = draft if proposal.reference in ("pending", "continue") else previous
+        if (source or {}).get("scope_ref") != (scope.ref if scope else None):
+            raise Ask("上次调查的数据来源、权限或配置已变化，请重新给出完整查询。")
     args = _inherit(proposal, previous, draft, explicit)
     anchor = dict(args) if proposal.reference in ("round", "choice") else None
     if any(args[k] != explicit[k] for k in args.keys() & explicit.keys()):
@@ -301,8 +314,10 @@ def prepare(host, proposal, body, text, previous, turn, fields, normalized):
         request["reported_update"] = reported_update(text)
         if proposal.reference in ("pending", "continue") and request["reported_update"] is None:
             request["reported_update"] = draft.get("reported_update")
+    if scope:
+        request["scope_ref"] = scope.ref
     try:
-        _resolve_road(host, proposal, args, text)
+        _resolve_road(scope.roads if scope else roads_for(host), proposal, args, text)
         return build(host, request)
     except Missing:
         turn.pending_plan = request
@@ -344,7 +359,12 @@ def build(host, request):
         raise Ask("单口和整个归档不可同时查询。")
     if args.get("all_roads") and not set(goals) <= {PASSAGES, LEARNING}:
         raise Ask("该工具不允许全量查询。")
-    roads = roads_for(host)
+    scope = scope_for(host)
+    if request.get("scope_ref") != (scope.ref if scope else None):
+        raise Ask("数据来源、权限或配置已变化，请重新提交查询。")
+    if scope and (not set(goals) <= scope.tools or (args.get("all_roads") and not scope.all_roads)):
+        raise Ask("查询超出 Core 授予的只读范围。")
+    roads = scope.roads if scope else roads_for(host)
     if road and road not in roads:
         raise Ask("路口登记已变化，请重新核对。")
     if args.get("archive_end") and args.get("date"):

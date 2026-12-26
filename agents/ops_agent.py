@@ -19,6 +19,7 @@ from .ops_routing import (
 from models.usage import model_label, reported_usage, safe_response_id
 from .ops_prompts import TIMING_SKILL, prompt
 from . import ops_plan
+from .ops_backend import bind_scope
 from .ops_projection import _args, bound_steps, result_facts
 from .ops_trace import query_trace, step
 from .endpoint_breaker import endpoint_id, shared_breakers
@@ -162,6 +163,9 @@ class OpsAgent:
                  planning=True, roads=None, ops_backend=None):
         self.planning = planning
         self._execution = "custom" if registry is not None else "backend" if ops_backend is not None else "local"
+        if ops_backend is not None and (registry is not None or not planning):
+            raise ValueError("后端模式不能叠加自定义注册表或旧评测路由")
+        self.backend = ops_backend
         self.roads = roads
         self.registry = (
             registry
@@ -265,7 +269,12 @@ class OpsAgent:
             if call_id:
                 event["tool_call_id"] = call_id
             try:
-                result = self.registry.invoke(name, args)
+                if turn.confirmed is not None:
+                    turn.scope_ref = turn.confirmed["request"].get("scope_ref")
+                elif scope := ops_plan.scope_for(self):
+                    turn.scope_ref = scope.ref
+                with bind_scope(turn.scope_ref):
+                    result = self.registry.invoke(name, args)
             except Exception as error:
                 result = ToolResponse.error("工具执行失败：" + type(error).__name__).to_dict()
                 event["error"] = type(error).__name__
@@ -340,6 +349,15 @@ class _Investigation:
         text = body["request_text"]
         try:
             fields, normalized = ops_plan.literals(body, text)
+            scope = ops_plan.scope_for(self.host)
+            if scope:
+                self.descriptions = {k: v for k, v in self.descriptions.items() if k in scope.tools}
+                if not self.descriptions:
+                    raise ops_plan.Ask("当前没有获得 Core 只读工具授权。")
+                if previous.get("scope_ref") != scope.ref:
+                    previous = {}
+                if self.turn.pending_plan and self.turn.pending_plan.get("scope_ref") != scope.ref:
+                    self.turn.pending_plan = None
         except ops_plan.Ask as error:
             return _clarify(str(error))
         for key in ("batch_id", "observation_id", "review_id"):
@@ -383,7 +401,8 @@ class _Investigation:
         if proposal is None:
             return _clarify("规划模型不可用或输出无效，未执行查询。请稍后重试或直接选用只读工具。")
         try:
-            plan = ops_plan.prepare(self.host, proposal, body, body["request_text"], previous, self.turn, fields, normalized)
+            plan = ops_plan.prepare(self.host, proposal, body, body["request_text"], previous, self.turn, fields, normalized,
+                                    scope=scope)
         except ops_plan.Ask as error:
             return _clarify(str(error))
         except (ValueError, OverflowError):
@@ -544,6 +563,7 @@ class _Investigation:
                 args.update(values)
         return dict(
             goals=names, arguments=args, excluded=self.plan["request"]["excluded"],
+            **({"scope_ref": self.turn.scope_ref} if self.turn.scope_ref else {}),
             reported_update=self.plan["request"].get("reported_update"),
             conditional=[item["tool"] for item in pending[1:] if item["conditional"]], remaining=True,
         )

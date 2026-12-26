@@ -16,6 +16,8 @@ def _record(result, previous, turn: QueryTurn):
     data = result.get("data") or {}
     status = data.get("status", "failed")
     record = dict(tool=name, status=status, query_trace_id=turn.trace_id)
+    if turn.scope_ref:
+        record["scope_ref"] = turn.scope_ref
     if turn.resume:
         record["resume"] = turn.resume
     if not name:

@@ -12,6 +12,7 @@ from agents.ops_conversation import handle_conversation
 from agents.ops_memory import OpsMemory
 from agents.ops_routing import SEND, WHY
 from app.core.models import ToolResponse
+from app.core.tool_registry import ToolRegistry
 from models import ModelGateway
 from models.providers import MockProvider
 from models.schemas import ModelResponse
@@ -35,7 +36,7 @@ class AnchorTests(unittest.TestCase):
         root = Path(self.enterContext(TemporaryDirectory()))
         self.store = OpsMemory(root / "ops.db", ttl_seconds=600)
         self.provider = MockProvider()
-        self.backend = Mock()
+        self.backend = Mock(spec=ToolRegistry)
         agent = OpsAgent(ModelGateway(self.provider), roads={ROAD: "东口", "1900002": "西口"},
                          ops_backend=self.backend)
         self.harness = SimpleNamespace(ops_agent=agent, handle_query=agent.run)
