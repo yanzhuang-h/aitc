@@ -119,7 +119,7 @@ def running(parent):
             env = _env(version)
             for pair in (proc / "environ").read_bytes().split(b"\0"):
                 key, sep, value = os.fsdecode(pair).partition("=")
-                if sep and key.startswith("AITC_"):
+                if sep and (key.startswith("AITC_") or key == "NACOS_CONTROLLER_NAMESPACE"):
                     env[key] = value
         except (FileNotFoundError, ProcessLookupError):
             if proc.exists() and (proc / "cwd").exists():
@@ -221,8 +221,25 @@ def _source(version, shared):
         if older or unexpected:
             raise ValueError("未查到唯一在用版本，已有部署不能按空环境初始化")
         pid, origin, root, env = None, version, version, {}
+    namespace = env.get("NACOS_CONTROLLER_NAMESPACE", _env(origin).get("NACOS_CONTROLLER_NAMESPACE", ""))
     return dict(pid=pid, directory=origin.name, release=_release(origin),
+                controller_scope=_scope(namespace),
                 source=str(root), overrides=_overrides(origin, root, env))
+
+
+def _scope(value):
+    value = value.strip()
+    return hashlib.sha256(value.encode()).hexdigest() if value else None
+
+
+def _check_scope(version, plan):
+    # 丢失专用命名空间时，新版仍能监听，但不再同步信号机的两张时段表。
+    expected = plan.get("controller_scope")
+    if expected:
+        key = "NACOS_CONTROLLER_NAMESPACE"
+        current = os.environ.get(key, _env(version).get(key, ""))
+        if _scope(current) != expected:
+            raise ValueError("新旧 Nacos 信号机命名空间不一致，请核对发布配置，禁止切换")
 
 
 def _verify_base(root, version):
@@ -238,10 +255,20 @@ def _state(shared):
     state = shared / STATE
     if state.is_symlink():
         raise ValueError("配置迁移目录不允许使用链接")
+    # 先检查父目录，避免失败时留下其他账户无法使用的迁移目录。
+    uid = os.geteuid()
+    owner = shared.stat().st_uid
+    if owner != uid:
+        # 现场 sudo -i 由安装目录属主执行。仅允许该属主自己的私有安装树。
+        if (uid != 0 or os.getenv("SUDO_UID") != str(owner)
+                or shared.parent.stat().st_uid != owner
+                or any(p.stat().st_mode & 0o022 for p in (shared.parent, shared))):
+            raise ValueError(f"请核实目录归属和写入权限：{shared}")
+    if not os.access(shared, os.W_OK | os.X_OK):
+        raise ValueError(f"没有配置写入权限：{shared}")
     state.mkdir(mode=0o700, exist_ok=True)
-    for p in (shared, state):
-        if p.stat().st_uid != os.geteuid() or not os.access(p, os.W_OK | os.X_OK):
-            raise ValueError(f"请核实目录归属和写入权限：{p}")
+    if state.stat().st_uid != uid or not os.access(state, os.W_OK | os.X_OK):
+        raise ValueError(f"请核实目录归属和写入权限：{state}")
     return state
 
 
@@ -252,6 +279,7 @@ def preflight(version, shared):
         raise ValueError("目标版本配置路径与本实例不一致")
     _overrides(version, cfg, os.environ)
     source = _source(version, shared)
+    _check_scope(version, source)
     root = Path(source["source"])
     origin = version.parent / source["directory"]
     launcher = shared / "export_daily.sh"
@@ -307,6 +335,7 @@ def handover(version, shared):
     if running(version.parent):
         raise ValueError("仍有在用服务，禁止启动第二个写入进程")
     plan = _read(version / PLAN)
+    _check_scope(version, plan)
     _bound_interrupted_runs(shared)
     state = _state(shared)
     active = _active(shared)
@@ -443,6 +472,20 @@ def _legacy_sync_guard(env, root, shared, files):
                 raise ValueError(f"本地配置与最后 Nacos 同步不一致，已阻止回切 {key}")
 
 
+def _check_legacy_pool(manifest, sample):
+    # 1221 已支持样本池内的车道来源标记，但运行算法不读取新发布清单里的掩码。
+    if (manifest.get("seeded_point_lane_masks") or manifest.get("rollback_seeded_point_lane_masks")
+            or sample.get("pending_publication")):
+        raise ValueError("旧版不支持已发布的车道掩码或有待发布记录，已阻止降级")
+    masks = sample.get("seeded_point_lane_masks", {})
+    if masks != {}:
+        from lib.data_ANS.experience_release import _canonical_hash, _validated_masks
+        table = sample.get("rolling_table")
+        if not isinstance(table, dict) or _canonical_hash(table) != manifest.get("active_sha256"):
+            raise ValueError("样本池车道掩码与活动经验不匹配，已阻止降级")
+        _validated_masks(table, masks)
+
+
 def legacy_copy(version, shared, old):
     """停旧后准备隔离的旧布局。保留随包部署工具、独立环境及池选择逻辑，不启动服务。"""
     from tools import experience_review as review
@@ -471,9 +514,7 @@ def legacy_copy(version, shared, old):
             review._validate(live)
             manifest = _read(live / review.MANIFEST)
             sample = _read(live / review.SAMPLES).get("state", {})
-            if (manifest.get("seeded_point_lane_masks") or manifest.get("rollback_seeded_point_lane_masks")
-                    or sample.get("seeded_point_lane_masks") or sample.get("pending_publication")):
-                raise ValueError("旧版不支持车道掩码或有待发布记录，已阻止降级")
+            _check_legacy_pool(manifest, sample)
     root = shared / "config"
     _verify_base(root, old)
     stage, base = _stable(root, _state(shared), {})

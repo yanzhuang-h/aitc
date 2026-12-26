@@ -91,6 +91,41 @@ def consume(capture, state, receiver, stop, logger, ingest_http=None):
             stop.wait(1)
 
 
+def prepare_lane(lane, capture, state):
+    """测试平台绕过 start.sh，使用外置配置时仍须隔离实例并记录初始版本。"""
+    from app import paths
+    if not os.environ.get("AITC_CONFIG_ROOT", "").strip():
+        return None  # 旧版本没有 config_store、run_history，继续使用原入口。
+    from app import config_store, run_history
+
+    from app.config import _load_dotenv
+    # 与 RuntimeSettings 相同的优先级，防止稍后从版本 .env 载入跨实例路径。
+    _load_dotenv()
+    root = paths.DATA_ROOT
+    if paths.CONFIG_ROOT != root / "config" or (lane and root.name != lane):
+        raise ValueError("测试实例与配置目录不一致")
+    if lane:
+        if not Path.cwd().is_relative_to(root):
+            raise ValueError("工作目录不在当前测试实例中")
+        cursor = state.resolve()
+        if (not cursor.is_relative_to(root)
+                and cursor != capture.resolve() / "positions" / lane / "cursor.json"):
+            raise ValueError("游标不属于当前测试实例")
+    for key in ("AITC_RUNTIME_DATA_DIR", "AITC_RUNTIME_OUTPUT_DIR", "AITC_PREDICTION_DATA_DIR",
+                "AITC_EXPERIENCE_VERSIONS_DIR", "AITC_EXPERIENCE_MANIFEST",
+                "AITC_FLOW_ALLOCATOR_SHADOW_TABLE", "AITC_EXPERIENCE_RUNTIME_TABLE",
+                "AITC_EXPERIENCE_POOL_STATE_DIR", "AITC_EXPERIENCE_POOL_ARTIFACT_DIR",
+                "AITC_FLOW_ALLOCATOR_SHADOW_LOG_DIR", "AITC_CONTROL_SNAPSHOT_DIR",
+                "AITC_GREEN_WAVE_SHADOW_PATH", "AITC_OPS_MEMORY_DIR", "AITC_DIAGNOSTIC_LOG_DIR"):
+        value = os.environ.get(key, "").strip()
+        if value and not Path(value).resolve().is_relative_to(root):
+            raise ValueError(f"{key} 指向测试实例之外")
+    # 首次建立快照，后续重启验证已确认的配置，不能将未提交的变更直接记为新版本。
+    with config_store.transaction("timing_test_feed"):
+        pass
+    return run_history
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--source", required=True, type=Path)
@@ -110,6 +145,7 @@ def main():
     # Load the application's own logging, factory, decision loop and protocol servers from this lane.
     sys.path.insert(0, str(args.source.resolve()))
     from Server_AITC import setup_logging
+    history = prepare_lane(args.lane, args.capture, args.state)
     from runtime import create_application
 
     logger = setup_logging()
@@ -141,12 +177,16 @@ def main():
     signal.signal(signal.SIGINT, shutdown)
     signal.signal(signal.SIGTERM, shutdown)
     thread = threading.Thread(target=feed, name="timing-test-input", daemon=True)
+    if history:
+        history.record()
     thread.start()
     try:
         app.run()
     finally:
         stop.set()
         thread.join(timeout=5)
+        if history:
+            history.record(stopped=True)
     if failure:
         raise SystemExit(1)
 

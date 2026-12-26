@@ -70,6 +70,30 @@ class UpgradeTests(TestCase):
         self.process.return_value = None
         return result
 
+    def test_controller_scope_cannot_disappear_at_deploy_or_start(self):
+        old = self.parent / "previous"
+        release(old, OLD)
+        key = "NACOS_CONTROLLER_NAMESPACE"
+        self.process.return_value = (10, old, dict(upgrade._env(old), **{key: "site"}))
+        for value in ("", "other"):
+            with patch.dict(os.environ, {key: value}), self.assertRaisesRegex(ValueError, "命名空间"):
+                self.preview()
+        self.assertFalse((self.version / upgrade.PLAN).exists())
+        with patch.dict(os.environ, {key: "site"}):
+            self.preview()
+        self.process.return_value = None
+        with self.assertRaisesRegex(ValueError, "命名空间"):
+            self.switch()
+        self.assertFalse(self.cfg.exists())
+        with patch.dict(os.environ, {key: "site"}):
+            self.switch()
+
+    def test_foreign_owner_refused_before_state_directory_is_created(self):
+        with patch.object(os, "geteuid", return_value=self.shared.stat().st_uid + 1):
+            with self.assertRaisesRegex(ValueError, "归属"):
+                upgrade._state(self.shared)
+        self.assertFalse((self.shared / upgrade.STATE).exists())
+
     def test_bound_abnormal_shutdown_without_changing_run_metadata(self):
         self.preview()
         path = "server_logs/boot/run.json"
@@ -111,6 +135,20 @@ class UpgradeTests(TestCase):
         self.assertIn("B", read(self.cfg, ROAD))
         self.assertEqual(read(self.version, CODE), {"x": 1})
         self.assertIsNone(b["changes"][CODE]["after"])
+
+    def test_1221_accepts_only_consistent_sample_masks_not_published_masks(self):
+        table = {"100": {"U": {"60": [0, 1] + [0] * 8}}}
+        masks = {"100/U/60": [1]}
+        active = {"active_sha256": review._canonical_hash(table)}
+        sample = {"rolling_table": table, "seeded_point_lane_masks": masks}
+        upgrade._check_legacy_pool(active, sample)
+        for state in (dict(sample, rolling_table={}), dict(sample, pending_publication=True),
+                      dict(sample, seeded_point_lane_masks={"100/U/60": [10]})):
+            with self.assertRaises(ValueError):
+                upgrade._check_legacy_pool(active, state)
+        for key in ("seeded_point_lane_masks", "rollback_seeded_point_lane_masks"):
+            with self.assertRaises(ValueError):
+                upgrade._check_legacy_pool({**active, key: masks}, sample)
 
     def test_timeline_and_deletion_on_legacy_reupgrade(self):
         old = self.parent / "AITC-V3.0.1221.0"
