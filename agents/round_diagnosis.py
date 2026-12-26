@@ -899,7 +899,7 @@ def _send_text(records):
     for item in records:
         label = "本机写入完成" if item["clock"] == "socket_completed" else "发送日志记录"
         parts.append(f"{label} {item['at'][11:19]}，{item['program']} 号方案，{_phase_text(item['greens'])}")
-    return "；".join(parts) + "。" + SEND_EVIDENCE_NOTE if parts else ""
+    return "；".join(parts) + "，" + SEND_EVIDENCE_NOTE if parts else ""
 
 
 def operator_summary(result):
