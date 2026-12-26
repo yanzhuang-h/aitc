@@ -12,6 +12,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Callable, Mapping
 from urllib.parse import parse_qs, urlparse
 
+from app.core.traffic_handlers import TrafficHandlers
 from datahub.classifier import DataKind
 from infra.logging import LoggingMixin
 
@@ -88,7 +89,6 @@ class HttpRuntimeServer(LoggingMixin):
         self.query_service = query_service
         self._ops_memory = ops_memory if session_scope is not None else None
         self._session_scope = session_scope
-        self.green_wave_service = green_wave_service
         self.logger = logger
         self._monitor = None
         if session_scope is not None:
@@ -112,10 +112,25 @@ class HttpRuntimeServer(LoggingMixin):
                 green_wave_service=green_wave_service,
                 logger=logger,
             )
+            self.traffic_handlers = agent_harness.traffic_handlers
+        else:
+            # 旧调用方可能只注入 Harness。显式业务服务优先，请求不经过意图路由。
+            if signal_timing_tool is None or green_wave_service is None:
+                legacy = getattr(agent_harness, "traffic_handlers", None)
+                if isinstance(legacy, TrafficHandlers):
+                    if signal_timing_tool is None:
+                        signal_timing_tool = legacy.signal_timing_tool
+                    if green_wave_service is None:
+                        green_wave_service = legacy.green_wave_service
+            self.traffic_handlers = TrafficHandlers(signal_timing_tool, green_wave_service)
         self.agent_harness = agent_harness
         self._server: ThreadingHTTPServer | None = None
         self._thread: threading.Thread | None = None
         self._frontend_dir = Path(__file__).resolve().parent.parent / "web"
+
+    @property
+    def green_wave_service(self):
+        return self.traffic_handlers.green_wave_service
 
     @property
     def address(self) -> tuple[str, int]:
@@ -181,14 +196,21 @@ class HttpRuntimeServer(LoggingMixin):
                     self.send_header(header, value)
                 super().end_headers()
 
-            def _agent_unavailable(self, path):
-                if runtime_server.agent_harness is None and (
-                    path in _AGENT_POSTS or path in {"/api/agent/calls", "/api/signal-timing", "/green_wave"}
-                    or path.startswith(("/api/green-wave/", "/green_wave/"))
+            def _service_unavailable(self, path):
+                if runtime_server.agent_harness is not None:
+                    return False
+                if path in _AGENT_POSTS or path == "/api/agent/calls":
+                    message = "智能体接口暂不可用"
+                elif path == "/api/signal-timing" and runtime_server.traffic_handlers.signal_timing_tool is None:
+                    message = "单口试算暂不可用"
+                elif runtime_server.green_wave_service is None and (
+                    path == "/green_wave" or path.startswith(("/api/green-wave/", "/green_wave/"))
                 ):
-                    self._send_json(503, {"error": "智能体接口暂不可用"})
-                    return True
-                return False
+                    message = "绿波接口暂不可用"
+                else:
+                    return False
+                self._send_json(503, {"error": message})
+                return True
 
             def do_OPTIONS(self):
                 if self._reject_cross_origin_request():
@@ -200,7 +222,7 @@ class HttpRuntimeServer(LoggingMixin):
                 if self._reject_cross_origin_request():
                     return
                 path = urlparse(self.path).path
-                if self._agent_unavailable(path):
+                if self._service_unavailable(path):
                     return
                 if path in ("/ops", "/api/agent/observability"):
                     self._send_json(405, {"error": "观测仅支持 GET"})
@@ -268,7 +290,7 @@ class HttpRuntimeServer(LoggingMixin):
                 if self._reject_cross_origin_request():
                     return
                 path = urlparse(self.path).path
-                if self._agent_unavailable(path):
+                if self._service_unavailable(path):
                     return
                 body = self._read_json_body()
                 if body is None:
@@ -302,7 +324,7 @@ class HttpRuntimeServer(LoggingMixin):
                 if self._reject_cross_origin_request():
                     return
                 parsed = urlparse(self.path)
-                if self._agent_unavailable(parsed.path):
+                if self._service_unavailable(parsed.path):
                     return
                 if parsed.path in ("/ops", "/api/agent/observability"):
                     if not ip_address(self.client_address[0]).is_loopback or not runtime_server._monitor:
@@ -576,7 +598,7 @@ class HttpRuntimeServer(LoggingMixin):
         return path.read_text(encoding="utf-8")
 
     def _generate_signal_timing(self, body: dict[str, Any]) -> dict[str, Any]:
-        return self.agent_harness.handle("signal_timing", body)
+        return self.traffic_handlers.signal_timing(body)
 
     def _generate_qwen_signal_timing(self, body: dict[str, Any]) -> dict[str, Any]:
         return self.agent_harness.handle("agent.signal_timing", body)
@@ -622,46 +644,42 @@ class HttpRuntimeServer(LoggingMixin):
         return {"status": "success", "count": len(calls), "calls": calls}
 
     def _green_wave_status(self) -> dict[str, Any]:
-        return self.agent_harness.handle("green_wave.status", {})
+        return self.traffic_handlers.green_wave_status({})
 
     def _green_wave_config(self, corridor_id: str | None = None) -> dict[str, Any]:
         payload: dict[str, Any] = {}
         if corridor_id:
             payload["corridor_id"] = corridor_id
-        return self.agent_harness.handle("green_wave.config", payload)
+        return self.traffic_handlers.green_wave_config(payload)
 
     def _green_wave_plan(self) -> dict[str, Any]:
-        return self.agent_harness.handle("green_wave.plan", {})
+        return self.traffic_handlers.green_wave_plan({})
 
     def _green_wave_list(self, full: bool = False) -> dict[str, Any]:
-        return self.agent_harness.handle("green_wave.list", {"full": full})
+        return self.traffic_handlers.green_wave_list({"full": full})
 
     def _green_wave_get(self, segment_id: str) -> dict[str, Any]:
-        return self.agent_harness.handle("green_wave.get", {"corridor_id": segment_id})
+        return self.traffic_handlers.green_wave_get({"corridor_id": segment_id})
 
     def _green_wave_validate(self, body: Any) -> dict[str, Any]:
         if not isinstance(body, dict):
             raise ValueError("Request body must be an object")
-        return self.agent_harness.handle("green_wave.validate", body)
+        return self.traffic_handlers.green_wave_validate(body)
 
     def _green_wave_update(self, body: Any) -> dict[str, Any]:
         if not isinstance(body, dict):
             raise ValueError("Request body must be an object")
-        return self.agent_harness.handle("green_wave.update", body)
+        return self.traffic_handlers.green_wave_update(body)
 
     def _green_wave_delete(self, body: Any) -> dict[str, Any]:
         if not isinstance(body, dict) or "corridor_id" not in body:
             raise ValueError("Request body must contain corridor_id")
-        return self.agent_harness.handle(
-            "green_wave.delete", {"corridor_id": str(body["corridor_id"])}
-        )
+        return self.traffic_handlers.green_wave_delete({"corridor_id": str(body["corridor_id"])})
 
     def _green_wave_set_enabled(self, segment_id: str, body: Any) -> dict[str, Any]:
         if not isinstance(body, dict) or "enabled" not in body or not isinstance(body["enabled"], bool):
             raise ValueError("Request body must contain boolean enabled")
-        return self.agent_harness.handle(
-            "green_wave.enabled", {"corridor_id": segment_id, "enabled": body["enabled"]}
-        )
+        return self.traffic_handlers.green_wave_enabled({"corridor_id": segment_id, "enabled": body["enabled"]})
 
     @staticmethod
     def _is_cross_origin_request(origin: str | None, host: str | None) -> bool:

@@ -12,7 +12,7 @@
    从全部注册工具中自行选择；
 3. 兜底逻辑：既无显式意图又无法自主判断时，返回默认响应并附可用意图清单。
 
-协议层（如 HTTP handler）只依赖本门面，不再直接依赖具体 Agent 或工具；
+单口试算和绿波业务 HTTP 可直接使用 Core，保留这里的旧意图兼容内部调用。
 新增 Agent 时只需在 ``_register_intents()`` 中登记一条意图。
 """
 
@@ -28,6 +28,7 @@ if TYPE_CHECKING:
     from .ops_routing import QueryTurn
 
 from app.core.models import ToolResponse
+from app.core.traffic_handlers import TrafficHandlers
 
 from .registry import IntentRegistry
 
@@ -35,7 +36,7 @@ from .registry import IntentRegistry
 class AgentHarness:
     """统一调度 Agent 与工具的门面。
 
-    ``handle(intent, payload)`` 是协议层唯一入口，返回与既有 HTTP 响应
+    ``handle(intent, payload)`` 是意图入口，返回与既有 HTTP 响应
     完全一致的结构（向后兼容，不改变链路行为）。
     每次调用都会记录一条可观测日志（意图、路由方式、耗时、状态）。
     """
@@ -62,7 +63,7 @@ class AgentHarness:
         ops_backend=None,
         ops_gateway=None,
     ) -> None:
-        self.signal_timing_tool = signal_timing_tool
+        self.traffic_handlers = TrafficHandlers(signal_timing_tool, green_wave_service)
         self.symbolic_agent = symbolic_agent
         self.qwen_agent = qwen_agent
         self.control_process_agent = control_process_agent
@@ -74,7 +75,6 @@ class AgentHarness:
         self.intent_registry = (
             intent_registry if intent_registry is not None else IntentRegistry()
         )
-        self.green_wave_service = green_wave_service
         self.logger = logger
         self.model_usage = model_usage
         self._call_log: deque[dict[str, Any]] = deque(maxlen=self.CALL_LOG_MAX)
@@ -88,6 +88,23 @@ class AgentHarness:
         )
         self._register_intents()
 
+    # 兼容旧调用方在装配后替换服务，意图处理器和 HTTP 共用同一份绑定。
+    @property
+    def signal_timing_tool(self):
+        return self.traffic_handlers.signal_timing_tool
+
+    @signal_timing_tool.setter
+    def signal_timing_tool(self, tool):
+        self.traffic_handlers.signal_timing_tool = tool
+
+    @property
+    def green_wave_service(self):
+        return self.traffic_handlers.green_wave_service
+
+    @green_wave_service.setter
+    def green_wave_service(self, service):
+        self.traffic_handlers.green_wave_service = service
+
     def _register_intents(self) -> None:
         """注册内置意图；新增意图只需在此登记。"""
         self.intent_registry.register("ops_query", "总控只读调查", self.ops_agent.run)
@@ -98,7 +115,7 @@ class AgentHarness:
         self.intent_registry.register(
             "signal_timing",
             "直连单路口方案工具（不经 LLM）",
-            self._handle_signal_timing,
+            self.traffic_handlers.signal_timing,
         )
         self.intent_registry.register(
             "agent.signal_timing",
@@ -128,47 +145,47 @@ class AgentHarness:
         self.intent_registry.register(
             "green_wave.status",
             "绿波协调当前运行状态",
-            self._handle_green_wave_status,
+            self.traffic_handlers.green_wave_status,
         )
         self.intent_registry.register(
             "green_wave.config",
             "绿波走廊配置：未指定 corridor_id 返回全部，指定返回单条",
-            self._handle_green_wave_config,
+            self.traffic_handlers.green_wave_config,
         )
         self.intent_registry.register(
             "green_wave.plan",
             "内存中最近的绿波计算结果，发送与执行需另查",
-            self._handle_green_wave_plan,
+            self.traffic_handlers.green_wave_plan,
         )
         self.intent_registry.register(
             "green_wave.list",
             "绿波走廊列表：full=false 摘要，full=true 完整",
-            self._handle_green_wave_list,
+            self.traffic_handlers.green_wave_list,
         )
         self.intent_registry.register(
             "green_wave.get",
             "查询指定绿波走廊完整配置",
-            self._handle_green_wave_get,
+            self.traffic_handlers.green_wave_get,
         )
         self.intent_registry.register(
             "green_wave.validate",
             "只校验绿波走廊配置，不保存（支持文档1/文档2）",
-            self._handle_green_wave_validate,
+            self.traffic_handlers.green_wave_validate,
         )
         self.intent_registry.register(
             "green_wave.update",
             "新增或更新绿波走廊配置并保存（支持文档1/文档2）",
-            self._handle_green_wave_update,
+            self.traffic_handlers.green_wave_update,
         )
         self.intent_registry.register(
             "green_wave.delete",
             "删除绿波走廊（转停用，配置保留）",
-            self._handle_green_wave_delete,
+            self.traffic_handlers.green_wave_delete,
         )
         self.intent_registry.register(
             "green_wave.enabled",
             "启用或停用一条绿波走廊",
-            self._handle_green_wave_enabled,
+            self.traffic_handlers.green_wave_enabled,
         )
 
     def handle_query(
@@ -249,16 +266,6 @@ class AgentHarness:
 
     # ---- 意图处理器 ------------------------------------------------------
 
-    def _handle_signal_timing(self, payload: Mapping[str, Any]) -> dict[str, Any]:
-        """直连单路口方案工具（不经 LLM）。"""
-        if self.signal_timing_tool is None:
-            raise RuntimeError("signal timing tool is not configured")
-        cross_id = self._require_cross_id(payload)
-        request_body = dict(payload)
-        request_body.pop("cross_id", None)
-        result = self.signal_timing_tool.generate(cross_id=cross_id, **request_body)
-        return {"status": "success", "cross_id": cross_id, "result": result}
-
     def _handle_qwen_signal_timing(self, payload: Mapping[str, Any]) -> dict[str, Any]:
         """Qwen 先选工具、再调用单路口方案工具。"""
         if self.qwen_agent is None:
@@ -337,57 +344,12 @@ class AgentHarness:
     # ---- 请求校验 --------------------------------------------------------
 
     @staticmethod
-    def _require_str(payload: Mapping[str, Any], key: str) -> str:
-        value = payload.get(key)
-        if not isinstance(value, str) or not value.strip():
-            raise ValueError(f"{key} must be a non-empty string")
-        return value.strip()
-
-    @staticmethod
     def _require_cross_id(payload: Mapping[str, Any]) -> str:
-        return AgentHarness._require_str(payload, "cross_id")
+        return TrafficHandlers.require_str(payload, "cross_id")
 
     @staticmethod
     def _require_text(payload: Mapping[str, Any], key: str) -> str:
-        return AgentHarness._require_str(payload, key)
-
-    # ---- 绿波意图（委托 GreenWaveDataService）--------------------------
-
-    def _green_wave(self) -> Any:
-        if self.green_wave_service is None:
-            raise RuntimeError("green wave service is not configured")
-        return self.green_wave_service
-
-    def _handle_green_wave_status(self, payload: Mapping[str, Any]) -> dict[str, Any]:
-        return self._green_wave().status()
-
-    def _handle_green_wave_config(self, payload: Mapping[str, Any]) -> dict[str, Any]:
-        return self._green_wave().config(payload.get("corridor_id"))
-
-    def _handle_green_wave_plan(self, payload: Mapping[str, Any]) -> dict[str, Any]:
-        return self._green_wave().plan()
-
-    def _handle_green_wave_list(self, payload: Mapping[str, Any]) -> dict[str, Any]:
-        return self._green_wave().list_corridors(full=bool(payload.get("full", False)))
-
-    def _handle_green_wave_get(self, payload: Mapping[str, Any]) -> dict[str, Any]:
-        corridor_id = self._require_str(payload, "corridor_id")
-        return self._green_wave().get_corridor(corridor_id)
-
-    def _handle_green_wave_validate(self, payload: Mapping[str, Any]) -> dict[str, Any]:
-        return self._green_wave().validate_corridor(payload)
-
-    def _handle_green_wave_update(self, payload: Mapping[str, Any]) -> dict[str, Any]:
-        return self._green_wave().update_corridor(payload)
-
-    def _handle_green_wave_delete(self, payload: Mapping[str, Any]) -> dict[str, Any]:
-        corridor_id = self._require_str(payload, "corridor_id")
-        return self._green_wave().delete_corridor(corridor_id)
-
-    def _handle_green_wave_enabled(self, payload: Mapping[str, Any]) -> dict[str, Any]:
-        corridor_id = self._require_str(payload, "corridor_id")
-        enabled = bool(payload.get("enabled", False))
-        return self._green_wave().set_corridor_enabled(corridor_id, enabled)
+        return TrafficHandlers.require_str(payload, key)
 
     def _error(self, message: str) -> dict[str, Any]:
         return ToolResponse.error(message).to_dict()
