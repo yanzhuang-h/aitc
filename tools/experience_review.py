@@ -169,16 +169,43 @@ def _paths(candidate):
     }
 
 
+def _config_root(version, shared):
+    # 独立补训及导出即使在部署前调用，也要绑定实际配置。
+    if os.environ.get("AITC_CONFIG_ROOT"):
+        return Path(os.environ["AITC_CONFIG_ROOT"]).resolve()
+    if (shared / "config").exists() or (shared / ".aitc-upgrade").exists() or (
+        (version / "release-info.json").is_file() and _read(version / "release-info.json").get("version")
+    ):
+        from tools import config_upgrade
+        source = config_upgrade._source(version, shared)
+        if source["overrides"]:
+            raise ValueError("在用版本有独立路径覆盖，需按实际配置复核补训")
+        return Path(source["source"])
+    return version
+
+
+def _config_files(root):
+    paths = {key: root / key for key in CONFIG}
+    override = os.environ.get("AITC_ROAD_INFO_PATH", "").strip()
+    if override:
+        paths["lib/road_info.json"] = Path(override).resolve()
+    return paths
+
+
 def _run(version, shared, candidate, log):
     # 保留真实流量的文件身份与修改时间。日更的原始输入检查和去重由同一入口负责。
+    root = _config_root(version, shared)
     env = dict(
         PATH=os.defpath, HOME=str(candidate), TZ="Asia/Shanghai",
         AITC_DATA_ROOT=str(candidate), AITC_RUNTIME_OUTPUT_DIR=str(shared / "logs_data"),
         **{key: str(value) for key, value in _paths(candidate).items()},
         AITC_EXPERIENCE_POOL_ARTIFACT_DIR=str(candidate / "daily"),
-        AITC_EXPERIENCE_CROSS_INFO=str(version / "lib/cross_info.json"),
+        AITC_EXPERIENCE_CROSS_INFO=str(root / "lib/cross_info.json"),
+        AITC_ROAD_INFO_PATH=str(_config_files(root)["lib/road_info.json"]),
         AITC_LLM_ENABLED="0", AITC_ENABLE_CONFIG_SYNC="0",
     )
+    if root != version:
+        env["AITC_CONFIG_ROOT"] = str(root)
     command = [sys.executable, "-B", "-u", "tools/backfill_experience.py",
                "--auto", "--roads", "tongzhou", "--apply"]
     with log.open("w", encoding="utf-8") as output:
@@ -224,7 +251,7 @@ def prepare(version, shared, live, *, collect_only=False):
     _snapshot(live, shared, before, collect_only=collect_only)
     today = _today()
     report = dict(version=version.name, commit=_release(version), date=today.isoformat(), source=str(live),
-                  config={key: _sha(version / key) for key in CONFIG},
+                  config={key: _sha(path) for key, path in _config_files(_config_root(version, shared)).items()},
                   files={"before/" + k: v for k, v in _fingerprints(before, original=live).items()})
     if collect_only:
         report["mode"] = "collect"
@@ -285,7 +312,7 @@ def _fresh_history(report, shared, candidate):
         raise ValueError("历史日志已变化，需复核补档")
 
 
-def check(version, shared, work):
+def check(version, shared, work, *, config_root=None):
     """复核源池和候选。跨午夜时只复核已处理的来源日，后续日期仍由原日更接续。"""
     report = _read(work / REPORT)
     if report["version"] != version.name or report["mode"] != "prepare" or report["result"] != 0:
@@ -298,7 +325,8 @@ def check(version, shared, work):
     if _release(version) != report["commit"]:
         raise ValueError("版本提交已变化")
     expected = report["files"]
-    if any(_sha(version / key) != report["config"][key] for key in CONFIG):
+    paths = _config_files(config_root or _config_root(version, shared))
+    if any(_sha(path) != report["config"][key] for key, path in paths.items()):
         raise ValueError("版本或路口配置已变化，请重新补跑")
     if _sha(shared / TIMETABLE) != expected["before/" + str(TIMETABLE)]:
         raise ValueError("时段快照已变化，请重新补跑")
@@ -324,6 +352,8 @@ def _write_marker(path, name):
 def _source(shared):
     """首版沿用原池，后续普通升级继承上次实际启动选中的池。"""
     current = shared / ACTIVE
+    if current.is_symlink():
+        raise ValueError("在用经验池标记不得为链接")
     if not current.exists():
         return shared
     candidate = _review(shared, current.read_text().strip()) / "candidate"
@@ -332,15 +362,20 @@ def _source(shared):
     return candidate
 
 
-def _target(version, shared):
+def _target(version, shared, *, config_root=None):
     pending = version / PENDING
     live = _source(shared)
+    # 沿用已有经验同样需要完整的活动发布。允许尚无任何经验的首装。
+    if (live / MANIFEST).exists() or (live / MANIFEST.with_suffix(".json.pending")).exists():
+        _validate(live)
+    if pending.is_symlink():
+        raise ValueError("待用池标记不得为链接")
     if not pending.exists():
         return live
     work = _review(shared, pending.read_text().strip())
     if work / "candidate" == live:
         return live
-    return check(version, shared, work)
+    return check(version, shared, work, config_root=config_root)
 
 
 def _ports_free(settings):
@@ -378,8 +413,11 @@ def _wait_listening(proc, settings):
     raise ValueError(f"服务已退出（{proc.returncode}），请查看 AITC.log 和 server.log")
 
 
-def _launch(version, shared, target, settings):
+def _launch(version, shared, target, settings, *, upgrade=None):
     _ports_free(settings)
+    event = upgrade.handover(version, shared) if upgrade else None
+    if upgrade and _target(version, shared) != target:
+        raise ValueError("交接期间经验选择发生变化")
     env = os.environ.copy()
     if target != shared:
         env.update({key: str(path) for key, path in _paths(target).items()})
@@ -391,12 +429,19 @@ def _launch(version, shared, target, settings):
         )
     try:
         _wait_listening(proc, settings)
+        if upgrade:
+            upgrade.check_child(version, shared, proc.pid, target, settings)
         if target != _source(shared):
             _write_marker(shared / ACTIVE, target.parent.name)
-    except (OSError, ValueError):
+        if upgrade:
+            upgrade.finish(version, shared, event, proc.pid, target)
+    except (OSError, ValueError, KeyError, RuntimeError) as exc:
         if proc.poll() is None:
             proc.terminate()  # 仅处理本次新建且未完成启动的子进程
             proc.wait(timeout=10)
+        if upgrade:
+            upgrade._save(shared / upgrade.STATE / "handover.json",
+                          dict(event, status="failed", reason=type(exc).__name__))
         raise
     (version / PENDING).unlink(missing_ok=True)
     print(f"新版已监听 HTTP 和 TCP，PID {proc.pid}。数据接收与下发请查 server.log。")
@@ -407,7 +452,15 @@ def main(argv=None):
     parser.add_argument("action", choices=("backfill", "export", "preflight", "start"))
     action = parser.parse_args(argv).action
     os.umask(0o077)
-    shared = (ROOT.parent / "shared").resolve(strict=True)
+    shared = ROOT.parent / "shared"
+    upgrade = None
+    if action in ("preflight", "start") and os.environ.get("AITC_CONFIG_ROOT"):
+        from tools import config_upgrade as upgrade
+        if shared.is_symlink():
+            raise ValueError("shared 不得使用链接")
+        if action == "preflight":
+            shared.mkdir(mode=0o700, exist_ok=True)
+    shared = shared.resolve(strict=True)
     if action == "export":
         return prepare(ROOT, shared, _source(shared), collect_only=True)
     if action == "backfill":
@@ -429,10 +482,13 @@ def main(argv=None):
         raise ValueError("版本缺少 Server_AITC.py")
     with (shared / ".aitc-start.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        target = _target(ROOT, shared)
+        stage = upgrade.preflight(ROOT, shared) if upgrade and action == "preflight" else None
+        if upgrade and action == "start":
+            stage = Path(upgrade._read(ROOT / upgrade.PLAN)["backup"])
+        target = _target(ROOT, shared, config_root=stage)
         print("本次使用补训结果" if target != _source(shared) else "沿用在用经验池", target / TABLE)
         if action == "start":
-            _launch(ROOT, shared, target, settings)
+            _launch(ROOT, shared, target, settings, upgrade=upgrade)
         else:
             print("环境部署完成，未启动服务。请按原流程停止旧服务后执行 bash tools/start.sh。")
     return 0
@@ -441,5 +497,5 @@ def main(argv=None):
 if __name__ == "__main__":
     try:
         sys.exit(main())
-    except (OSError, ValueError, KeyError) as error:
+    except (OSError, ValueError, KeyError, RuntimeError) as error:
         sys.exit(f"未完成，请核对：{error}")

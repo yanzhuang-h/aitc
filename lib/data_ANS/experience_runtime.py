@@ -17,7 +17,7 @@ from pathlib import Path
 import threading
 
 from app.config import ExperienceReleaseSettings
-from app.paths import EXPERIENCE_ARTIFACT_DIR, EXPERIENCE_POOL_DIR, LOGS_DIR
+from app.paths import CROSS_INFO_PATH, EXPERIENCE_ARTIFACT_DIR, EXPERIENCE_POOL_DIR, LOGS_DIR
 from lib.intersection_strategy import PLATFORM_PHASE_ROAD_IDS, supports_online_experience_growth
 from lib.platform_flow_coverage import sensor_layout_digest
 from lib.platform_timetable import leading_zero, timetable_periods
@@ -256,7 +256,7 @@ def _observation_signature(period):
 
 def _learning_inputs(roads):
     """固定该日采样使用的配置。绿时上下限不参与灯态识别，不因它们变化重算。"""
-    path = _configured_path("AITC_EXPERIENCE_CROSS_INFO", LIB_DIR / "cross_info.json")
+    path = _configured_path("AITC_EXPERIENCE_CROSS_INFO", CROSS_INFO_PATH)
     crosses = _load_json(str(path), default={})
     periods, digests = {}, {}
     for road in roads:

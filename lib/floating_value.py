@@ -14,6 +14,7 @@ from chinese_calendar import is_workday
 if __name__ == "__main__" and not __package__:
     sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+from app import config_store
 from infra.logging import decision_batch_id
 from lib.intersection_strategy import uses_platform_phase_timing
 
@@ -21,7 +22,7 @@ from lib.intersection_strategy import uses_platform_phase_timing
 LOGGER = logging.getLogger(__name__)
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-FLOATING_VALUE_PATH = os.path.join(BASE_DIR, "floating_value.json")
+FLOATING_VALUE_PATH = str(config_store.config_path("lib/floating_value.json", os.path.join(BASE_DIR, "floating_value.json")))
 
 TIME_SLOT_MINUTES = 10
 PHASE_COUNT = 9
@@ -41,7 +42,8 @@ def _load_floating_value(path=FLOATING_VALUE_PATH):
         _cache_data = []
         return _cache_data
 
-    mtime = os.path.getmtime(path)
+    stat = os.stat(path)
+    mtime = (os.path.abspath(path), stat.st_mtime_ns, stat.st_ino, stat.st_size)
     if _cache_mtime == mtime:
         return _cache_data
 
@@ -111,7 +113,7 @@ def replace_floating_value_records(data, path=FLOATING_VALUE_PATH, check_rules=T
         data = [data]
 
     _validate_stored_records(data, check_rules=check_rules)
-    with _write_lock:
+    with config_store.transaction("local.floating"), _write_lock:
         _save_floating_value(data, path)
 
 
@@ -412,30 +414,30 @@ def update_floating_value(
     allow_create_intersection=False,
     check_rules=True,
 ):
-    normalized = _normalize_floating_update_payload(payload)
-    rule_check = (
-        _check_floating_update_rules(normalized)
-        if check_rules
-        else {"passed": True, "issues": [], "plan_rules": None}
-    )
+    with config_store.mutation("http.floating", dry_run), _write_lock:
+        normalized = _normalize_floating_update_payload(payload)
+        rule_check = (
+            _check_floating_update_rules(normalized)
+            if check_rules
+            else {"passed": True, "issues": [], "plan_rules": None}
+        )
 
-    if not rule_check["passed"]:
-        return {
-            "status": "error",
-            "saved": False,
-            "dry_run": dry_run,
-            "reason": "; ".join(rule_check["issues"]),
-            "cross_id": normalized["cross_id"],
-            "change_id": normalized["change_id"],
-            "is_work_day": normalized["day_key"],
-            "time_during_start": normalized["start_slot"],
-            "time_during_end": normalized["end_slot"],
-            "slot_count": len(normalized["slots"]),
-            "phase_offsets": normalized["offsets"],
-            "rule_check": rule_check,
-        }
+        if not rule_check["passed"]:
+            return {
+                "status": "error",
+                "saved": False,
+                "dry_run": dry_run,
+                "reason": "; ".join(rule_check["issues"]),
+                "cross_id": normalized["cross_id"],
+                "change_id": normalized["change_id"],
+                "is_work_day": normalized["day_key"],
+                "time_during_start": normalized["start_slot"],
+                "time_during_end": normalized["end_slot"],
+                "slot_count": len(normalized["slots"]),
+                "phase_offsets": normalized["offsets"],
+                "rule_check": rule_check,
+            }
 
-    with _write_lock:
         data = _read_floating_value_uncached(path)
         _validate_stored_records(data, check_rules=False)
         record = {
@@ -490,7 +492,7 @@ def update_floating_value(
         "saved": not dry_run,
         "message": "validation success" if dry_run else "save success",
         "dry_run": dry_run,
-        "path": os.path.abspath(path),
+        "path": os.path.join(BASE_DIR, "floating_value.json") if config_store.root_path() else os.path.abspath(path),
         "cross_id": normalized["cross_id"],
         "change_id": normalized["change_id"],
         "is_work_day": normalized["day_key"],

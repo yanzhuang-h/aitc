@@ -1,6 +1,6 @@
 """AITC 服务启动入口。
 
-main() 内完成三件事：配置日志、装配应用、接住 SIGINT 优雅退出；
+main() 内完成三件事：配置日志、装配应用、接住 SIGINT 和 SIGTERM 优雅退出；
 其余逻辑都在 runtime/ 的编排层内。import 本模块不会产生装配副作用。
 """
 
@@ -19,9 +19,8 @@ def setup_logging():
     logger = logging.getLogger()
     logger.setLevel(logging.INFO)
     formatter = logging.Formatter("%(asctime)s - %(levelname)s - %(name)s - %(message)s")
-    handlers = [logging.handlers.TimedRotatingFileHandler(
-        "server.log", when="midnight", backupCount=7, encoding="utf-8",
-    )]
+    from app.run_history import log_handler
+    handlers = [log_handler()]
     if sys.stderr.isatty():
         console = logging.StreamHandler()
         console.addFilter(lambda record: not getattr(record, "aitc_decision_trace", False))
@@ -42,13 +41,19 @@ def main():
     application = create_application(logger)
 
     def stop_server(_signal, _frame):
-        """SIGINT 回调：在主线程内优雅停止整个应用。"""
+        """停机回调：在主线程内优雅停止整个应用。"""
         logger.info("Stopping server...")
         application.stop()
 
-    # 注册信号处理函数，确保在接收到 SIGINT 信号时能够优雅地停止服务器
+    # 注册信号处理函数，控制台中断与部署脚本的 TERM 共用同一退出逻辑
     signal.signal(signal.SIGINT, stop_server)
-    application.run()
+    signal.signal(signal.SIGTERM, stop_server)
+    from app import run_history
+    run_history.record()
+    try:
+        application.run()
+    finally:
+        run_history.record(stopped=True)
 
 
 if __name__ == "__main__":

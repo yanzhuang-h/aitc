@@ -14,14 +14,17 @@ import threading
 from datetime import datetime
 from numbers import Real
 
+from app import config_store, paths
+
 from . import green_wave_coordination
 
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 PROJECT_DIR = os.path.dirname(BASE_DIR)
-GREEN_WAVE_CONFIG_PATH = os.path.join(
-    BASE_DIR,
-    "green_wave_corridors.json",
+# 旧版单文件覆盖只影响接口回显。显式启用共享布局后才切换正式读写位置。
+GREEN_WAVE_CONFIG_PATH = (
+    str(paths.GREEN_WAVE_CORRIDORS_PATH) if paths.CONFIG_ROOT is not None
+    else os.path.join(BASE_DIR, "green_wave_corridors.json")
 )
 
 DEFAULT_CORRIDOR_ID = "lvbo_01"
@@ -31,6 +34,8 @@ _DIRECTIONS = ("L", "R", "U", "D")
 
 
 def _error(reason):
+    if paths.CONFIG_ROOT is not None:
+        reason = str(reason).replace(str(paths.CONFIG_ROOT), str(paths.PROJECT_ROOT))
     return {
         "status": "error",
         "saved": False,
@@ -62,7 +67,7 @@ def _normalize_time(value, field_name):
 
 
 def _read_config_store():
-    if not os.path.exists(GREEN_WAVE_CONFIG_PATH):
+    if paths.CONFIG_ROOT is None and not os.path.exists(GREEN_WAVE_CONFIG_PATH):
         return {"version": 1, "corridors": {}}
     with open(GREEN_WAVE_CONFIG_PATH, "r", encoding="utf-8") as config_file:
         data = json.load(config_file)
@@ -389,7 +394,7 @@ def _validate_enabled_conflicts(corridors):
 
 def load_green_wave_corridors():
     """供项目内部调用：每次从 JSON 读取全部已校验走廊。"""
-    with _GREEN_WAVE_LOCK:
+    with config_store.read_lock(), _GREEN_WAVE_LOCK:
         return copy.deepcopy(_normalized_corridor_map(_read_config_store()))
 
 
@@ -456,7 +461,7 @@ def save_green_wave_corridor_config(payload):
             raise ValueError("dry_run 必须是 bool")
         normalized = _normalize_corridor(payload.get("corridor"))
 
-        with _GREEN_WAVE_LOCK:
+        with config_store.mutation("http.green_wave.update", dry_run), _GREEN_WAVE_LOCK:
             store = _read_config_store()
             corridors = _normalized_corridor_map(store)
             operation = "updated" if normalized["corridor_id"] in corridors else "created"
@@ -465,6 +470,9 @@ def save_green_wave_corridor_config(payload):
             if not dry_run:
                 store["corridors"] = corridors
                 _write_config_store(store)
+        # 共享快照提交失败会回滚文件，这种情况下不能重置生效中的协调状态。
+        if not dry_run:
+            with _GREEN_WAVE_LOCK:
                 green_wave_coordination.reset_green_wave_state(normalized["corridor_id"])
 
         return {
@@ -490,7 +498,7 @@ def set_green_wave_corridor_enabled(payload):
         if not isinstance(enabled, bool):
             raise ValueError("enabled 必须是 bool")
 
-        with _GREEN_WAVE_LOCK:
+        with config_store.transaction("http.green_wave.enabled"), _GREEN_WAVE_LOCK:
             store = _read_config_store()
             corridors = _normalized_corridor_map(store)
             if corridor_id not in corridors:
@@ -499,6 +507,7 @@ def set_green_wave_corridor_enabled(payload):
             _validate_enabled_conflicts(corridors)
             store["corridors"] = corridors
             _write_config_store(store)
+        with _GREEN_WAVE_LOCK:
             green_wave_coordination.reset_green_wave_state(corridor_id)
 
         return {

@@ -696,7 +696,8 @@ def run_cycle_quality_analysis(
     if not dates or not road_ids:
         raise ValueError("dates and road_ids are required")
     if cross_info_path is None:
-        cross_info_path = os.path.join(project_root, "lib", "cross_info.json")
+        from app.config_store import config_path
+        cross_info_path = str(config_path("lib/cross_info.json", os.path.join(project_root, "lib", "cross_info.json")))
     with open(cross_info_path, "r", encoding="utf-8") as file:
         cross_info = json.load(file)
 

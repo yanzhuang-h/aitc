@@ -1,6 +1,7 @@
 import copy
 import json
 import os
+from app import config_store
 import tempfile
 import threading
 import time
@@ -9,7 +10,7 @@ from app.paths import ROAD_INFO_PATH
 
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-ROAD_STATE_PATH = os.path.join(BASE_DIR, "road_state.json")
+ROAD_STATE_PATH = str(config_store.config_path("lib/road_state.json", os.path.join(BASE_DIR, "road_state.json")))
 
 _cache_mtime = None
 _cache_data = {}
@@ -24,7 +25,8 @@ def _load_road_state(path=ROAD_STATE_PATH):
         _cache_data = {}
         return _cache_data
 
-    mtime = os.path.getmtime(path)
+    stat = os.stat(path)
+    mtime = (os.path.abspath(path), stat.st_mtime_ns, stat.st_ino, stat.st_size)
     if _cache_mtime == mtime:
         return _cache_data
 
@@ -308,7 +310,7 @@ def validate_and_save_road_state(
                 "rule": rule,
             }
 
-        with _write_lock:
+        with config_store.mutation("local.road_state", dry_run), _write_lock:
             data = _read_road_state_uncached(path)
             rules = data.setdefault(rule["cross_id"], [])
             if isinstance(rules, dict):
@@ -398,7 +400,7 @@ def replace_road_state_config(
         data,
         road_info_path=road_info_path,
     )
-    with _write_lock:
+    with config_store.transaction("local.road_state"), _write_lock:
         _save_road_state(normalized, path)
     return copy.deepcopy(normalized)
 

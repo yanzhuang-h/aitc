@@ -104,6 +104,12 @@ def get_intersection_result_config():
 
 
 def replace_intersection_result_config(data, path=INTERSECTION_CONFIG_PATH):
+    from app.config_store import transaction
+    with transaction("local.bounds"):
+        return _replace_intersection_result_config(data, path)
+
+
+def _replace_intersection_result_config(data, path):
     global intersection_result_config
 
     normalized = validate_intersection_result_config(data)
@@ -360,6 +366,11 @@ class PeriodDispatchGuard:
         return self.select_frame(payload, batch_id, checked_at=checked_at) is payload
 
     def select_frame(self, payload, batch_id=None, *, checked_at=None):
+        from app.config_store import read_lock
+        with read_lock():
+            return self._select_frame(payload, batch_id, checked_at=checked_at)
+
+    def _select_frame(self, payload, batch_id=None, *, checked_at=None):
         try:
             plan = payload["additional"]["tlLogic"]
             road, program = str(plan["id"]), str(plan["programID"])
