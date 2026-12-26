@@ -378,6 +378,7 @@ def prepare_delivery(root: Path, version: str, commit: str) -> None:
     scripts = (
         "deploy.sh", "backfill.sh", "export_experience.sh", "start.sh",
         "update_env.sh", "backfill_experience.py", "experience_review.py", "config_upgrade.py",
+        "export_daily.sh", "daily_export.py", "daily_sources.py", "daily_logs.py",
     )
     for resource in sorted(RUNTIME_MARKDOWN):
         if not (root / resource).is_file():
