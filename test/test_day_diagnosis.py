@@ -7,7 +7,8 @@ from unittest import TestCase
 from unittest.mock import Mock, patch
 
 from agents.observation_queries import ObservationQueries
-from agents.ops_plan import roads_for
+from agents.ops_backend import ReadScope
+from agents.ops_plan import Ask, roads_for
 from agents.round_replay import replay_batch
 from datahub import archive
 from datahub.learning_evidence import learning_evidence
@@ -29,8 +30,16 @@ class DayDiagnosisTests(TestCase):
         self.enterContext(patch.dict(os.environ, AITC_DIAGNOSTIC_LOG_DIR=str(self.root)))
         self.previous = str(date.fromisoformat(DAY) - timedelta(days=1))
 
+    def test_selected_backend_takes_priority_over_imported_day_without_local_retry(self):
+        host = Mock(roads={"999": "宿主"})
+        host.backend.scope.return_value = ReadScope("demo", "r1", {"888": "业务端"}, set())
+        self.assertEqual(roads_for(host), {"888": "业务端"})
+        host.backend.scope.side_effect = TimeoutError()
+        with self.assertRaises(Ask):
+            roads_for(host)
+
     def test_no_host_service_config_or_replay(self):
-        service = Mock(roads={"999": "宿主"})
+        service = Mock(roads={"999": "宿主"}, backend=None)
         ObservationQueries(service).generated("9000001")
         service.result_snapshot.assert_not_called()
         self.assertNotIn("999", roads_for(service))
