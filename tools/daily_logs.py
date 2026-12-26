@@ -1,7 +1,10 @@
 """日包中的运行证据。保留输入字节和同秒顺序，绝不启动采集或从当前版本补证。"""
 from collections import Counter, defaultdict
 from datetime import date, datetime, time
+from hashlib import blake2b
 import json
+import math
+from os import urandom
 from pathlib import Path
 import re
 from zoneinfo import ZoneInfo
@@ -57,11 +60,27 @@ def _server_matches(path, day):
         return any(line.startswith(day.encode() + b" ") for line in stream)
 
 
+def _travel_key(payload, day, identifiers, salt):
+    # 同一天同一车辆按首次出现顺序编号。仅在内存保存临时摘要，不导出原值或跨日可关联的摘要。
+    plate = payload.get("ycsb_cthphm")
+    if not isinstance(plate, str) or len(plate.strip()) < 7 or plate.strip().upper() == "UNKNOWN":
+        return
+    try:
+        confidence = float(payload.get("ycsb_cpzxd"))
+    except (TypeError, ValueError, OverflowError):
+        return
+    if not math.isfinite(confidence) or confidence < 0.8:
+        return
+    key = blake2b(plate.encode(), key=salt, digest_size=16).digest()
+    payload["AITC_TRAVEL_ID"] = f"{day}/{identifiers.setdefault(key, len(identifiers) + 1)}"
+
+
 def collect(shared: Path, day: str, add, gap) -> dict:
     start = int(datetime.combine(date.fromisoformat(day), time(), ZONE).timestamp())
     end = start + 86400
     logs = _checked(shared / "logs_data")
     runs = [r for r in _runs(shared, start * 10**9, end * 10**9, gap) if r["started_ns"] < end * 10**9]
+    identifiers, salt = {}, urandom(16)
     files, events, batches, slots = {}, Counter(), defaultdict(set), defaultdict(set)
 
     def enabled(name, default=False):
@@ -72,6 +91,8 @@ def collect(shared: Path, day: str, add, gap) -> dict:
         before = _stamp(path)
         info = files[relative] = dict(kind=kind, records=0, invalid_lines=0, invalid_examples=[],
                                       source_lines=0, outside_day=0, backwards=0, time_basis=Counter())
+        if kind == "flow":
+            info["travel_id_format"] = "day-ordinal-v1"
         previous = previous_road = previous_batch = None
         latest_by_road = {}
         selected = False
@@ -176,9 +197,16 @@ def collect(shared: Path, day: str, add, gap) -> dict:
             if kind == "flow" or channel:
                 # 道路、原始双时钟和 AITC_FLOW_ID 保持不变。仅交付副本清空车牌。
                 payload = row["payload"] if channel else row
+                # 不信任上游同名字段。只有 FLOW 文件生成日内行程编号，镜像只清空车牌。
+                changed = "AITC_TRAVEL_ID" in payload
+                payload.pop("AITC_TRAVEL_ID", None)
                 if payload.get("ycsb_cthphm") not in (None, ""):
+                    if kind == "flow":
+                        _travel_key(payload, day, identifiers, salt)
+                    changed = True
                     payload["ycsb_cthphm"] = ""
                     info["plates_removed"] = info.get("plates_removed", 0) + 1
+                if changed:
                     line = json.dumps(row, ensure_ascii=False, separators=(",", ":")).encode() + b"\n"
             _inspect(line)
             return line

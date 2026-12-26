@@ -8,10 +8,13 @@ from datetime import date, datetime, time, timedelta, timezone
 import json
 import math
 from pathlib import Path
+import re
 from statistics import median
+from tempfile import TemporaryDirectory
 
 from control.synergy.green_wave import load_corridor
-from datahub.archive import diagnostic_root, filtered_records, first_file
+from datahub import daily_package
+from datahub.archive import day_snapshot, diagnostic_root, filtered_records, first_file
 from datahub.coordination_input import _stage_feedback
 from datahub.flow_index import indexed_lines
 from infra.logging import plan_fingerprint
@@ -30,9 +33,13 @@ CYCLE_STATES = {"cycle_patterns_unconfigured", "extend_data_empty", "no_complete
 EXAMPLE = Path(__file__).resolve().parents[1] / "examples" / "tongzhou_coordination"
 
 
-def _source(root, day, kind):
-    folder = diagnostic_root(day.isoformat(), archive=root)
+def _source(root, day, kind, manifest):
     name = f"flow_time_allocator_{day}.jsonl" if kind == "shadow" else f"{day}_{kind}.txt"
+    if manifest is not None:
+        if f"segments/flat/{name}" in manifest["files"]:
+            raise ValueError(f"{kind} 有多份日志来源，无法唯一核对")
+        return root / name
+    folder = diagnostic_root(day.isoformat(), archive=root)
     return first_file(folder / kind / name, folder / name, root / "logs_data" / kind / name)
 
 
@@ -56,7 +63,7 @@ def _rows(path, field, identifiers, audit, *, lines=None):
                             lines=candidates() if lines is None else lines)
 
 
-def _vehicles(path, cross_info, start, end, audit):
+def _vehicles(path, cross_info, start, end, audit, manifest):
     """一次扫描两条走廊，只保留目标进口时间窗内的匹配键。"""
     detectors = {}
     for key, (roads, approach) in CORRIDORS.items():
@@ -70,21 +77,39 @@ def _vehicles(path, cross_info, start, end, audit):
     )
 
     vehicles = defaultdict(lambda: defaultdict(set))
+    unlinked = Counter()
+    if manifest is not None:
+        meta = manifest.get("logs", {}).get("files", {}).get(path.name, {})
+        sealed_ids = meta.get("travel_id_format") == "day-ordinal-v1"
+        pattern = re.compile(f"{manifest['day']}/[1-9][0-9]*")
     lines = indexed_lines(path, (start, end + 150_000))
     for row in _rows(path, "jtll_ddbh", detectors, audit=audit, lines=lines):
         target = detectors.get(str(row.get("jtll_ddbh")))
-        plate = row.get("ycsb_cthphm")
-        if not target or not isinstance(plate, str) or len(plate.strip()) < 7 or plate.strip().upper() == "UNKNOWN":
+        if not target:
             continue
         try:
             stamp = int(row["ts"])
+            if not start <= stamp < end + 150_000:
+                continue
+            # 已校验日包只用同日匿名编号。旧原始日志仍在进程内匹配，报告不包含标识。
+            if manifest is not None:
+                identity = row.get("AITC_TRAVEL_ID")
+                if not sealed_ids or not isinstance(identity, str) or not pattern.fullmatch(identity):
+                    unlinked[target[0]] += 1
+                    continue
+            else:
+                identity = row.get("ycsb_cthphm")
+                if not isinstance(identity, str) or len(identity.strip()) < 7 or identity.strip().upper() == "UNKNOWN":
+                    unlinked[target[0]] += 1
+                    continue
             confidence = float(row["ycsb_cpzxd"])
         except (KeyError, ValueError, TypeError, OverflowError):
             audit["invalid_lines"] += 1
             continue
-        if start <= stamp < end + 150_000 and math.isfinite(confidence) and confidence >= 0.8:
+        if math.isfinite(confidence) and confidence >= 0.8:
             corridor, road = target
-            vehicles[corridor][plate].add((stamp, road))
+            vehicles[corridor][identity].add((stamp, road))
+    audit["unlinked_records"] = unlinked
     return vehicles
 
 
@@ -109,9 +134,67 @@ def _flow_stats(vehicles, road_ids, end):
     return result
 
 
-def historical_report(root, day, start, end, cross_info):
+def _package_config(root, manifest, start_ms, end_ms):
+    # 取首口出发窗口及最多 150 秒的下游跟踪时间。区间内映射发生变化时禁止套用最后一版。
+    points = manifest["timeline"]
+    selected = [point for i, point in enumerate(points)
+                if point["at_ns"] < (end_ms + 150_000) * 10**6
+                and (i + 1 == len(points) or points[i + 1]["at_ns"] > start_ms * 10**6)]
+    path = day_snapshot(root, {**manifest, "timeline": selected}, "config", "lib/cross_info.json")
+    return path, list(dict.fromkeys(p["config_id"] for p in selected))
+
+
+def historical_report(root, day, start, end, cross_info=None):
+    """旧目录兼容传入映射或路径。日包总是校验并读取内部版本。"""
+    root = Path(root).absolute()
+    if root.is_dir() and (root / str(day)).is_dir():
+        root = root / str(day)
+    if re.fullmatch(r"\d{4}-\d\d-\d\d", root.name) and root.name != str(day):
+        raise ValueError("目录日期与回放日期不符")
+    if not root.exists() or root.resolve() != root:
+        raise ValueError("归档路径缺失、含链接或越界")
+    # 旧共享归档也可能有整盘 SHA256SUMS 或配置版本库。仅识别明确的 logs_data 布局，
+    # 不让残缺的日期包退回本机配置，亦不跨目录补齐它的文件。
+    if (root.name != str(day) and not (root / "manifest.json").exists()
+            and not (root / "manifest.json").is_symlink() and not (root / "releases").exists()
+            and (root / "logs_data").is_dir() and not (root / f"{day}.tar.gz").exists()
+            and any((root / k).exists() for k in ("SHA256SUMS", "config_versions"))):
+        root = root / "logs_data"
+    sealed = any((root / k).exists() or (root / k).is_symlink()
+                 for k in ("manifest.json", "SHA256SUMS", "config_versions", "releases"))
+    packages = [root] if root.is_file() else list(root.glob("*.tar.gz"))
+    if packages:
+        if len(packages) != 1 or packages[0].name != f"{day}.tar.gz" or sealed:
+            raise ValueError("日包日期不符或来源不唯一")
+        with TemporaryDirectory() as temp:
+            folder = daily_package.unpack(packages[0], Path(temp))
+            # unpack 已校验内容与引用，临时目录仅供本次使用。
+            return _report(folder, day, start, end, cross_info, json.loads((folder / "manifest.json").read_bytes()))
+    return _report(root, day, start, end, cross_info, daily_package.verify(root, str(day)) if sealed else None)
+
+
+def _report(root, day, start, end, cross_info, manifest):
     start_ms, end_ms = _interval(day, start, end)
-    sources = {kind: _source(root, day, kind) for kind in ("flow", "extend", "send", "shadow")}
+    config = {"source": "provided" if cross_info is not None else "repository_baseline"}
+    if manifest is not None:
+        path, ids = _package_config(root, manifest, start_ms, end_ms)
+        config = {"source": "daily_package", "config_ids": ids, "package_status": manifest["status"]}
+        if path is None:
+            config["reason"] = "missing_or_changing_cross_info"
+            cross_info = {}
+        else:
+            mapping = json.loads(path.read_bytes())
+            if cross_info is not None:
+                supplied = json.loads(cross_info.read_bytes()) if isinstance(cross_info, Path) else cross_info
+                if supplied != mapping:
+                    raise ValueError("外部 cross_info 与日包映射不一致")
+            cross_info = mapping
+    else:
+        if cross_info is None:
+            cross_info = EXAMPLE.parents[1] / "lib" / "cross_info.json"
+        if isinstance(cross_info, Path):
+            cross_info = json.loads(cross_info.read_bytes())
+    sources = {kind: _source(root, day, kind, manifest) for kind in ("flow", "extend", "send", "shadow")}
     all_roads = {road for roads, _ in CORRIDORS.values() for road in roads}
     audit = {kind: {} for kind in sources}
     feedback = defaultdict(lambda: defaultdict(list))
@@ -172,7 +255,7 @@ def historical_report(root, day, start, end, cross_info):
             if isinstance(row.get("batch_id"), str):
                 shadow_batches[road].add(row["batch_id"])
 
-    vehicles = _vehicles(sources["flow"], cross_info, start_ms, end_ms, audit["flow"])
+    vehicles = _vehicles(sources["flow"], cross_info, start_ms, end_ms, audit["flow"], manifest)
     reports = {}
     for corridor, (roads, _) in CORRIDORS.items():
         blockers = {road: Counter() for road in roads}
@@ -205,10 +288,17 @@ def historical_report(root, day, start, end, cross_info):
         send_ok = audit["send"]["state"] == "read_ok" and not audit["send"].get("missing_batch_id")
         shadow_ok = audit["shadow"]["state"] == "read_ok"
         missing = sorted(set(roads).intersection(audit["flow"]["missing_approaches"]))
-        has_flow = vehicles[corridor] or audit["flow"]["state"] == "read_ok"
+        gap = None
+        if missing:
+            gap = config.get("reason", "missing_approaches")
+        elif audit["flow"]["state"] != "read_ok":
+            gap = audit["flow"]["state"]
+        elif not vehicles[corridor] and audit["flow"]["unlinked_records"][corridor]:
+            gap = "vehicle_identity_unavailable"
         reports[corridor] = {
             "roads": list(roads),
-            "matched_travel": _flow_stats(vehicles[corridor], roads, end_ms) if has_flow and not missing else None,
+            "matched_travel": _flow_stats(vehicles[corridor], roads, end_ms) if not gap else None,
+            "travel_gap": gap,
             "matched_send_batches": len(matched) if matched or send_ok else None,
             "sent_green_sums": [{"seconds": vector, "batches": count}
                                 for vector, count in totals.most_common()],
@@ -223,7 +313,7 @@ def historical_report(root, day, start, end, cross_info):
             "bandwidth_seconds": None,
         }
     return {"source": "historical", "day": day.isoformat(), "start": start.isoformat(),
-            "end": end.isoformat(), "files_checked": audit, "send_clocks": clocks, "corridors": reports}
+            "end": end.isoformat(), "mapping": config, "files_checked": audit, "send_clocks": clocks, "corridors": reports}
 
 
 def synthetic_report():
@@ -247,12 +337,14 @@ def main(argv=None):
     parser.add_argument("--date", default="2026-12-15", type=date.fromisoformat)
     parser.add_argument("--start", default="10:00", type=time.fromisoformat)
     parser.add_argument("--end", default="12:00", type=time.fromisoformat)
-    parser.add_argument("--cross-info", type=Path, default=EXAMPLE.parents[1] / "lib" / "cross_info.json")
+    parser.add_argument("--cross-info", type=Path, help="旧归档可指定映射，日包只接受相同内容")
     args = parser.parse_args(argv)
     report = {"synthetic": synthetic_report()}
     if args.data_root:
-        cross_info = json.loads(args.cross_info.read_text(encoding="utf-8"))
-        report["historical"] = historical_report(args.data_root, args.date, args.start, args.end, cross_info)
+        try:
+            report["historical"] = historical_report(args.data_root, args.date, args.start, args.end, args.cross_info)
+        except (OSError, ValueError) as exc:
+            parser.error(str(exc))
     print(json.dumps(report, ensure_ascii=False, indent=2))
 
 
