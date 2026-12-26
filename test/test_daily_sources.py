@@ -91,6 +91,17 @@ class DailySourcesTests(TestCase):
             self.copied[relative] = path.read_bytes()
         return daily.collect(self.shared, self.day, add, self.gaps.append)
 
+    def test_old_unclosed_boot_does_not_contaminate_later_days(self):
+        stale = dict(self.run, started_ns=self.start - daily.DAY_NS, stopped_ns=None, boot_id="stale")
+        root = self.shared / "server_logs/stale"
+        _write(root / "run.json", stale)
+        _write(root / "stop_bound.json", {"not_running_by_ns": self.start})
+        self.assertEqual(self.collect()["boot_ids"], ["boot-1"])
+        self.assertFalse(self.gaps)
+        _write(root / "stop_bound.json", {"not_running_by_ns": self.start+1})
+        self.assertIn("stale", self.collect()["boot_ids"])
+        self.assertTrue(any("停止上界" in gap for gap in self.gaps))
+
     def test_unchanged_day_is_self_contained(self):
         result = self.collect()
         self.assertFalse(self.gaps)

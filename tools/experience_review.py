@@ -365,6 +365,9 @@ def _source(shared):
 def _target(version, shared, *, config_root=None):
     pending = version / PENDING
     live = _source(shared)
+    # 沿用已有经验同样需要完整的活动发布。允许尚无任何经验的首装。
+    if (live / MANIFEST).exists() or (live / MANIFEST.with_suffix(".json.pending")).exists():
+        _validate(live)
     if pending.is_symlink():
         raise ValueError("待用池标记不得为链接")
     if not pending.exists():

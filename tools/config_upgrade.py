@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import shutil
 import sys
+import time
 from tempfile import mkdtemp, NamedTemporaryFile
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -280,11 +281,33 @@ def preflight(version, shared):
     return stage
 
 
+def _bound_interrupted_runs(shared):
+    # 已在启动锁内证实旧进程退出。只能确定结束上界，不能把发现时刻伪造为停机时刻。
+    folder = shared / "server_logs"
+    if not folder.exists():
+        return
+    if folder.resolve() != folder:
+        raise ValueError("运行段目录含链接")
+    at = time.time_ns()
+    for path in folder.glob("*/run.json"):
+        marker = path.with_name("stop_bound.json")
+        if marker.exists():
+            continue
+        try:
+            record = _read(path)
+        except (OSError, ValueError):
+            print("无法核实历史启动段，导出时需标注缺口", path.parent.name)
+            continue
+        if isinstance(record, dict) and record.get("stopped_ns") is None:
+            _save(marker, {"not_running_by_ns": at})
+
+
 def handover(version, shared):
     """仅在原启动互斥锁内、两端口预检通过后调用。停旧后的源目录才是最终修订。"""
     if running(version.parent):
         raise ValueError("仍有在用服务，禁止启动第二个写入进程")
     plan = _read(version / PLAN)
+    _bound_interrupted_runs(shared)
     state = _state(shared)
     active = _active(shared)
     dest = shared / "config"
@@ -394,6 +417,32 @@ def finish(version, shared, event, pid, pool):
     _save(state / ACTIVE, {k: record[k] for k in ("directory", "release", "pid", "at", "snapshot", "experience_root")})
 
 
+def _legacy_sync_guard(env, root, shared, files):
+    """旧版首次轮询没有本地冲突检测。仅当上次成功同步的落盘证据仍吻合时允许回切。"""
+    if not env.get("NACOS_PASSWORD") or env.get("AITC_ENABLE_CONFIG_SYNC", "").lower() in ("0", "false", "no", "off"):
+        return
+    tasks = {"floating_value": "lib/floating_value.json",
+             "intersection_result": "intersection_result_config.json",
+             "road_state": "lib/road_state.json",
+             "time_schedule": f"{config_store.SCHEDULE}/time_schedule_manifest.json"}
+    names = {n.strip() for n in env.get("AITC_CONFIG_SYNC_TASKS", "").split(",") if n.strip()}
+    if env.get("NACOS_CONTROLLER_NAMESPACE") or "controller_timetable" in names:
+        tasks["controller_timetable"] = config_store.CONTROLLER
+    sync = "nacos_sync_state.json"
+    state = _read(root / sync) if sync in files else {}
+    for name in sorted(names or tasks):
+        record = state.get(name.replace("_", "-"), {})
+        known = record.get("files", {})
+        if name not in tasks or not record.get("revision") or not known.get(tasks[name]):
+            raise ValueError(f"无法证明旧版 Nacos 首轮同步无损，已阻止回切 {name}")
+        for key, digest in known.items():
+            current = files.get(key)
+            if key == config_store.CONTROLLER:
+                current = hashlib.sha256(_regular(shared / key).read_bytes()).hexdigest()
+            if current != digest:
+                raise ValueError(f"本地配置与最后 Nacos 同步不一致，已阻止回切 {key}")
+
+
 def legacy_copy(version, shared, old):
     """停旧后准备隔离的旧布局。保留随包部署工具、独立环境及池选择逻辑，不启动服务。"""
     from tools import experience_review as review
@@ -428,6 +477,7 @@ def legacy_copy(version, shared, old):
     root = shared / "config"
     _verify_base(root, old)
     stage, base = _stable(root, _state(shared), {})
+    _legacy_sync_guard(old_env, stage, shared, base)
     copy = Path(mkdtemp(prefix=old.name + "-compat-", dir=old.parent))
     excludes = shutil.ignore_patterns(".venv", "__pycache__", ".aitc-*", "server.log*", "AITC.log",
                                       "logs_data", "experience_pool", "experience_versions")
