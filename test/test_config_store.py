@@ -106,7 +106,10 @@ class ConfigTransactions(TestCase):
 
     def test_capture_reuses_only_unchanged_files_in_same_transaction(self):
         before = store._capture(self.root, self.data)
-        self.cross.write_text('{"2": {}, "3": {}}')
+        # 生产写入口使用同目录 os.replace，避免同一时钟刻度内就地改写无法由 stat 区分。
+        temp = self.cross.with_suffix(".tmp")
+        temp.write_text('{"2": {}, "3": {}}')
+        os.replace(temp, self.cross)
         with patch.object(Path, "read_bytes", autospec=True, side_effect=Path.read_bytes) as read:
             after = store._capture(self.root, self.data, before=before)
         read.assert_called_once_with(self.cross)
