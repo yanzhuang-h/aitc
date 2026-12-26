@@ -1,6 +1,6 @@
 """隔离合成日期材料的生成及读回，不依赖开发机实际数据。"""
 
-from datetime import datetime
+from datetime import datetime, timedelta
 import hashlib
 import json
 from pathlib import Path
@@ -65,6 +65,7 @@ def seed_sources(shared: Path, day: str):
                started_ns=before, stopped_ns=start + daily.DAY_NS + 60 * 10**9, pool=".",
                flags={}, config_id=config_id, experience_id=experience_id)
     _write(shared / "server_logs/boot-1/run.json", run)
+    day = str(datetime.fromisoformat(day).date() - timedelta(days=1))
     _write(shared / "experience_pool/runs" / f"{day}.json", dict(
         source_date=day, status="completed_pool_updated_no_table_change", pool_committed=True))
     for key in ("online_experience_samples", "online_experience_rolling"):
@@ -97,7 +98,7 @@ class DailySourcesTests(TestCase):
         self.assertEqual(result["timeline"][0]["at_ns"], self.start)
         self.assertIn(f'config_versions/{self.run["config_id"]}/files/lib/road_info.json', self.copied)
         self.assertIn(f'experience_history/{self.run["experience_id"]}/files/{daily.TABLE}', self.copied)
-        self.assertIn(f"experience_pool/runs/{self.day}.json", self.copied)
+        self.assertIn("experience_pool/runs/2026-12-23.json", self.copied)
         self.assertIn("experience_pool/online_experience_samples.json", self.copied)
 
     def test_boot_change_pool_switch_and_midnight_boundary(self):
@@ -120,8 +121,8 @@ class DailySourcesTests(TestCase):
         self.assertIn("releases/boot-2/run.json", self.copied)
 
     def test_wrong_source_day_and_corruption_are_not_filled_from_today(self):
-        report = self.shared / "experience_pool/runs" / f"{self.day}.json"
-        _write(report, {"source_date": "2026-12-23", "status": "completed_table_updated"})
+        report = self.shared / "experience_pool/runs" / "2026-12-23.json"
+        _write(report, {"source_date": "2026-12-24", "status": "completed_table_updated"})
         _write(self.shared / daily.CONFIG / self.run["config_id"] / "files/lib/road_info.json", {"bad": 0})
         _write(self.shared / "config/lib/road_info.json", {"current": 1})
         result = self.collect()
@@ -138,17 +139,16 @@ class DailySourcesTests(TestCase):
         self.assertIsNone(result["timeline"][-1]["experience_id"])
         self.assertTrue(any("未闭合" in gap for gap in self.gaps))
 
-    def test_next_day_job_in_different_pool_uses_only_requested_source(self):
+    def test_ignore_same_day_report_and_next_day_pool(self):
         next_run = dict(self.run, started_ns=self.start + daily.DAY_NS + 60 * 10**9,
                         stopped_ns=None, boot_id="boot-later", pool="experience_reviews/job-2/candidate")
         _write(self.shared / "server_logs/boot-later/run.json", next_run)
-        new_pool = self.shared / next_run["pool"]
-        new_pool.mkdir(parents=True)
-        (self.shared / "experience_pool").rename(new_pool / "experience_pool")
+        _write(self.shared / "experience_pool/runs/2026-12-24.json", {"source_date": self.day})
         result = self.collect()
         self.assertFalse(self.gaps)
         self.assertEqual(result["boot_ids"], ["boot-1"])
-        self.assertEqual(result["learning"][0]["pool"], next_run["pool"])
+        self.assertEqual(result["learning"][0]["run"], "experience_pool/runs/2026-12-23.json")
+        self.assertNotIn("experience_pool/runs/2026-12-24.json", self.copied)
         self.assertNotIn("releases/boot-later/run.json", self.copied)
 
     def test_pending_samples_block_complete_export(self):

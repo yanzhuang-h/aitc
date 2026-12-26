@@ -59,10 +59,12 @@ class DailyExport(TestCase):
         again = self.run_export("--date", self.day)
         self.assertTrue(again["reused"])
         self.assertEqual(day["sha256"], again["sha256"])
-        (self.shared / "experience_pool/runs" / (self.day+".json")).unlink()
-        partial = self.run_export("--date", self.day, code=2)
+        source = str(datetime.fromisoformat(self.day).date() - timedelta(days=1))
+        (self.shared / "experience_pool/runs" / (source + ".json")).unlink()
+        partial = self.run_export("--date", self.day, "--check", code=2)
         self.assertFalse(partial["deliverable"])
-        self.assertIn(".partial.", partial["path"])
+        with self.assertRaisesRegex(ValueError, "完整包已保留"):
+            daily_export.export(self.shared, self.day)
         self.assertEqual(daily_export._hash(Path(day["path"])), day["sha256"])
 
     def test_full_disk_and_interruption_do_not_replace(self):

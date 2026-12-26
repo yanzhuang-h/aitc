@@ -108,9 +108,15 @@ def _write_manifest(stage, manifest):
 
 
 def _pack(stage, path, checks):
-    with tarfile.open(path, "x:gz", compresslevel=1) as tar:
-        for name in sorted(checks):
-            tar.add(stage / name, arcname=name, recursive=False)
+    import gzip
+    with path.open("xb") as out, gzip.GzipFile(fileobj=out, filename="", mode="wb", compresslevel=1, mtime=0) as zipped, \
+            tarfile.open(fileobj=zipped, mode="w|") as tar:
+        for name in ["manifest.json", *sorted(checks.keys() - {"manifest.json"})]:
+            info = tarfile.TarInfo(name)
+            info.size = (stage / name).stat().st_size
+            info.mode = 0o600
+            with (stage / name).open("rb") as src:
+                tar.addfile(info, src)
     remaining = checks.copy()
     with tarfile.open(path, "r|gz") as tar:
         for member in tar:
@@ -126,30 +132,31 @@ def _pack(stage, path, checks):
 def _publish(work, base, manifest):
     checks = _write_manifest(work / "files", manifest)
     day = manifest["day"]
-    name = day + (".partial" if manifest["status"] != "complete" else "") + ".tar.gz"
-    revision = checks["manifest.json"]
-    folder = base / day / revision
-    if folder.exists():
-        path = folder / name
-        daily_sources._stamp(path)
-        checksum = _hash(path)
-        if ((folder / (name + ".sha256")).read_text() != f"{checksum}  {name}\n"
-                or _hash(folder / "manifest.json") != revision):
-            raise ValueError("已有成品校验不符，保留原件，停止复用")
-        return path, checksum, True
-    prepared = work / "result"
-    prepared.mkdir()
-    path = prepared / name
-    _pack(work / "files", path, checks)
-    checksum = _hash(path)
-    (prepared / (name + ".sha256")).write_text(f"{checksum}  {name}\n")
-    shutil.copyfile(work / "files/manifest.json", prepared / "manifest.json")
-    for file in prepared.iterdir():
-        with file.open("rb") as src:
-            os.fsync(src.fileno())
-    folder.parent.mkdir(exist_ok=True)
-    prepared.rename(folder)
-    return folder / name, checksum, False
+    name = day + ".tar.gz"
+    path = daily_sources._checked(base / name)
+    prepared = work / name
+    _pack(work / "files", prepared, checks)
+    with prepared.open("rb") as file:
+        os.fsync(file.fileno())
+    checksum = _hash(prepared)
+    if path.exists():
+        # 相同材料重复导出复用旧包。新材料不能用残缺包覆盖已有完整包。
+        with tarfile.open(path, "r|gz") as old:
+            before = {}
+            for member in old:
+                if member.name == "manifest.json" and member.isfile() and member.size <= 32 * 1024 * 1024:
+                    before = json.load(old.extractfile(member))
+                    break
+        prior = _hash(path)
+        if before == manifest and prior == checksum:
+            return path, prior, True
+        if before.get("status") == "complete" and manifest["status"] != "complete":
+            raise ValueError("现有完整包已保留，当前材料缺项，未覆盖")
+        backup = base / f".{day}-{prior}.tar.gz"
+        if not backup.exists():
+            os.link(path, backup)
+    os.replace(prepared, path)
+    return path, checksum, False
 
 
 def collect(shared, day, stage):
@@ -159,6 +166,7 @@ def collect(shared, day, stage):
     if not job.files or not sources.get("timeline"):
         job.gap("缺少当日可核验的版本或文件")
     return dict(schema_version=1, day=day, timezone="Asia/Shanghai", files=job.files,
+                learning_source_date=str(date.fromisoformat(day) - timedelta(days=1)),
                 status="partial" if job.gaps else "complete", gaps=job.gaps, logs=logs,
                 privacy="screened", **sources), job.bytes_read
 
@@ -175,7 +183,6 @@ def export(shared, day=None, *, check=False):
     else:
         base = daily_sources._checked(shared / "daily_exports")
         base.mkdir(mode=0o700, exist_ok=True)
-        daily_sources._checked(base / day)
         lock = daily_sources._checked(base / ".export.lock")
         with lock.open("a") as handle:
             fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -208,9 +215,9 @@ def main():
         return 1
     print(json.dumps(result, ensure_ascii=False))
     if result["status"] != "complete":
-        print("待补，禁止交付。材料就绪后指定同一日期重试。")
+        print("材料缺项，已标明可核验范围。")
         return 2
-    print("预检通过，未打包" if args.check else "完整，允许通过已授权渠道交付日包及 .sha256 校验文件")
+    print("预检通过，未打包" if args.check else "完整，已校验日包")
     return 0
 
 

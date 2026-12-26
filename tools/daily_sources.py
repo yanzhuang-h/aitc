@@ -1,6 +1,6 @@
 """按北京时间收集闭合历史。只读共享实例，不导入当前运行配置或打开清单中的绝对路径。"""
 
-from datetime import date, datetime, time
+from datetime import date, datetime, time, timedelta
 import fcntl
 from hashlib import file_digest, sha256
 import json
@@ -163,7 +163,7 @@ def _runs(shared, start, end, gap):
             stop = data.get("stopped_ns")
             if type(begin) is not int or (stop is not None and (type(stop) is not int or stop <= begin)):
                 raise ValueError("启动段边界异常")
-            if begin >= end + DAY_NS or (stop is not None and stop <= start):
+            if begin >= end or (stop is not None and stop <= start):
                 continue
             if (not _plain(directory.name) or data["boot_id"] != directory.name or data.keys() - RUN_KEYS
                     or not isinstance(data["release"], dict) or set(data["release"]) != {"version", "commit"}
@@ -239,7 +239,7 @@ def _pool_idle(root):
 
 
 def _learning(shared, day, runs, emit, gap):
-    # D 的学习通常在 D+1 运行。最多查两日实际运行过的池，不读取 current 或猜选最新任务。
+    # 取运行日实际使用的池，学习证据固定为前一来源日。
     pools = list(dict.fromkeys(run["pool"] for run in runs))
     results = []
     daily = shared / "logs_data/experience_pool/daily" / day
@@ -260,7 +260,7 @@ def _learning(shared, day, runs, emit, gap):
                 gap(f"{day} 日更记录来源日不符")
                 continue
             if status not in COMPLETED:
-                gap(f"{day} 日更未完成，请完成后重导")
+                gap(f"{day} 日更状态异常")
             prefix = "" if not results else f"learning_pools/{len(results)}/"
             run_file = prefix + f"experience_pool/runs/{day}.json"
             inputs.append((report, run_file))
@@ -303,7 +303,7 @@ def _learning(shared, day, runs, emit, gap):
     disabled = runs and all(str(r["flags"].get("AITC_EXPERIENCE_POOL_ENABLED", "1")).lower()
                             in ("0", "no", "false", "off") for r in runs)
     if not results and not disabled:
-        gap(f"等待来源日 {day} 的日更，完成后按该日期重导")
+        gap(f"缺少来源日 {day} 的日更记录")
     return results
 
 
@@ -371,7 +371,7 @@ def collect(shared: Path, day: str, add, gap) -> dict:
             for path in paths:
                 emit(path, str(path.relative_to(shared)))
             copied.add(identity)
-    learning = _learning(shared, day, all_runs, emit, gap)
+    learning = _learning(shared, (source_date - timedelta(days=1)).isoformat(), runs, emit, gap)
     for path, stamp in seen.items():
         try:
             if _stamp(path) == stamp:
