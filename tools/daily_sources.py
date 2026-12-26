@@ -247,10 +247,11 @@ def _pool_idle(root):
     return True
 
 
-def _learning(shared, day, runs, emit, gap):
+def _learning(shared, day, runs, emit, gap, warn):
     # 取运行日实际使用的池，学习证据固定为前一来源日。
     pools = list(dict.fromkeys(run["pool"] for run in runs))
     results = []
+    absent = False
     daily = shared / "logs_data/experience_pool/daily" / day
     for pool in pools:
         inputs = []
@@ -258,6 +259,7 @@ def _learning(shared, day, runs, emit, gap):
         report = root / "experience_pool/runs" / f"{day}.json"
         try:
             if not _checked(report).exists():
+                absent = True
                 continue
             if not _pool_idle(root):
                 gap("经验发布尚未完成，请稍后重试")
@@ -292,7 +294,7 @@ def _learning(shared, day, runs, emit, gap):
                         continue
                     inputs.append((path, prefix + f"logs_data/experience_pool/daily/{day}/{name}.json"))
                 elif status in COMPLETED and (name != "pool_update_report" or updated):
-                    gap(f"日更缺少 {name}.json")
+                    warn(f"{day} 日更缺少 {name}.json")
             for name in ("online_experience_samples", "online_experience_rolling"):
                 path = root / "experience_pool" / f"{name}.json"
                 if _checked(path).is_file():
@@ -302,7 +304,7 @@ def _learning(shared, day, runs, emit, gap):
                     row[name + "_mtime_ns"] = path.stat().st_mtime_ns
                     inputs.append((path, prefix + f"experience_pool/{name}.json"))
                 elif updated:
-                    gap(f"缺少 {name}.json")
+                    warn(f"{day} 日更缺少 {name}.json")
         except (ValueError, OSError, RuntimeError, TypeError):
             gap(f"{day} 日更证据异常，需重新核实")
         for path, relative in inputs:
@@ -311,8 +313,9 @@ def _learning(shared, day, runs, emit, gap):
             gap("日更期间证据发生变化，请稍后重试")
     disabled = runs and all(str(r["flags"].get("AITC_EXPERIENCE_POOL_ENABLED", "1")).lower()
                             in ("0", "no", "false", "off") for r in runs)
-    if not results and not disabled:
-        gap(f"缺少来源日 {day} 的日更记录")
+    # 日更只供学习核对。当批实际用过的经验仍由 _snapshot_files 严格校验。
+    if absent and not results and not disabled:
+        warn(f"缺少来源日 {day} 的日更记录，仅影响学习核对，无需补交")
     return results
 
 
@@ -380,7 +383,8 @@ def collect(shared: Path, day: str, add, gap) -> dict:
             for path in paths:
                 emit(path, str(path.relative_to(shared)))
             copied.add(identity)
-    learning = _learning(shared, (source_date - timedelta(days=1)).isoformat(), runs, emit, gap)
+    warnings = []
+    learning = _learning(shared, (source_date - timedelta(days=1)).isoformat(), runs, emit, gap, warnings.append)
     for path, stamp in seen.items():
         try:
             if _stamp(path) == stamp:
@@ -390,4 +394,4 @@ def collect(shared: Path, day: str, add, gap) -> dict:
         gap("收集期间源文件发生变化，请稍后重试")
         break
     return dict(timeline=timeline, config_events=changes, experience_events=pool_changes,
-                learning=learning, boot_ids=[r["boot_id"] for r in runs])
+                learning=learning, warnings=warnings, boot_ids=[r["boot_id"] for r in runs])

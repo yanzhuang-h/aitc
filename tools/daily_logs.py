@@ -72,16 +72,33 @@ def collect(shared: Path, day: str, add, gap) -> dict:
         before = _stamp(path)
         info = files[relative] = dict(kind=kind, records=0, invalid_lines=0, invalid_examples=[],
                                       source_lines=0, outside_day=0, backwards=0, time_basis=Counter())
-        previous = None
+        previous = previous_road = previous_batch = None
+        latest_by_road = {}
         selected = False
         channel = kind if kind in ("tcp", "http") else None
 
-        def observe(stamp, basis, series):
-            nonlocal previous
+        def observe(stamp, basis, series, row):
+            nonlocal previous, previous_road, previous_batch
             info["time_basis"][basis] += 1
+            # EXTEND 混写多个路口。旁路在计算前取时、计算后才加锁写盘，
+            # 同批不同路口的完成顺序未必等于观测顺序。仍按原始行序归档。
+            road = batch_id = None
+            if kind == "extend":
+                road = row.get("CrossId", row.get("interId"))
+            elif kind == "shadow":
+                road, batch_id = row.get("road_id"), row.get("batch_id")
+            if road is not None:
+                road = str(road) if str(road).isdigit() else None
             if previous is not None and stamp < previous:
                 info["backwards"] += 1
-            previous = stamp
+                if (road and previous_road and road != previous_road
+                        and (kind == "extend" or (_plain(batch_id) and batch_id == previous_batch))):
+                    info["interleaved"] = info.get("interleaved", 0) + 1
+            if road:
+                if stamp < latest_by_road.get(road, stamp):
+                    info["road_clock_backwards"] = info.get("road_clock_backwards", 0) + 1
+                latest_by_road[road] = stamp
+            previous, previous_road, previous_batch = stamp, road, batch_id
             if not info["records"]:
                 info["first"] = _iso(stamp)
             info["records"] += 1
@@ -91,6 +108,7 @@ def collect(shared: Path, day: str, add, gap) -> dict:
             nonlocal selected
             info["source_lines"] += 1
             series = kind
+            row = None
             match = PREFIX.match(line) if kind == "server" else None
             if kind == "server" and not match:
                 if not selected:
@@ -149,7 +167,7 @@ def collect(shared: Path, day: str, add, gap) -> dict:
                             info["missing_batch"] = info.get("missing_batch", 0) + 1
                 if not line.endswith(b"\n"):
                     raise ValueError
-                observe(stamp, basis, series)
+                observe(stamp, basis, series, row)
             except (ValueError, TypeError, AttributeError, OverflowError, KeyError, OSError, RecursionError):
                 info["invalid_lines"] += 1
                 if len(info["invalid_examples"]) < 20:
@@ -173,7 +191,7 @@ def collect(shared: Path, day: str, add, gap) -> dict:
         if (info["invalid_lines"] or info.get("missing_batch") or not info["records"]
                 or (info["outside_day"] and kind != "server")):
             gap(f"{relative} 空文件、坏行、缺批次或日期不符")
-        if info["backwards"]:
+        if info["backwards"] > info.get("interleaved", 0) or info.get("road_clock_backwards"):
             gap(f"{relative} 接收或记录时钟逆序，保留原顺序")
 
     for run in runs:
