@@ -1,16 +1,16 @@
-# AITC 2.0 已实现内容汇总与 Codex 复核说明（最终版）
+# AITC 2.0 已实现内容与复核说明
 
-> **基线**：`main` = `93dc906`（2026-12-24 20:20 +08:00），本地与 `origin/main` 一致、工作区干净。
+> **基线**　原交接版本 `93dc906`。本次复核对比 `4a8685f` 和 `772c788`，后者与原交接版本的业务代码一致。运行实例另核版本和环境参数。
 > **文档定位**：本文原为《通州方向底数扩到 99 路口：改动说明与审查要点》（#235 的交接稿）。按用户要求更新为 AITC 2.0 的整体实现汇总；保留原文件名，避免 `docs/tongzhou-production-check.md` 等既有链接失效。
-> **阅读方式**：先看第 0 节结论和管理边界；第 1–2 节是固定配时主线，第 3 节保留并更新了原 #235 的全部复核要点，第 4 节是绿波/区域协调及两位评审提出的 #228/#229 修复，第 5 节是总控只读调查，第 6 节是验证总账，第 7 节列出仍需现场核实的事项，附录是 main 的合并索引。各专文与源码仍是细节依据。
+> **阅读顺序**　第 1 节为配时，第 2 节为总控调查，第 3 节为底数范围和相位，第 4 节为协调，第 5 节为运行链路，第 6、7 节区分历史验证和现场待核事项。
 
 ## 0. 一页总览
 
-- **固定配时独立运行，总控只读**。周期任务直接调用固定控制策略，不依赖模型；自然语言入口只能做只读调查和人工确认，不能直接改配时、发送或全局协调。绿波/区域协调目前是入仓后的只读对照旁路，推荐只写对照记录，不改结果仓、发送许可或信号机；是否采纳由主控侧的统一候选快照、调度、冲突仲裁、安全复核流程决定。
+- **周期配时独立运行，总控只读**。周期计算不依赖模型。新绿波、区域建议和冲突仲裁在本批结果入仓后作对照，无法改变已发布结果或发送许可。既有协调逻辑仍在入仓前执行。
 - **通州平台路口统一到 99 个、单路口粒度**。灰度、方向底数、候选生成均按路口生效，不再以 19/49 批次作为代码逻辑边界；批次表只用于核对路口与批次归属。
-- **方向底数与相位语义（本次 Codex 初稿的核心）**。方向底数默认覆盖 99 个通州平台路口（回放专用 2702794 除外）；2702736 的 `RL/LL` 仅在该路口归一为东进口容量方向 `RTL`，使该路口重新可注册、可生成方案。详见第 3 节。
+- **通州范围**。默认配置下，99 口进入平台车流路径，98 口允许使用方向底数。2702794 仍可走普通平台路径。逐口逐批核对时段、实际来源、阶段变化、入仓和发送。2702736 的 RL、LL 仅在该口归一为容量方向 RTL。
 - **绿波与区域协调**：#186/#194/#204/#212/#223 已落地单向绿波建议、区域断面建议、同批离线对照、策略调度与冲突仲裁。评审后 #228 增加设备起绿时间与实际阶段反馈的一致性校验（证据冲突时不计算实况带宽）；#229 增加区域断面证据的严格类型校验。两者已修复、补测、转 Ready 并合入 main。
-- **总控只读调查**：HTTP 与 MCP 两入口共用条件解析；明确请求直调只读工具，需要模型选工具/续查时用 LangChain `create_agent`，每轮调查最多 4 次工具调用；模型调用单独计量、失败保留已查结果；会话记忆只保存查证线索，每次重读证据。另有离线总控 Qwen/DeepSeek 评测与固定回归。
+- **总控只读调查**。显式白名单工具和 MCP 走确定性调用。开启模型规划的自然语言入口先校验和确认计划，再用 LangChain 在授权范围内查证。详见 [总控调查说明](ops_investigation.md)。
 - **本地最终验证**：`test/` **1283 个通过**；`lib/data_ANS/tests` 242；`lib/control_functions/tests` 9；`lib/control_functions/global_processors/tests` 44；`compileall` 通过（2026-12-24 在当前 main 上实测）。**本地与回放结果不等于生产执行或交通效果**，待现场核实见第 7 节。
 
 ## 1. 固定配时主线（通州 99 路口）
@@ -19,7 +19,7 @@
 
 - `lib/road_groups.py` 的 `TONGZHOU` 是唯一的通州平台路口清单（99 个）；`PLATFORM_PHASE_ROAD_IDS` 与之同源。`PLATFORM_PHASE_ROAD_IDS` 内的路口走同一条平台相位/时段链路；历史路口沿用各自原实现，不迁移。
 - `lib/DQN_Select.py`：`DQN_select_platform = DQN_select_online`，平台路口统一从 `DQN_select_online` 进入。旧脚本的 `DQN_select_<7位编号>` 改为模块级 `__getattr__` **按需解析**到公共入口，不再在 import 时预生成别名；历史路口的独立实现（如 `DQN_select_1300068`）不变，未知编号抛 `AttributeError`。
-- 灰度按单个路口：`tools/control_config_audit.py` 等工具用 `AITC_FLOW_ALLOCATOR_NEW_ROADS` 标记进入 new 的路口，`road_mode` 只看该路口是否在 `tongzhou - default_pilots - approved_new`；`AITC_FLOW_ALLOCATOR_PILOT_MODE`、`AITC_FLOW_ALLOCATOR_SHADOW_ENABLED` 等仍按原逻辑。`fine_turn` 不再有 `AITC_FINE_TURN_SCOPE` 收窄开关。
+- 运行开关以 `lib/data_ANS/flow_allocator_shadow.py` 的 `uses_live_flow_allocator` 为准。静态审计的 `AITC_FLOW_ALLOCATOR_NEW_ROADS` 不控制线上范围。详见 3.6。
 - `tools/control_config_audit.py`、`tools/backfill_experience.py` 的 `--group` 只保留 `all/historical/tongzhou`；`full_detail` 现在覆盖 99 个路口的 `runtime_input` 与 `flow_10min_lane_vectors`。
 - 更早的历史路口、经验逻辑和原有默认号策略按原规则保留；未以“统一”为名重写它们。
 
@@ -32,11 +32,11 @@
 
 ### 1.3 缺测、参考与发送安全边界
 
-- 缺测判断按**已映射摄像机/受控车道**的逐车道 FLOW 证据。整进口静默、车道未映射、没有可观测的放行车道才算缺测；共放阶段分别检查两个进口。
-- 整口/阶段缺测时有可核实参考就以参考为基准；部分缺测时基准绿时守住，只有真实排队、受控车道过车且下游可接车的方向才可在核准范围内调整。观测覆盖完整时，缺经验且有稳定反馈的阶段按受控流量分配参考总绿时，来源 `controller_period_flow_budget`。参考来自现场时段表，或经核实的历史执行效果；`flow_dispatch` 同时保留 `baseline_greens`、`checked_greens`、`mode`、`reason` 等字段。
+- `flow_observed_until` 按摄像机计算观测有效期，再按车道表确定可用方向。同一进口多台摄像机取最早到期值。进口尚有观测也不能证明每条受控车道都上报过车。经验资格和实际需求另按车道核对。
+- 整口缺测先检查有效参考。进入 `fine_turn` 后，分阶段记录守底数、使用方向经验或按阶段反馈微调的原因。部分缺测仍可依据有效方向经验加时。普通分配路径满足约束时才可能走 `controller_period_flow_budget`，不能据此推断所有底数路口都在重分固定总绿时。
 - **缺参考、仅有下限、时段不匹配、参考与生效边界冲突 → 该路口本批 `withheld`，旧自适应方案也停止重发**；其他路口继续。`logs_data/server.log` 中按路口/批次查 `missing_approaches`、`unobservable_movements`、`mode` 与原因。`withheld` 只表示服务已暂停该路口方案，现场是否切回本地模式看信号机记录。
 - 每时段可配置 `min_phase_times`、`max_total_green`、`phase_times`、`traffic_period: peak/off_peak`；微调、重复发送时都复核这些边界。发送前逐帧复核批次、到期时间与当时上下限（两套边界取交集）；进入 TCP 的发送还须现场回执，不能用 socket 写入证明执行。
-- 人工调时统一走 `lib/floating_value.json`（可经 Nacos 下发）：匹配当前方案和时段、在边界内时该批 `mode: configured`、`configured_reason: floating_value`，`checked_greens` 为实发；不匹配/到期恢复参考原值。
+- 人工调时匹配当前方案和时段且通过校验时记录 `mode: configured`、`configured_reason: floating_value`。校验后的 `checked_greens` 在发送前仍可能因过期被替换或拦截。核对实发需用路口和批次关联 send 记录，平台接收和信号机执行仍需各自的反馈。
 - 缺测保护、参考来源与 `flow_dispatch` 字段的完整说明见 [通州生产配置与排查说明](tongzhou-production-check.md)。
 
 ### 1.4 经验、方向底数与观测、回放
@@ -58,7 +58,7 @@
 
 ### 3.1 起点：Codex 已有的设计
 
-- `lib/fine_turn_reference.py`：`uses_fine_turn(road)` 在 `fine_turn_roads()` 内、不是 `REPLAY_ONLY_ROADS`、且 `uses_live_flow_allocator(road)` 为真时启用；`approved_slot(...)` 只对存在获准方向经验的时段放行方向修正，未获准时给平台基准或参考。
+- `lib/fine_turn_reference.py` 的 `approved_slot` 只负责读取可选的已核准底数，核对版本、配置指纹、半小时记录与边界。没有覆盖值时沿用平台基准。当前批次是否命中方向经验由 `fine_turn_plan` 单独判断。
 - `lib/control_functions/global_processors/fine_turn.py`：按方案当前时段的阶段基准、方向底数、命中经验、容量/缺测/协调保护计算 `phase_candidate`，回写 `flow_dispatch` 及 `fine_turn` 证据。`phase_reference`、`above_minimum`、`matched_targets`、`stage_reasons` 可按顺序追溯；同一放行方向多阶段出现时保留原分段，整口缺测走当前有效底数。
 - 时段表、平台调度、方案号、阶段顺序由 `lib/platform_timetable.py` 与 `lib/controller_timetable.py` 决定；方向经验只影响当前批次。
 
@@ -66,13 +66,13 @@
 
 - 删除 `PILOT_ROADS`，`fine_turn_roads()` 直接返回 `TONGZHOU`；旧环境变量 `AITC_FINE_TURN_SCOPE` 不再收窄范围（读取处一并删除）。`uses_fine_turn` 仍保留三层约束：`REPLAY_ONLY_ROADS`（2702794 回放专用）、`uses_live_flow_allocator`（灰度/白名单仍按路口生效）、所属路口组。
 - `tools/fine_turn_candidates.py` 使用 `fine_turn_roads()`，候选范围随之扩到全部通州平台路口；历史路口和非通州路口仍排除。
-- `runtime/replay.py` 回放时清空 `REPLAY_ONLY_ROADS`，回放验证可覆盖 2702794，线上仍排除。
+- `runtime/replay.py` 在回放进程中清空 `REPLAY_ONLY_ROADS`。正常运行时 2702794 仅排除方向底数，仍可生成普通平台候选。若要验证是否禁发，须单独核对发送权限和记录。
 
-### 3.3 扩围暴露的根因：2702736 的逐路口相位语义归一
+### 3.3 2702736 的逐路口相位语义与历史归因
 
 核对单明确：2702736 的阶段 10（平台标签 `RL`）是东左转；阶段 11（`LL`）是东左转＋东右转；阶段 5（`U`）是北单放＋东右转，东右转有单独信号灯。用当前 `lib/road_info.json`（`dfc1607`，12-20 同步）复现：
 
-- `platform_additions` 启动注册时对 2702736 的每个方案调用 `phase_bounds`，在 `LL` 抛出 `unsupported platform phase: LL`，捕获后记入 `issues`，该路口不进入 `additions`，因此不在 `intersection_list`、检测器映射与平台流程里。**这是“2702736 不生成方案”的直接原因，不止是 fine_turn 没覆盖。**
+- 该口在 `Lambdas.py` 的既有清单中，已绑定检测器 110048、110049、110050。旧版 `platform_additions` 只处理新增路口，以空清单模拟新增时才复现 LL 注册错误。实际启动没有经过该口的新增注册分支。旧版用 12 月 21 日导出表复算时无法解析该口的七个时段，#235 后可解析。12 月 15 日现场问题仍要看当日版本与决策证据。
 - 另有多处运行/离线读者直接按 `cross_info["phase"]` 或 `road_info[*]["phase"]` 查 `PHASE_DIRECTION_MAP`，只改注册点会让其他路径继续出错。
 
 **取舍**：不做全局标签重映射（`RL` 在 1300054/1300252 是真实右转/左右放行；`U` 被多数路口使用，不能改）。采用“逐路口登记 + 在配置副本上归一”：
@@ -96,27 +96,28 @@
 
 ### 3.4 测试变化与本地验证
 
-- `test/test_platform_phase_semantics.py`（新，6 个用例）：`RTL` 是已知容量方向；`RL/LL` 只对 2702736 归为 `RTL`，其他路口原样返回、源配置未被原地修改；用真实 `lib/cross_info.json`/`lib/road_info.json` 跑 `platform_additions` 对 99 个通州路口 `issues == {}`，2702736 检测器映射恢复；合成时段表经 `resolve_timetable` 得到 `["UD","U","RTL","UD","RTL"]` 及正确上下限；`process_flow_intersection` 缺测时走 fine_turn 参考模式并返回基准绿时、方案号 3，不再异常回退；`_road_info_plan_rules` 直接吃原始 road_info 也给出 5 个阶段规则；`_direction_green_times`、`_phase_active_directions` 读到 `RTL`。
+- `test/test_platform_phase_semantics.py`（新，6 个用例）：`RTL` 是已知容量方向；`RL/LL` 只对 2702736 归为 `RTL`，其他路口原样返回、源配置未被原地修改；用真实 `lib/cross_info.json`/`lib/road_info.json` 跑 `platform_additions` 对 99 个通州路口 `issues == {}`，模拟从空清单注册时能生成 2702736 检测器映射；合成时段表经 `resolve_timetable` 得到 `["UD","U","RTL","UD","RTL"]` 及正确上下限；`process_flow_intersection` 缺测时走 fine_turn 参考模式并返回基准绿时、方案号 3，不再异常回退；`_road_info_plan_rules` 直接吃原始 road_info 也给出 5 个阶段规则；`_direction_green_times`、`_phase_active_directions` 读到 `RTL`。
 - `test/test_fine_turn_pilot.py`：删除 `AITC_FINE_TURN_SCOPE` 的 pilot/tongzhou 分支；默认除回放专用 2702794 外 98 个通州路口启用；候选工具默认对 1700035 生成候选，历史 1300035 不生成。1700269 的“普通策略分时回退”用例改为 patch `flow_control.uses_fine_turn=False` 保留旧路径覆盖。
 - 旧的非试点/普通路径用例（`test_controller_timetable`、`test_platform_timetable`、`test_skipped_controller_stage` 共 9 个断言）显式关闭 fine_turn 以保留原断言，不用行为更新掩盖旧路径回归。
-- #235 当次本地验证：全量 `test/` **1269 个通过**（改动前 1263）；`lib/data_ANS/tests` 242、`lib/control_functions/tests` 9、`lib/control_functions/global_processors/tests` 44、`compileall` 通过。真实配置烟测：2702736 从 `issues["2702736"]="unsupported platform phase: LL"` 变为成功注册，`phase_bounds` 对方案 2–6 全部通过，原始 JSON 未改。
+- #235 当次本地验证：全量 `test/` **1269 个通过**（改动前 1263）；`lib/data_ANS/tests` 242、`lib/control_functions/tests` 9、`lib/control_functions/global_processors/tests` 44、`compileall` 通过。空清单注册烟测：2702736 从 `issues["2702736"]="unsupported platform phase: LL"` 变为成功注册，`phase_bounds` 对方案 2–6 全部通过，原始 JSON 未改。
 - 文档同步：`tools/README.md` 的“六口试点”改为通州 99 个路口；[通州生产配置与排查说明](tongzhou-production-check.md) 增补默认范围与 2702736 `RTL` 归一说明。
 - **当前 main 最终实测**（含后续 #228/#229 后）：`test/` 1283 通过；子套件同上；`compileall` 通过。
 
-### 3.5 生产验证边界（本地不能证明的事）
+### 3.5 复核证据与现场验收
 
-- 【本地可完成】代码、单测、真实配置解析、合成时段表的决策路径。
+- 【本地可完成】测试机隔离对照版本 `4a8685f` 与 `772c788`，沿用各自代码与两版相同的 cross_info、road_info。用 12 月 21 日导出表（SHA-256 前缀 `55300244a864`）逐时段起点后两秒模拟整口无过车。720 个路口时段含 8 个缺方案窗口。经 `process_flow_intersection` 和 `select_flow_frame`，旧版 665 个通过，新版 672 个通过（663 个方向底数、9 个普通时段参考），新增 7 个均为 2702736。另有 18 口共 48 个时段暂停。该项只检查分支和阶段时长，不代表生产实发。
+- 离线预检工具 `tools/plan_consistency_check.py` 直接调用 `match_timetable_slot`，对原始配置尚未应用 2702736 的归一规则。该口 7 个时段应再按 `resolve_timetable` 复核，不能据预检单独判定在线失败。
 - 【需生产数据/上线验收】
-  1. 12-15 16:29 之后到目前的 `server.log` 与启动配置：确认是否有 `暂不接入平台路口 2702736: unsupported platform phase: LL`（或等价 issues），以及是否在 12-15 16:30 左右收到新配置/重启。当前只能证明“当前配置 + 本版代码”下该原因成立。
+  1. 核对问题窗口的运行版本、配置生效时间与同批决策，区分阶段匹配失败、缺少参考和发送拦截。不能直接套用空清单模拟的报错。
   2. 上线后的 `logs_data/server.log`：`2702736` 出现 `timing_source: fine_turn` 或带 `flow_dispatch` 的记录；`flow_dispatch.reason` 不再出现 `invalid_fine_turn_basis`/`flow_program_not_verified`；发送日志方案号来自时段表。
-  3. `controller_timetable.json` 快照里 2702736 的调度（本机无该路径文件），用来确认全天时段与 scheme 2–6 的匹配。
+  3. 12 月 21 日经验导出包的 `before/datahub/runtime/controller_timetable.json` 已有该口调度。若现场版本不同，再核对问题时段实际配置。
   4. 现场验收实际下发与交通效果；验收口径沿用飞书《AITC 运维与问题》，不在仓库另立清单。
 - 已知待核对：`plan_id_overrides.json` 中 2702736 的静态默认 `program_id=0` 不在新方案集合 2–6 内。有生效时段时默认号取调度方案，不受影响；无时段/时段断档时按现有规则 `flow_program_not_verified` withheld（不会误发）。是否改默认或补时段由平台同步内容与运维确认，本 PR 不猜。
 
 ### 3.6 回滚与开关
 
-- 回滚 #235：revert 该提交可回到“6 试点 + LL 不注册”的状态（2702736 仍不生成方案）；没有保留会静默收窄范围的开关。暂停某路口方向底数沿用现有路线：加入部署白名单反选（`uses_live_flow_allocator` 不满足）或回放专用集合，与 Codex 原设计一致。
-- 灰度：`AITC_FLOW_ALLOCATOR_PILOT_MODE`/`AITC_FLOW_ALLOCATOR_PILOT_ROADS`、经验表白名单等仍控制是否产生在线候选；方向底数在这些条件满足的通州路口全部生效。默认仍是 shadow（`AITC_FLOW_ALLOCATOR_SHADOW_ENABLED` 按原逻辑），是否进入 new 发送按现网灰度流程，未在本 PR 自动开启。
+- 旧版默认允许 1700036、1700344、1700452、2704935、2706137 使用方向底数。#235 同时修改底数范围和 2702736 相位解释，整笔回退会同时撤销两项。不要把撤销提交当作单纯收窄范围。
+- 默认 `AITC_FLOW_ALLOCATOR_PILOT_MODE=new` 且 `AITC_FLOW_ALLOCATOR_SHADOW_ENABLED=1`。路口白名单先取 `AITC_FLOW_ALLOCATOR_PILOT_ROADS`，为空再取 `AITC_FLOW_ALLOCATOR_SHADOW_ROADS`，均空时默认含通州全组。改成 shadow 或关闭总开关都会退出正式新分配路径。旧 `AITC_FINE_TURN_SCOPE` 不再生效。白名单还影响上游车流分配，不能当作只切换方向底数的独立开关。
 
 ## 4. 绿波与区域协调：只读建议、证据与评审修复
 
@@ -169,7 +170,7 @@
 
 ## 7. 仍需生产/现场核实的事项
 
-1. **2702736 不生成方案**（第 3.5 节）：需生产 `server.log` 与启动配置、调度快照、上线后的 `flow_dispatch`/发送回执和现场验收；本地只能证明当前代码+配置原因。
+1. **2702736 历史问题**（第 3.5 节）按当时的启动配置、调度快照、同批决策与发送记录归因。现有回放仅验证代码路径。
 2. **2706149 春明西路北向**（第 4.4 节）：需平峰 3 号方案生效时间、阶段放行图与设备回读；当前暂停该走廊/断面，区域北向断面待核。同步核对 2706150/2706151 机动车放行阶段、行人最小绿及有效间隔（文档已列）。
 3. **协调效果**：绿波/区域只读建议与离线回放不能证明现场执行或通行改善；区域真实断面还缺现行登记、可追溯的排队车辆数、蓄车容量、服务率及同批候选快照，缺项时保持 `skipped`/待验收。现场验收统一挂飞书《AITC 运维与问题》，不在仓库另立清单。
 4. **2702736 默认方案**：`plan_id_overrides.json` 的静态 `0` 不在新方案 2–6 内，时段缺失时 withheld 不会误发；是否改默认或补时段交由平台同步内容与运维确认。

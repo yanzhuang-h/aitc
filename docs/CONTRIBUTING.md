@@ -22,7 +22,7 @@
 
 ```bash
 git switch main
-git pull
+git pull --ff-only
 git switch -c feature/xxx
 ```
 
@@ -30,25 +30,28 @@ git switch -c feature/xxx
 
 提交信息 = 约定式前缀 + 中文简述（见第三节）。
 
-### 3. 本地验证（全过再推送）
+### 3. 推送 GitHub 并同步待测提交
+
+本机负责开发和查看差异，项目测试放在测试机执行。以下命令适用于已配置 `origin`（GitHub）和 `aitc-test`（测试机 Git 仓库）的开发工作区。
 
 ```bash
-# WSL 开发环境（仓库根目录下执行，.venv）
-.venv/bin/python -m compileall -q app datahub control agents models safety runtime infra
-.venv/bin/python -m unittest discover -s test -p "test_*.py"
-
-# Linux 服务器（llm 环境）
-python -m unittest discover -s test -p "test_*.py"
+set -e
+git diff --check HEAD
+git push -u origin HEAD
+sha=$(git rev-parse HEAD)
+branch=$(git branch --show-current)
+test "$(git ls-remote origin "refs/heads/$branch" | cut -f1)" = "$sha"
+git push aitc-test "HEAD:refs/aitc/verify/$sha"
+test "$(git ls-remote aitc-test "refs/aitc/verify/$sha" | cut -f1)" = "$sha"
 ```
 
-### 4. 推送并创建 PR
+每次修订都重新核对 SHA。Git 只同步已提交的项目文件。密钥、原始报文、经验池和测试结果留在受控目录。
 
-```bash
-git push -u origin feature/xxx
-gh pr create --fill    # 或网页操作；描述自动套用 .github/pull_request_template.md
-```
+### 4. 测试机验证后开 PR
 
-> 首次使用 gh：先执行 `gh auth login --git-protocol ssh --web`，按提示在浏览器完成授权。
+- 在测试机从已核对的 SHA 导出到独立目录，使用匹配依赖的开发虚拟环境和非特权账户。不要加载常驻实例的环境变量。临时输出、日志、记忆和经验池均隔离，回放只读使用历史输入，禁止连接现场下发。
+- 跑第五节的 CI 检查和涉及的业务回归。记录 Git SHA、Python 版本、测试目录、数据版本、失败原因和复测结果。服务器不可用时明确报告，改用本机需用户同意。
+- 在开发机运行 `gh pr create` 或通过 GitHub 创建 PR，按模板填写实际结果。GitHub CI 仍独立运行。
 
 ### 5. 自审并合入
 
@@ -58,9 +61,13 @@ gh pr create --fill    # 或网页操作；描述自动套用 .github/pull_reque
 
 ```bash
 git switch main
-git pull
+git pull --ff-only
 git fetch --prune
+test "$(git rev-parse HEAD)" = "$(git ls-remote origin refs/heads/main | cut -f1)" &&
+  git push aitc-test HEAD:refs/heads/dev
 ```
+
+合入后只快进同步测试机 Git 的 dev 分支，核对它与 GitHub main 的 SHA。若 dev 有独立提交，保留现场并核对差异，不强推。验证用临时引用可在记录结果后清理。常驻实例的 current 目录、进程实际版本和 Git 引用分开记录。切换服务需要单独的部署指令。
 
 ## 三、提交信息规范
 
