@@ -10,7 +10,7 @@ from tempfile import TemporaryDirectory
 from app import config_store
 from infra.logging import plan_fingerprint
 from test.test_daily_export import prepare
-from test.test_daily_sources import _snapshot, _write
+from test.test_daily_sources import _event, _snapshot, _write
 from tools import daily_export, daily_sources as sources
 
 
@@ -80,7 +80,7 @@ def _inputs(streams, midnight, cross):
             elapsed -= length
 
 
-def _batches(streams, midnight, logs, day, run):
+def _batches(streams, midnight, logs, day, run, switch):
     flow = {ROAD: {"avg_dur1": [36, 36, 12, 12], "avg_dur2": [9, 9, 3, 3]}}
     queue = {ROAD: {direction: [0] * 7 for direction in "LRUD"}}
     for kind, value in (("flow_predictions", flow), ("queue_predictions", queue)):
@@ -91,6 +91,8 @@ def _batches(streams, midnight, logs, day, run):
     server = streams["server"]
     for stamp in range(midnight, midnight + 86400, INTERVAL):
         clock = datetime.fromtimestamp(stamp, daily_export.ZONE)
+        if switch and switch[0] == stamp:
+            run = dict(run, config_id=switch[1])
         batch = f"batch{stamp}"
         prefix = f"{clock:%Y-%m-%d %H:%M:%S},000 - INFO - aitc - "
         server.write(prefix + f"aitc.config_batch batch_id={batch} config_snapshot_id={run['config_id']} "
@@ -116,7 +118,7 @@ def _batches(streams, midnight, logs, day, run):
         _line(streams["queue_pre"], dict(base, queue_data=queue))
 
 
-def make_day(parent: Path, day: str = "2026-12-24") -> Path:
+def make_day(parent: Path, day: str = "2026-12-24", *, change=False) -> Path:
     """返回 parent/D/D.tar.gz。北京时间 [08:00, 08:00:01) 恰有一批。"""
     midnight = int(datetime.combine(date.fromisoformat(day), time(), daily_export.ZONE).timestamp())
     parent = Path(parent).resolve()
@@ -124,6 +126,15 @@ def make_day(parent: Path, day: str = "2026-12-24") -> Path:
     with TemporaryDirectory(dir=parent) as work:
         shared = prepare(Path(work), day)
         run, cross = _materials(shared)
+        switch = None
+        if change:
+            old = shared / sources.CONFIG / run["config_id"]
+            files = {name: json.loads((old / "files" / name).read_bytes())
+                     for name in json.loads((old / "manifest.json").read_bytes())}
+            files[config_store.CONTROLLER]["roads"][ROAD][0]["phase_times"][0] += 1
+            new = _snapshot(shared, sources.CONFIG, files)
+            switch = (midnight + 8 * 3600 + INTERVAL, new)
+            _event(shared, sources.CONFIG, at_ns=switch[0] * 10**9, id=new, previous=run["config_id"], deleted=[])
         logs = shared / "logs_data"
         paths = {kind: logs / kind / f"{day}_{kind}.txt"
                  for kind in ("flow", "extend", "send", "flow_pre", "queue_pre")}
@@ -132,7 +143,7 @@ def make_day(parent: Path, day: str = "2026-12-24") -> Path:
         with ExitStack() as stack:
             streams = {key: stack.enter_context(path.open("w", encoding="utf-8")) for key, path in paths.items()}
             _inputs(streams, midnight, cross)
-            _batches(streams, midnight, logs, day, run)
+            _batches(streams, midnight, logs, day, run, switch)
         result = daily_export.export(shared, day)
         if not result["deliverable"]:
             raise ValueError(f"模拟日包缺项 {result['gaps']}")
