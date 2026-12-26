@@ -153,6 +153,22 @@ $('modify').onclick=()=>{
  $('approve').hidden=$('modify').hidden=true;$('revise').hidden=false;$('revision').focus();
 };
 $('revise').onsubmit=e=>{e.preventDefault();decide('modify')};
+function showReview(parent,s){
+ const stage=s.name||s.stage;
+ if(stage!=='specialist'&&stage!=='model.review')return;
+ const line=el('div','');
+ if(stage==='specialist'){
+  const states={completed:'已完成',disabled:'未启用',not_applicable:'不适用',scope:'授权范围不符',budget:'预算不足',unavailable:'不可用',timeout:'超时',invalid:'输出格式错误',expired:'授权过期'};
+  const verdicts={consistent:'一致',insufficient:'证据不足',conflict:'有冲突，保留主答'};
+  line.append(el('b',['单口复核',states[s.review_status]||s.status,verdicts[s.verdict]].filter(Boolean).join(' · ')));
+  if(s.evidence_ref)line.append(el('small','查询 / 工具调用'),el('code',s.evidence_ref));
+  if(s.verdict==='conflict'||!['completed','disabled','not_applicable'].includes(s.review_status))line.className='bad';
+ }else{
+  const usage=s.invoked===false?'未调用':s.usage?.total_tokens==null?'用量未记':s.usage.total_tokens+' Token';
+  line.append(el('p',['复核模型',s.model,s.status,usage,s.elapsed_ms==null?'':s.elapsed_ms+' ms'].filter(Boolean).join(' · ')));
+ }
+ parent.append(line);
+}
 function inspect(row){
  current=row.query_trace_id;
  for(const b of $('activity').children)b.setAttribute('aria-current',String(b.dataset.trace===current));
@@ -179,6 +195,7 @@ function inspect(row){
   const values=Object.entries(s).filter(([k,v])=>!['name','status','elapsed_ms'].includes(k)&&v!=null&&v.length!==0);
   if(values.length)raw.append(el('p',values.map(([k,v])=>k+' = '+(typeof v==='object'?JSON.stringify(v):v)).join(' · ')));
   details.append(raw);
+  showReview(panel,s);
   if(!stages[s.name])continue;
   const stage=s.planner==='proposal'?'生成调查计划':stages[s.name];
   const title=[stage,actions[s.action],toolName(s.tool),s.status].filter(Boolean).join(' · ');
@@ -226,6 +243,7 @@ function detail(box,item){
    const name={plan:'计划请求',confirm:'确认请求',query:'查询'}[r.kind]||r.kind||'请求';
    part.append(el('p',name+' · '+(r.query_trace_id||'Trace 未记')));
    for(const s of r.steps){
+    showReview(part,s);
     if(s.stage==='model.select')part.append(el('div','模型建议 · '+(s.goals||[]).map(toolName).join(' → ')+' · reference '+(s.reference??'未记')));
     if(s.stage==='tool'){
      part.append(el('div','实际调用 · '+toolName(s.tool)+' · '+(s.result||s.result_state||s.status)),
@@ -334,6 +352,8 @@ async function run(body){
    $('resume').hidden=!(m.can_resume&&session);
    if(!$('resume').hidden)$('resume').textContent='继续补查 · '+(reply.meta.pending_tools||[]).map(toolName).join('、');
    show('result',reply.summary||reply.message||'无结果');
+   const check=reply.meta?.review;
+   if(check&&check.status!=='not_applicable')showReview($('result'),{...check,name:'specialist',review_status:check.status});
    review(data,body.request_text);
    if(body.request_text&&data.status!=='clarify')$('question').value='';
    show('extra',data.status==='confirmation_required'?'确认后才会读取业务证据。':JSON.stringify(data,null,2));$('topics').replaceChildren();

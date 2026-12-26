@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import asyncio
+from concurrent.futures import ThreadPoolExecutor
+from contextvars import copy_context
+import re
 from dataclasses import dataclass
 from math import isfinite
 from time import monotonic
@@ -11,7 +14,11 @@ from typing import Awaitable, Callable, Mapping
 
 from app.core.models import ToolResponse
 from app.core.tool_registry import ToolRegistry
+from models import ModelGateway, ModelTimeoutError
 from models.usage import model_label
+from .ops_answer import answer_facts
+from .ops_projection import result_facts
+from .ops_prompts import prompt
 from .observation_queries import GENERATED, LATEST, LEARNING, MEMBER, PASSAGES, SENT
 from .ops_routing import DIAGNOSTICS, SEND, WAVE, WHY, QueryTurn
 from .ops_trace import step
@@ -37,6 +44,38 @@ class ReviewTask:
     model: str
     deadline: float
     token_budget: int
+    facts: Mapping
+    claim: Mapping
+    source: str | None
+    scope_ref: str | None
+
+
+@dataclass(frozen=True, slots=True)
+class ReviewPolicy:
+    """仅宿主注入。计数器必须匹配所选模型及其聊天模板，预算含输入和输出。"""
+    gateway: ModelGateway
+    count_tokens: Callable[[list], int]
+    token_budget: int
+    timeout: float
+
+
+_SINGLE = "SingleIntersectionAgent"
+_VERDICTS = ("consistent", "insufficient", "conflict")
+# 独立限制同步推理并发。超时不等待底层套接字退出，也不让迟到的返回值修改已交付的步骤。
+_WORKERS = ThreadPoolExecutor(max_workers=4, thread_name_prefix="ops-review")
+
+
+def _facts(values):
+    fields = {}
+    if "program" in values:
+        fields["program"] = int(values["program"])
+    if "greens" in values:
+        fields["greens"] = tuple(values["greens"])
+    return MappingProxyType(fields)
+
+
+class _Stopped(Exception):
+    """可向宿主报告的固定停查原因。"""
 
 
 class Specialists:
@@ -57,46 +96,165 @@ class Specialists:
         self._reviewers[role] = (allowed, model, handler)
 
     async def review(self, role: str, turn: QueryTurn, reply: dict, *, deadline: float, token_budget: int):
-        """turn 和 reply 由宿主提供。预算来自本轮剩余额度，不接收专家自报的引用或参数。"""
+        """按实际调用号定位唯一成功步骤，支持原有宿主手动复核契约。"""
         if role not in self._reviewers:
             return ToolResponse.error("未注册该专家。", meta={"error": "unavailable"})
         allowed, model, handler = self._reviewers[role]
-        name = turn.tool
-        approved = next((s for s in (turn.confirmed or {}).get("steps", ()) if s["tool"] == name), None)
-        trace = reply.get("meta", {}).get("trace", {})
-        event = next((s for s in trace.get("steps", ()) if s["name"] == "tool" and s["tool"] == name), {})
-        if (turn.route.get("mode") != "confirmed" or turn.approved_until is None
-                or not approved or name not in allowed or name not in self._registry
-                or not turn.trace_id or trace.get("query_trace_id") != turn.trace_id
-                or not event.get("tool_call_id") or event.get("status") != "ok"
-                or reply.get("status") != "ok" or not event.get("result_status")
-                or event["result_status"] != (reply.get("data") or {}).get("status")
-                or not approved["arguments"].get("cross_id")
-                or event.get("arguments") != turn.arguments
-                or any(turn.arguments.get(k) != v for k, v in approved["arguments"].items())):
-            return ToolResponse.error("仅能复核本次已确认的单口查证结果。", meta={"error": "scope"})
-        ref = f"{turn.trace_id}/{event['tool_call_id']}"
-        deadline = min(deadline, turn.approved_until)
-        # 保留前序工具已绑定的同批筛选条件。Trace 缺少必要参数时不发起复核。
-        args = {k: tuple(v) if isinstance(v, list) else v for k, v in turn.arguments.items()}
-        task = ReviewTask(role, ROLES[role][0], name, MappingProxyType(args), event["result_status"],
-                          ref, model, deadline, token_budget)
-        with step("specialist", role=role, model=model, tool=name, evidence_ref=ref) as log:
+        with step("specialist", role=role, model=model, tool=turn.tool) as log:
             try:
-                if type(token_budget) is not int or token_budget < 1 or not isfinite(deadline):
-                    raise ValueError
-                remaining = deadline - monotonic()
+                if turn.tool not in allowed or turn.tool not in self._registry:
+                    raise _Stopped("scope")
+                task = _bind(role, model, turn, reply, deadline, token_budget)
+                log.update(evidence_ref=task.evidence_ref, scope_ref=task.scope_ref)
+                remaining = task.deadline - monotonic()
                 if remaining <= 0:
                     raise TimeoutError
                 async with asyncio.timeout(remaining):
                     verdict = await handler(task)
-                if monotonic() >= deadline:
+                if monotonic() >= task.deadline:
                     raise TimeoutError
-                if type(verdict) is not str or verdict not in ("consistent", "insufficient", "conflict"):
+                if type(verdict) is not str or verdict not in _VERDICTS:
                     raise ValueError
             except Exception as exc:
-                code = "timeout" if isinstance(exc, TimeoutError) else "failed"
-                log.update(status=code, error=type(exc).__name__)
+                code = ("timeout" if isinstance(exc, (TimeoutError, ModelTimeoutError)) else
+                        str(exc) if isinstance(exc, _Stopped) else "failed")
+                log.update(status={"scope": "rejected", "budget": "skipped", "expired": "rejected",
+                                   "timeout": "timeout"}.get(code, "failed"),
+                           review_status="unavailable" if code == "failed" else code)
                 return ToolResponse.error("专家未完成复核，保留原查询结果。", meta={"error": code})
-            log["verdict"] = verdict
-            return ToolResponse.ok("复核完成。", {"role": role, "verdict": verdict, "evidence_ref": ref})
+            log.update(verdict=verdict, review_status="completed")
+            return ToolResponse.ok("复核完成。", {"role": role, "verdict": verdict, "evidence_ref": task.evidence_ref})
+
+
+def _bind(role, model, turn, reply, deadline, token_budget):
+    name = turn.tool
+    trace = reply.get("meta", {}).get("trace", {})
+    approved = [s for s in (turn.confirmed or {}).get("steps", ()) if s["tool"] == name]
+    matches = [s for s in trace.get("steps", ()) if s["name"] == "tool"
+               and s.get("tool_call_id") == turn.tool_call_id]
+    data = reply.get("data") or {}
+    if (turn.route.get("mode") != "confirmed" or turn.approved_until is None
+            or not turn.trace_id or trace.get("query_trace_id") != turn.trace_id
+            or not re.fullmatch("[a-f0-9]{32}", turn.tool_call_id or "")
+            or len(approved) != 1 or len(matches) != 1 or not approved[0]["arguments"].get("cross_id")):
+        raise _Stopped("scope")
+    event = matches[0]
+    if (event.get("tool") != name or event.get("status") != "ok" or reply.get("status") != "ok"
+            or not event.get("result_status") or event["result_status"] != data.get("status")
+            or event.get("arguments") != turn.arguments
+            or any(turn.arguments.get(k) != v for k, v in approved[0]["arguments"].items())):
+        raise _Stopped("scope")
+    if type(token_budget) is not int or token_budget < 1 or not isfinite(deadline):
+        raise ValueError
+    source = None
+    facts = result_facts(data)
+    if name == GENERATED and data["status"] == "published":
+        # 复核只承认结果仓的 plan。混合发送或上报字段时，不猜测事实来源。
+        if (not isinstance(data.get("plan"), dict) or "sent" in data or "report" in data
+                or turn.arguments != approved[0]["arguments"]):
+            raise _Stopped("scope")
+        facts = result_facts({"plan": data["plan"]})
+        source = (data.get("sources") or {}).get("plan")
+        if (source != "result_warehouse" or event["sources"].get("plan") != source
+                or data.get("cross_id") != turn.arguments["cross_id"]
+                or not data.get("batch_id") or event.get("batch_id") != data["batch_id"]
+                or event.get("result_facts") != facts
+                or not facts.keys() >= {"program", "greens"}):
+            raise _Stopped("scope")
+    args = {k: tuple(v) if isinstance(v, list) else v for k, v in turn.arguments.items()}
+    return ReviewTask(role, ROLES[role][0], name, MappingProxyType(args), event["result_status"],
+                      f"{turn.trace_id}/{turn.tool_call_id}", model, min(deadline, turn.approved_until),
+                      token_budget, _facts(facts), _facts(answer_facts(reply["summary"])), source, turn.scope_ref)
+
+
+def _authorize(run):
+    from .ops_plan import build
+
+    if run.turn.approved_until is None or monotonic() >= run.turn.approved_until:
+        raise _Stopped("expired")
+    try:
+        # 以原主体重新获取只读范围，不以先前的摘要授予权限。
+        checked = build(run.host, run.plan["request"])
+    except (ValueError, TypeError, KeyError, OverflowError):
+        raise _Stopped("scope") from None
+    if (checked != run.plan or checked != run.turn.confirmed
+            or checked["request"].get("scope_ref") != run.turn.scope_ref):
+        raise _Stopped("scope")
+
+
+async def _judge(policy, run, task):
+    instructions = prompt("single_review")
+    payload = {"facts": dict(task.facts), "claim": dict(task.claim)}
+    call = dict(invoked=False, network_attempted=False)
+
+    def invoke():
+        used = policy.count_tokens(run.messages(instructions, payload))
+        if type(used) is not int or not 0 < used < task.token_budget:
+            raise _Stopped("budget")
+        # 等待线程、计算模板长度期间也可能撤权。在发起推理前使用原请求上下文核验。
+        _authorize(run)
+        return run.invoke(policy.gateway, instructions, payload, call, deadline=task.deadline,
+                          max_tokens=min(64, task.token_budget - used))
+
+    with step("model.review", degradation="use_tool_result") as event:
+        try:
+            future = _WORKERS.submit(copy_context().run, invoke)
+            result = await asyncio.wrap_future(future)
+        except asyncio.CancelledError:
+            event.update(status="timeout", error="TimeoutError")
+            raise
+        finally:
+            event.update(call)
+        if (not isinstance(result, dict) or set(result) != {"verdict"}
+                or result["verdict"] not in _VERDICTS):
+            event["action_error"] = "invalid_object"
+            raise _Stopped("invalid")
+        usage = call.get("usage") or {}
+        if max(usage.get("total_tokens", 0),
+               usage.get("prompt_tokens", 0) + usage.get("completion_tokens", 0)) > task.token_budget:
+            raise _Stopped("budget")
+        event["degradation"] = None
+    # 外部目录也可能失联，复查不能阻塞事件循环或延长授权。
+    await asyncio.wrap_future(_WORKERS.submit(copy_context().run, _authorize, run))
+    return result["verdict"]
+
+
+def review_latest(policy: ReviewPolicy, run, reply, trace):
+    """同步 HTTP 入口每次认领至多委派一次。复核信息独立返回，不回写工具答案。"""
+    def skip(reason):
+        with step("specialist", role=_SINGLE, tool=GENERATED, status="skipped", review_status=reason):
+            return {"status": reason}
+
+    if (len(run.steps) != 1 or run.steps[0]["tool"] != GENERATED
+            or not run.plan.get("cross_id") or (reply.get("data") or {}).get("status") != "published"):
+        return skip("not_applicable")
+    if not run.turn.approved_until or monotonic() >= run.turn.approved_until:
+        return skip("expired")
+    if (type(policy.token_budget) is not int or policy.token_budget <= 0
+            or type(policy.timeout) not in (int, float) or not isfinite(policy.timeout)
+            or policy.timeout <= 0 or run.deadline <= monotonic()):
+        return skip("budget")
+    if not policy.gateway or not policy.gateway.enabled or model_label(policy.gateway.model) == "unknown":
+        return skip("unavailable")
+
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        pass
+    else:
+        return skip("unavailable")  # 同步宿主不嵌套启动事件循环。
+
+    async def judge(task):
+        return await _judge(policy, run, task)
+
+    specialists = Specialists(run.host.registry)
+    specialists.register(_SINGLE, tools=[GENERATED], model=policy.gateway.model, handler=judge)
+    bound = {**reply, "meta": {"trace": trace}}
+    result = asyncio.run(specialists.review(
+        _SINGLE, run.turn, bound, deadline=min(run.deadline, monotonic() + policy.timeout),
+        token_budget=policy.token_budget,
+    ))
+    if result.status != "ok":
+        error = result.meta["error"]
+        return {"status": "unavailable" if error == "failed" else error}
+    return {"status": "completed", **result.data}

@@ -50,6 +50,10 @@ def _identifier(value):
 
 
 def _step_summary(event):
+    if event["name"] in ("specialist", "model.review"):
+        safe = _step(event)
+        safe["name"] = safe.pop("stage")
+        return safe
     row = {k: event[k] for k in STEP_FIELDS if k in event and isinstance(event[k], (str, int, float, type(None)))}
     for key in ("error", "action_error"):
         if row.get(key) not in _FAILURES:
@@ -137,7 +141,9 @@ class OpsMonitor:
             calls=usage.get("calls"), tokens=usage.get("total_tokens"),
             known_tokens=usage.get("known_total_tokens", usage.get("total_tokens")),
             degraded=final.get("completion") == "partial" or any(
-                s["status"] in ("skipped", "failed", "timeout") or s.get("degradation") for s in steps
+                s["status"] in ("skipped", "failed", "timeout") or s.get("degradation")
+                or (s["name"] == "specialist" and s["status"] == "rejected")
+                for s in steps if s.get("review_status") not in ("disabled", "not_applicable")
             ),
             steps=steps,
         )

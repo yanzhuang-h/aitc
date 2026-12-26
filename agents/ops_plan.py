@@ -406,6 +406,8 @@ def build(host, request):
     contracts = [(name, specs[name].parameters, specs[name].description) for name in goals]
     fingerprint = sha256(json.dumps(contracts, sort_keys=True).encode()).hexdigest()
     notices = ["整个归档，涉及全部路口"] if args.get("all_roads") else []
+    if goals == [GENERATED] and road and host.review is not None:
+        notices.append("确认后可由单口专家核对本次入仓方案号与阶段秒数，不增加业务查询。")
     if road and not roads[road]:
         notices.append("目录已核实编号，未提供路口名称。")
     if request.get("reported_update") is not None:

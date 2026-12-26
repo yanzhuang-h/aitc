@@ -22,7 +22,7 @@ files_checked.shadow.state files_checked.trace.state needed~ platform_reported_g
 rounds.1.batch_id send_association send_records_total sent sent.0.at sent.0.batch_id sent.0.greens sent.0.program
 sent.0.records sent.0.source_override sent.1.greens sent_timing_matches_published sources.candidate sources.decision
 """.split())
-STAGES = {"model.select", "model.summary", "model.plan", "tool", "approval", "route", "return",
+STAGES = {"model.select", "model.summary", "model.review", "model.plan", "tool", "approval", "route", "return",
           "archive_lookup", "proposal", "specialist", "learning.evidence", "flow_lookup",
           "batch_link", "candidate_replay", "batch_replay_check"}
 RESULTS = set(("ok failed skipped timeout error partial sent located matched included excluded unknown "
@@ -154,7 +154,7 @@ def result_facts(data):
             out["program"] = number
     greens = plan.get("greens")
     if isinstance(greens, list) and 1 <= len(greens) <= 10 and all(type(i) is int and 0 <= i < 86400 for i in greens):
-        out["greens"] = greens
+        out["greens"] = greens.copy()
     return out
 
 
@@ -175,6 +175,18 @@ def _step(item):
     if status in ("timeout", "failed", "rejected", "skipped"):
         failure = item.get("failure_type") or item.get("action_error") or item.get("error")
         out["failure_type"] = _choice(failure, _FAILURES) or _choice(result, _FAILURES) or status
+    if name == "specialist":
+        # 父步骤只关联证据和复核结论，用量由子步骤 model.review 记录。
+        out.update(role=_choice(item.get("role"), ("SingleIntersectionAgent",)),
+                   tool=_choice(item.get("tool"), ("query_latest_plan",)),
+                   evidence_ref=_match(item.get("evidence_ref"), r"[a-f0-9]{32}/[a-f0-9]{32}"),
+                   scope_ref=_match(item.get("scope_ref"), r"[a-f0-9]{64}"),
+                   review_status=_choice(item.get("review_status"), (
+                       "completed", "disabled", "not_applicable", "scope", "budget",
+                       "unavailable", "timeout", "invalid", "expired")))
+        if status == "ok" and out["review_status"] == "completed":
+            out["verdict"] = _choice(item.get("verdict"), ("consistent", "insufficient", "conflict"))
+        return out
     if tool := _choice(item.get("tool"), DIAGNOSTICS):
         out["tool"] = tool
     for key in ("goals", "excluded", "conditional"):

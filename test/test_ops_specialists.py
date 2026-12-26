@@ -115,7 +115,13 @@ class ReviewTests(unittest.IsolatedAsyncioTestCase):
         self.register()
         result = await self.review(turn, reply)
         self.assertEqual(result.data["verdict"], "consistent")
-        self.assertEqual(self.calls[0].result_status, "published")
+        task, = self.calls
+        self.assertEqual(task.result_status, "published")
+        self.assertEqual(task.facts, {"program": 3, "greens": (28, 53)})
+        self.assertEqual(task.claim, task.facts)
+        self.assertEqual(task.source, "result_warehouse")
+        with self.assertRaises(TypeError):
+            task.facts["program"] = 7
         self.assertLessEqual(self.calls[0].deadline, turn.approved_until)
         with patch("agents.ops_specialists.monotonic", return_value=turn.approved_until):
             self.assertEqual((await self.review(turn, reply)).meta["error"], "timeout")

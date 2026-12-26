@@ -189,8 +189,9 @@ def _clarify(message):
 
 class OpsAgent:
     def __init__(self, gateway=None, backup=None, registry=None, *, breakers=None, query_service=None,
-                 planning=True, roads=None, ops_backend=None):
+                 planning=True, roads=None, ops_backend=None, review=None):
         self.planning = planning
+        self.review = review
         self._execution = "custom" if registry is not None else "backend" if ops_backend is not None else "local"
         if ops_backend is not None and (registry is not None or not planning):
             raise ValueError("后端模式不能叠加自定义注册表或旧评测路由")
@@ -212,7 +213,7 @@ class OpsAgent:
                 turn = QueryTurn()
             turn.trace_id = trace["query_trace_id"]
             if self.planning:
-                result = self._dispatch(body, known, previous or {}, turn)
+                result = self._dispatch(body, known, previous or {}, turn, trace)
                 args, name = turn.arguments, turn.tool
             else:
                 # 仅用于重现旧版离线评测，不从请求体读取开关。
@@ -258,7 +259,7 @@ class OpsAgent:
             result.setdefault("meta", {})["trace"] = trace
         return result
 
-    def _dispatch(self, body, known, previous, turn):
+    def _dispatch(self, body, known, previous, turn, trace):
         mode = "direct" if known else "confirmed" if turn.confirmed is not None else "plan"
         turn.route["mode"] = mode
         with step("route", mode=mode) as event:
@@ -287,13 +288,22 @@ class OpsAgent:
                 return _clarify("工具、权限或路口范围已变化，请重新提交查询并确认。")
             check["goals"] = plan["request"]["goals"]
             check["bound_steps"] = bound_steps(plan["steps"])
-        return _Investigation(self, turn).run_plan(plan)
+        investigation = _Investigation(self, turn)
+        result = investigation.run_plan(plan)
+        if self.review is not None:
+            from .ops_specialists import review_latest
+            result["meta"]["review"] = review_latest(self.review, investigation, result, trace)
+        elif plan["request"]["goals"] == [ops_plan.GENERATED]:
+            with step("specialist", role="SingleIntersectionAgent", tool=ops_plan.GENERATED,
+                      status="skipped", review_status="disabled"):
+                pass
+        return result
 
     def _execute(self, name, args, turn, *, call_id=None):
         if name not in DIAGNOSTICS:
             raise ValueError("仅支持只读诊断工具")
         # 工具选择可能改变查询时间，保存实际参数供会话追问使用。
-        turn.tool, turn.arguments = name, dict(args)
+        turn.tool, turn.arguments, turn.tool_call_id = name, dict(args), call_id
         with step("tool", tool=name, arguments=dict(args), source="registry", execution=self._execution) as event:
             if call_id:
                 event["tool_call_id"] = call_id
@@ -330,25 +340,27 @@ class OpsAgent:
 class _Investigation:
     """有界循环运行上下文。只执行已认领的步骤，所有工具参数由宿主绑定。"""
 
-    def invoke(self, gateway, instructions, payload, event, *, extra_body=None):
+    @staticmethod
+    def messages(instructions, payload):
+        return [{"role": "system", "content": instructions},
+                {"role": "user", "content": json.dumps(payload, ensure_ascii=False)}]
+
+    def invoke(self, gateway, instructions, payload, event, *, extra_body=None, deadline=None, max_tokens=512):
         event["prompt_sha256"] = sha256(instructions.encode("utf-8")).hexdigest()
         event.update(invoked=False, network_attempted=False)
         if gateway is None:
             raise ModelDisabledError("未启用调查模型")
         event.update(model=model_label(gateway.model), provider=gateway.provider_name,
-                     role="primary" if gateway is self.host.gateway else "backup")
-        remaining = self.deadline - monotonic()
+                     role="backup" if gateway is self.host.backup else "primary")
+        remaining = (self.deadline if deadline is None else min(deadline, self.deadline)) - monotonic()
         if remaining <= 0:
             raise TimeoutError("调查超时")
         breakers = self.host.breakers if self.host.breakers is not None else shared_breakers()
         reply = breakers.invoke(
             gateway,
             ModelRequest(
-                messages=[
-                    {"role": "system", "content": instructions},
-                    {"role": "user", "content": json.dumps(payload, ensure_ascii=False)},
-                ],
-                temperature=0, max_tokens=512, max_retries=0, timeout_seconds=min(8, remaining),
+                messages=self.messages(instructions, payload),
+                temperature=0, max_tokens=max_tokens, max_retries=0, timeout_seconds=min(8, remaining),
                 extra_body=extra_body,
             ),
             event,

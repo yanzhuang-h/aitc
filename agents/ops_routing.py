@@ -25,6 +25,7 @@ class QueryTurn:
     scope_ref: str | None = None
     route: dict = field(default_factory=dict)
     tool: str | None = None
+    tool_call_id: str | None = None
     arguments: dict = field(default_factory=dict)
     resume: dict | None = None
     confirmed: dict | None = None

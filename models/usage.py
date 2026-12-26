@@ -6,6 +6,7 @@ from datetime import datetime, timedelta, timezone
 from hashlib import sha256
 import logging
 import re
+from threading import Lock
 from time import perf_counter
 from urllib.parse import urlsplit
 from uuid import uuid4
@@ -115,12 +116,26 @@ def model_stage(name, trace_step=None):
         return
     # 只读总控的模型步骤在同步调用后还会校验动作。旧接口和异步调用在发送线程直接记账。
     pending = [] if trace_step is not None else None
-    key = _stage.set((name, pending))
+    # 复核在工作线程中执行。Trace 结束后才收到的回执单独落账，不再改动已交付的 Trace。
+    lock = Lock()
+    closed = False
+
+    def collect(row):
+        with lock:
+            if not closed:
+                pending.append(row)
+                return
+        row["degradation"] = trace_step.get("degradation")
+        _save(run, row)
+
+    key = _stage.set((name, collect if pending is not None else None))
     try:
         yield
     finally:
         _stage.reset(key)
         if pending is not None:
+            with lock:
+                closed = True
             if not pending and trace_step.get("skipped"):
                 row = _event(run, name, 0)
                 row.update(status="skipped", completed_at=_now(), elapsed_ms=None,
@@ -174,7 +189,7 @@ def model_attempt(client, number):
     if not run:
         yield None
         return
-    name, pending = _stage.get() or ("model.invoke", None)
+    name, collect = _stage.get() or ("model.invoke", None)
     row = _event(run, name, number)
     row.update(provider=client.api_style, model=model_label(client.model),
                endpoint_id=endpoint_id(client), started_at=_now(), status="ok")
@@ -194,7 +209,7 @@ def model_attempt(client, number):
         raise
     finally:
         row.update(completed_at=_now(), elapsed_ms=round((perf_counter() - begin) * 1000, 3))
-        if pending is None:
+        if collect is None:
             _save(run, row)
         else:
-            pending.append(row)
+            collect(row)
