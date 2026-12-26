@@ -23,6 +23,8 @@ def prepare(parent, day):
     for name in ("export_daily.sh", "daily_export.py", "daily_sources.py", "daily_logs.py"):
         shutil.copyfile(daily_export.ROOT / "tools" / name, release / "tools" / name)
     (release / "app").mkdir()
+    (release / "infra").mkdir()
+    shutil.copyfile(daily_export.ROOT / "infra/send_evidence.py", release / "infra/send_evidence.py")
     for name in ("__init__.py", "config_store.py"):
         shutil.copyfile(daily_export.ROOT / "app" / name, release / "app" / name)
     (release / ".venv/bin").mkdir(parents=True)
