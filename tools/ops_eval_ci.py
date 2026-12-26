@@ -9,7 +9,7 @@ import re
 import sys
 from tempfile import NamedTemporaryFile
 
-SUITES = ("base", "loop", "multi", "dev", "holdout", "transfer")
+from tools.ops_eval_catalog import SUITES
 SCORES = ("http_ok", "intent", "arguments", "selection", "tools_ok", "evidence_available",
           "evidence_consistent", "authorized", "resilience", "passed", "unsupported_cause")
 ASSERTIONS = set("""
@@ -75,6 +75,7 @@ def _args(data):
 def _refs(sources):
     """只认业务文件名及行号。路径可能出现在审计字典的键上。"""
     names = set()
+
     def walk(obj):
         if isinstance(obj, dict):
             for key, value in obj.items():
@@ -87,7 +88,7 @@ def _refs(sources):
             base = obj.replace("\\", "/").rsplit("/", 1)[-1]
             if _match(base, r"(?:(?:flow_time_allocator_|decision_trace_)?\d{4}-\d\d-\d\d"
                             r"(?:_(?:send|flow|extend|queue|stage|trace|decision))?\.(?:txt|jsonl|json)"
-                            r"(?:#L[1-9]\d{0,11})?|result_warehouse)"):
+                            r"(?:#L[1-9]\d{0,11})?|server\.log|result_warehouse)"):
                 names.add(base)
     walk(sources)
     return sorted(names)[:24]
@@ -105,13 +106,15 @@ def _step(item):
     if name == "tool":
         out.update(tool_call_id=_id(item.get("tool_call_id")), arguments=_args(item.get("arguments") or {}),
                    evidence=_refs(item.get("sources")), batch_ref=_link(item.get("batch_id")),
-                   decision_trace_id=_id(item.get("decision_trace_id")))
+                   decision_trace_id=_id(item.get("decision_trace_id")),
+                   decision_ref=_link(item.get("decision_trace_id")))
     if tool in DIAGNOSTICS:
         out["tool"] = tool
     if name.startswith("model."):
         ref = item.get("reference")
         out.update(reference=ref if ref in {"new", "road", "cutoff", "round", "previous"} else None,
-                   usage=_usage(item.get("usage") or {}), prompt_sha256=_match(item.get("prompt_sha256"), "[0-9a-f]{64}"))
+                   usage=_usage(item.get("usage") or {}),
+                   prompt_sha256=_match(item.get("prompt_sha256"), "[0-9a-f]{64}"))
     if item.get("planned_from"):
         out["planned_from"] = _id(item["planned_from"])
     return out
@@ -126,7 +129,9 @@ def _version(report):
     def digest(v):
         return _match(v, "[a-f0-9]{64}")
     prompts = report["prompt_sha256"]
-    return dict(report_schema=_number(report["schema"]), code=_match(report["code"], "[a-f0-9]{40,64}"),
+    return dict(dataset_version=_match(report["dataset"].get("version"), r"ops-v[0-9]+"),
+                grading_version=_match(report["grading"].get("version"), r"ops-scores-v[0-9]+"),
+                report_schema=_number(report["schema"]), code=_match(report["code"], "[a-f0-9]{40,64}"),
                 working_diff_sha256=digest(report["working_diff_sha256"]),
                 dataset_sha256=digest(report["dataset"]["sha256"]), grading_sha256=digest(report["grading"]["sha256"]),
                 tools_sha256=digest(report["tools_sha256"]),
@@ -189,6 +194,9 @@ class Capture:
         if "trace" in raw:
             self.turn([raw["trace"]], {}, {})
         assertions = {k: v for k, v in raw.get("assertions", {}).items() if k in ASSERTIONS and type(v) is bool}
+        for k in ("http_ok", "intent_ok", "args_ok", "answered", "authorized", "evidence_ok", "multi_ok"):
+            if type(raw.get(k)) is bool:
+                assertions[k] = raw[k]
         self.rows[cid] = dict(id=cid, suite=name, turns=self.turns, assertions=assertions)
         self.turns = []
         self.state.update(completed=len(self.rows), last_case=cid)
@@ -202,6 +210,7 @@ class Capture:
                                     usage=_usage(row))
 
     def finish(self, report):
+        self.state.pop("suite", None)
         self.phase("assertions")
         cases = list(self.rows.values())
         failures = [c["id"] for c in cases if c["scores"]["passed"] is not True]
@@ -244,5 +253,18 @@ def recording(path):
         recorder.save(None)
 
 
+def console(lines):
+    """CI 日志只显示 unittest 的用例名与计数，堆栈和现场输出不离开进程。"""
+    for line in lines:
+        text = line.strip()
+        if re.fullmatch(r"(?:FAIL|ERROR): (?:test_\w+|setUpClass|tearDownClass) \([\w.]+\)", text):
+            print(text)
+        elif re.fullmatch(r"Ran \d+ tests? in [\d.]+s|(?:FAILED|OK)(?: \([a-zA-Z=0-9 ,]+\))?", text):
+            print(text)
+
+
 if __name__ == "__main__":
-    _write(Path(sys.argv[1]), _initial())
+    if sys.argv[1] == "--console":
+        console(sys.stdin)
+    else:
+        _write(Path(sys.argv[1]), _initial())

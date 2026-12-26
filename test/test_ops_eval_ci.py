@@ -1,4 +1,6 @@
 """只用小型伪造结果测试 CI 归档，不运行第二次矩阵。"""
+from contextlib import redirect_stdout
+from io import StringIO
 import json
 import os
 from pathlib import Path
@@ -32,7 +34,7 @@ class SummaryTests(unittest.TestCase):
         trace = dict(query_trace_id="1"*32, steps=[
             dict(name="model.select", status="ok", reference="cutoff", prompt_text="private-canary",
                  usage={"total_tokens": 123, "test-owner": "private-canary"}),
-            dict(name="tool", tool="query_latest_send", tool_call_id="2"*32,
+            dict(name="tool", decision_trace_id="test-owner", tool="query_latest_send", tool_call_id="2"*32,
                  arguments={"cross_id": "1927062", "date": "2026-09-17", "time": "10:00",
                             "batch_id": "private-canary", "owner": "test-owner"},
                  sources={"/srv/private-canary/2026-09-17_send.txt": {}, "token-secret": "model-raw"},
@@ -43,6 +45,14 @@ class SummaryTests(unittest.TestCase):
         observer.graded(dict(id="tool-001", scores={"passed": passed, "token-secret": False}, mode="mock",
                              tokens=None, missing_usage=1, latency_ms=9.5))
         observer.finish(self.report)
+
+    def test_console_filters_exceptions_and_raw_output(self):
+        output = StringIO()
+        with redirect_stdout(output):
+            ci.console(["FAIL: test_x (test_module.Case.test_x)", "Traceback /srv/private-canary",
+                        "model-raw", "FAIL: test_x (x) token-secret", "FAILED (failures=1)"])
+        self.assertEqual(output.getvalue().splitlines(),
+                         ["FAIL: test_x (test_module.Case.test_x)", "FAILED (failures=1)"])
 
     def test_pass_and_redaction(self):
         with ci.recording(self.file) as capture:
@@ -59,6 +69,7 @@ class SummaryTests(unittest.TestCase):
         self.assertEqual(tool["arguments"]["time"], "10:00")
         self.assertEqual(tool["tool_call_id"], "2"*32)
         self.assertIsNone(tool["decision_trace_id"])
+        self.assertTrue(tool["decision_ref"])
         self.assertEqual(tool["evidence"], ["2026-09-17_send.txt"])
 
     def test_assertion_preserves_case_and_propagates(self):

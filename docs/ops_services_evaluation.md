@@ -138,3 +138,41 @@ alpha 和 beta 仅用于真实模型，显式指定套件。现有题不再使�
 在断网测试目录先运行 CI 中的 compileall、pip check 和四组 unittest。通过数依次为 1375、242、9、44，失败、异常及跳过均为零。每组记录实际发现的测试 ID 与结果。对排序后的 (组名, ID) 紧凑 JSON 取 SHA-256 得到 `07152bf91d5dce59567a5760161c80dfc5e331d53790fda245aeac4dea6260dc`。主测试发现一次全矩阵用例，原临时目录未留存。清单及原始记录留在受控测试目录。
 
 对照控制链时按相同接收顺序、窗口、配置、经验、预测及随机种子分别回放，输入和输出按摘要复核。固定夹具与现场片段分开统计。缺少当时的配置修订、经验或预测依据时，只能对照同条件下的代码行为，不推断现场原决策。接收、结果发布、报文顺序与设备执行分开核验。
+
+## CI 失败定位
+
+默认 92 题仍由 `test_ops_experiments.ExperimentTests.test_offline_matrix_and_comparison` 运行一次。CI 在本次运行的空目录预置 `ops-ci.json`，只在主测试组传入文件位置和检出 SHA。评测器在原始执行点记录已完成数和轮次，完成评分后从内存投影，单元测试退出时再确定最终状态。未设置 AITC_OPS_CI_FILE 时不写 CI 文件。开发者在测试机的隔离检出目录可用下列命令定向复现。全套 CI 已包含该用例，无需叠加执行。
+
+~~~bash
+out=$(mktemp -d)
+export AITC_OPS_CI_FILE="$out/ops-ci.json"
+export AITC_OPS_CI_SHA=$(git rev-parse HEAD)
+python -m tools.ops_eval_ci "$AITC_OPS_CI_FILE"
+python -m unittest test.test_ops_experiments.ExperimentTests.test_offline_matrix_and_comparison
+~~~
+
+仅跑采集与专项测试可执行 `python -m unittest test.test_ops_eval_ci test.test_ops_send_fact`。无网络推理，无需设置真实模型凭据。
+
+| 状态 | 含义 |
+|---|---|
+| not_run | 已初始化，本次测试没有进入矩阵 |
+| interrupted | 仅有中断检查点。按 stage、suite、completed、last_case 和可用的异常类型定位。completed 是已返回的原始用例数，不能当成通过数 |
+| assertion_failed | 矩阵断言失败。完成报告后保留 failed_cases 和逐题断言。若是跨题一致性断言，失败题集合可以为空 |
+| passed | 原矩阵和对照断言均通过。其余 CI 步骤是否成功另查作业状态 |
+
+Actions 的 ops-ci 产物按运行及尝试编号区分，保留 14 天，只传单个白名单文件。按 run_id → cases.id → turns → requests.query_trace_id → steps 追到规划、确认、工具和证据。批次与会话用摘要关联，缺失原始标识、用量时保留空值。文件名只允许已知业务类型。控制台仅展示测试名称和统计，管道保留测试失败退出码。原始题面、模型原文和历史包均不随 CI 交付。
+
+### investigation-030 独立查证
+
+2026-12-22 旧版的 reference 只支持继承路口，无法表达保留原截止点。两个真实历史实验的第二轮工具都成功。首轮查询同一合成路口 1927062 的 FLOW，指定北京 2026-09-17 10:00，命中 09:59:52。下表中的 ID 只显示前八位。
+
+| 运行 | 二轮计划 → 确认 Trace | 实参 → 工具调用 | 发送证据及回答 |
+|---|---|---|---|
+| beta-first 20261222T133019Z-2fefb616a0 | 1d13dcff → 9875bb4a | road → query_latest_send(1927062)，bfffe4d3 | 第 3 行，10:00:01，8 号，62 秒。arguments、evidence、answer 均未通过 |
+| beta-release 20261222T133714Z-09949188b3 | 2059ab46 → 921a510c | cutoff → query_latest_send(1927062, 2026-09-17, 10:00)，1c2938f9 | 第 1 行，09:30:13，6 号，48 / 27 秒。三项通过 |
+
+历史主数据 a7dcc296、主评分 f6052cdb 和调查评分 c75121e3 一致。历史主成绩为首次 11/12 与已见回归 12/12。独立 audit 各按自身版本记录，e2cea492 为 11/12，550cac2a 为 12/12。两边都没有决策 Trace 或可核实的模型请求 ID。发送记录不能证明设备执行。
+
+新增模拟测试单独复用双轮 HTTP 会话、确认和归档。仅 road 且原截止条件有歧义时先补问。确认 cutoff 后分别断言工具入参的 10:00 与命中记录的 09:30:13。`tools/ops_send_fact.py` 的 send-program-v1 单独比对返回方案与答案。只将答案改为 8 号时，原 audit 可通过，单项复核必须拒绝。它不影响冻结题、旧分数或真实模型套件的授权开关。
+
+**回退**　若只需暂停归档，可在后续 PR 中撤回 CI 的初始化、变量、日志过滤和上传步骤。未传文件路径时原测试仍可执行。整体回退走单独的 revert PR，恢复本次改动前的评测工作流和测试文件。配置外置、运行数据及已有评测原件均无需回退。
