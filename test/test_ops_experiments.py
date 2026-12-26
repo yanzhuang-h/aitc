@@ -2,6 +2,7 @@
 from contextlib import redirect_stdout
 from io import StringIO
 import json
+import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
@@ -9,14 +10,19 @@ from unittest.mock import patch
 
 from agents.harness import AgentHarness
 from tools import ops_eval
+from tools.ops_eval_ci import recording
 from tools.eval_ops_planning import respects_plan
 
 
 class ExperimentTests(unittest.TestCase):
     def test_offline_matrix_and_comparison(self):
+        with recording(os.environ.get("AITC_OPS_CI_FILE")) as observer:
+            self._offline_matrix(observer)
+
+    def _offline_matrix(self, observer):
         out = Path(self.enterContext(TemporaryDirectory()))
         with redirect_stdout(StringIO()), patch("tools.eval_ops_planning.OpenAICompatibleLLMClient") as live:
-            path, report = ops_eval.run(out)
+            path, report = ops_eval.run(out, observer=observer)
             live.assert_not_called()
         self.assertEqual(json.loads((path / "report.json").read_bytes()), report)
         self.assertIn("逐题定位", (path / "report.md").read_text())

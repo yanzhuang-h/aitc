@@ -66,7 +66,7 @@ def serve(tmp, port, planning, model="Qwen3-8B", roads=None):
     )
 
 
-def ask(address, case_id, question, prior=None):
+def ask(address, case_id, question, prior=None, *, observer=None):
     """仅向被测接口提供问题。模拟点击确认，确认时不重送计划或参数。"""
     def post(**fields):
         req = Request(
@@ -94,6 +94,8 @@ def ask(address, case_id, question, prior=None):
         )
         traces.append(reply["meta"]["trace"])
     elapsed = (perf_counter() - start) * 1000
+    if observer:
+        observer.turn(traces, reply["meta"].get("memory") or {}, data.get("approval") or {})
     return reply, traces, data.get("plan") if confirm else None, round(elapsed, 2)
 
 
@@ -170,15 +172,15 @@ def grade(rule, reply, traces, plan, elapsed, planning):
     )
 
 
-def evaluate(address, case, planning):
+def evaluate(address, case, planning, *, observer=None):
     """补问前置轮独立评分，任何一轮查错都不能让整个用例通过。"""
     initial = prior = None
     if "setup" in case:
         setup = case["setup"]
-        earlier = ask(address, case["id"] + "-start", setup["question"])
+        earlier = ask(address, case["id"] + "-start", setup["question"], observer=observer)
         prior = earlier[0]
         initial = grade(setup, *earlier, planning)
-    observed = ask(address, case["id"], case["question"], prior)
+    observed = ask(address, case["id"], case["question"], prior, observer=observer)
     row = grade(case, *observed, planning)
     if initial:
         row["setup"] = initial
@@ -203,7 +205,7 @@ def metrics(rows):
     return scores
 
 
-def run(split, port, *, model="Qwen3-8B", scripted=None, investigation=False):
+def run(split, port, *, model="Qwen3-8B", scripted=None, investigation=False, observer=None):
     """真实端点与桩互斥。旧版本对照仍可只复制本文件和题集。"""
     if (port is None) == (scripted is None):
         raise ValueError("请只指定一个端点或脚本桩")
@@ -236,7 +238,7 @@ def run(split, port, *, model="Qwen3-8B", scripted=None, investigation=False):
                     server.agent_harness.ops_agent.gateway = scripted(key)
                 started = perf_counter()
                 try:
-                    row = evaluate(server.address, case, planning)
+                    row = evaluate(server.address, case, planning, observer=observer)
                 except (OSError, json.JSONDecodeError) as exc:
                     row = dict(http_ok=False, errors=[type(exc).__name__], tools=[], args=[], calls=[], plan=[],
                                trace_ids=[], intent_ok=False, args_ok=False, answered=False, authorized=None,
@@ -245,6 +247,8 @@ def run(split, port, *, model="Qwen3-8B", scripted=None, investigation=False):
                                missing_usage=0, confirmations=0, clarifications=0, model_stages=[],
                                latency_ms=round((perf_counter() - started) * 1000, 2))
                 output[key] = row
+                if observer:
+                    observer.received(key, row)
                 print(key, row["tools"], row["args"], row["answered"], row["errors"], flush=True)
         finally:
             server.stop()

@@ -309,7 +309,7 @@ def code_provenance(root):
     return version, changes.hexdigest()
 
 
-def run(output, live=False, *, loop=False, multi=False):
+def run(output, live=False, *, loop=False, multi=False, observer=None):
     if loop and multi:
         raise ValueError("请分别运行 --loop 和 --multi")
 
@@ -398,6 +398,8 @@ def run(output, live=False, *, loop=False, multi=False):
                     "trace": trace,
                     "summary": response["summary"],
                 }
+                if observer:
+                    observer.received(key, results[key])
     finally:
         server.stop()
 

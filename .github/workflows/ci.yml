@@ -14,6 +14,15 @@ jobs:
       - name: 检出代码
         uses: actions/checkout@v4
 
+      - name: 初始化本次离线评测状态
+        id: matrix
+        env:
+          AITC_OPS_CI_SHA: ${{ github.sha }}
+        run: |
+          file="$(mktemp -d "$RUNNER_TEMP/ops-ci.XXXXXXXX")/ops-ci.json"
+          python3 -m tools.ops_eval_ci "$file"
+          echo "file=$file" >> "$GITHUB_OUTPUT"
+
       - name: 安装 Python
         uses: actions/setup-python@v5
         with:
@@ -30,6 +39,9 @@ jobs:
         run: python -m pip check
 
       - name: 单元测试
+        env:
+          AITC_OPS_CI_FILE: ${{ steps.matrix.outputs.file }}
+          AITC_OPS_CI_SHA: ${{ github.sha }}
         run: python -m unittest discover -s test -p "test_*.py"
 
       - name: 经验模块回归测试
@@ -40,3 +52,12 @@ jobs:
 
       - name: 全局处理器回归测试
         run: python -m unittest discover -s lib/control_functions/global_processors/tests -p "test_*.py"
+
+      - name: 保存本次离线评测的脱敏摘要
+        if: always() && steps.matrix.outputs.file != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: ops-ci-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ steps.matrix.outputs.file }}
+          retention-days: 14
+          if-no-files-found: error

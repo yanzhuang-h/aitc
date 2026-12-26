@@ -231,10 +231,12 @@ def _provenance(suites, live, model, revision):
     )
 
 
-def run(output, *, suite="all", port=None, model="Qwen3-8B", revision=None, previous=None, first_use=False):
+def run(output, *, suite="all", port=None, model="Qwen3-8B", revision=None, previous=None, first_use=False, observer=None):
     suites = GROUPS.get(suite, (suite,))
     live = port is not None
     investigation = suite in extra.SCENES
+    if observer and (suite != "all" or live):
+        raise ValueError("CI 只收集默认离线矩阵")
     if first_use and not investigation:
         raise ValueError("旧题均已见，不能再标记为首测")
     if investigation and not live:
@@ -265,6 +267,8 @@ def run(output, *, suite="all", port=None, model="Qwen3-8B", revision=None, prev
         # 先检查可比性，避免消耗模型预算后才发现基线不匹配。
         ids = {v["id"] for (name, _), v in data.items() if name in suites}
         compare(baseline, dict(report, outcomes=dict.fromkeys(ids)))
+    if observer:
+        observer.begin(run_id, report, data)
     directory = output / run_id
     raw_dir = directory / "raw"
     directory.mkdir(parents=True, mode=0o700)
@@ -276,13 +280,18 @@ def run(output, *, suite="all", port=None, model="Qwen3-8B", revision=None, prev
                                  "LANGSMITH_TRACING": "false", "LANGCHAIN_TRACING_V2": "false",
                                  "NO_PROXY": "127.0.0.1", "no_proxy": "127.0.0.1"}):
         for name in suites:
+            if observer:
+                observer.suite(name)
             if name in LEGACY:
-                raw = frozen.run(raw_dir, loop=name == "loop", multi=name == "multi")
+                raw = frozen.run(raw_dir, loop=name == "loop", multi=name == "multi", observer=observer)
                 original[name] = raw["dataset_sha256"]
             else:
-                raw = planning.run(name, port, model=model, scripted=None if live else _stub, investigation=investigation)
+                raw = planning.run(name, port, model=model, scripted=None if live else _stub,
+                                   investigation=investigation, observer=observer)
                 _save(raw_dir / (name+".json"), raw)
                 original[name] = raw["sha256"]
+            if observer:
+                observer.phase("score")
             for old, result in raw["cases"].items():
                 case = data[name, old]
                 row = _case(case, result, live)
@@ -290,6 +299,10 @@ def run(output, *, suite="all", port=None, model="Qwen3-8B", revision=None, prev
                     extra.score(case, result, row)
                     row["audit_failures"] = extra.audit(case, result)
                 rows.append(row)
+                if observer:
+                    observer.graded(row)
+    if observer:
+        observer.phase("report")
     if len(rows) != sum(k[0] in suites for k in data):
         raise ValueError("执行结果缺题")
     groups = {}
@@ -316,6 +329,8 @@ def run(output, *, suite="all", port=None, model="Qwen3-8B", revision=None, prev
     if investigation:
         markdown += f"\n逐步独立复核通过 {report['audit']['passed']}/{len(rows)}，明细见 audit_failures。\n"
     (directory / "report.md").write_text(markdown, encoding="utf-8")
+    if observer:
+        observer.finish(report)
     return directory, report
 
 
