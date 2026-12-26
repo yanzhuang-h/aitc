@@ -31,7 +31,16 @@ class ReplayIntegrationTest(unittest.TestCase):
                    AITC_MODEL_BASE_URL='https://example.invalid/v1',
                    AITC_MODEL_API_KEY='', AITC_LLM_API_KEY='', MODEL_API_KEY='', LLM_API_KEY='')
         with tempfile.TemporaryDirectory() as directory:
-            report = self.run_replay(Path(directory), env=env)
+            # 父进程与两个回放 worker 使用同一套可选依赖禁用条件。
+            root = Path(directory)
+            (root / "sitecustomize.py").write_text(
+                "import sys\n"
+                "for module in ('agents', 'models', 'mcp', 'langchain', 'langgraph', 'langfuse'):\n"
+                "    sys.modules[module] = None\n", encoding="utf-8",
+            )
+            env["PYTHONPATH"] = os.pathsep.join(filter(None, (directory, env.get("PYTHONPATH"))))
+            report = self.run_replay(root, env=env)
+            self.assertTrue(report["outputs_equal"])
         for mode in ('baseline', 'v2'):
             with self.subTest(mode=mode):
                 self.assertEqual(report[mode]['model_provider'], 'disabled')

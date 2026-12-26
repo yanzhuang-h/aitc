@@ -76,9 +76,19 @@ class ScopedDiagnostics:
     """Core 侧契约实现。由宿主绑定同一数据源的只读注册表与动态授权提供方。"""
 
     def __init__(self, registry: ToolRegistry, scope):
+        from jsonschema import Draft202012Validator
+
         self._registry, self.scope = registry, scope
+        self._validators = {
+            spec.name: Draft202012Validator(spec.parameters, format_checker=Draft202012Validator.FORMAT_CHECKER)
+            for spec in registry.all_specs()
+        }
 
     def invoke_scoped(self, name, arguments, *, expected_scope):
+        # 不能假设请求一定来自已经校验过参数的 Agent。
+        validator = self._validators.get(name)
+        if validator is None or not validator.is_valid(arguments):
+            raise ValueError("Core 查询参数不符合只读工具契约")
         scope = current_scope(self)
         if scope.ref != expected_scope or not scope.permits(name, arguments):
             raise PermissionError("Core 只读范围已变化")

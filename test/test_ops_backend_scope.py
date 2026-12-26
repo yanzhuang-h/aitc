@@ -14,6 +14,7 @@ from agents.ops_backend import ReadScope, ScopedDiagnostics
 from agents.ops_conversation import handle_conversation
 from agents.ops_memory import OpsMemory
 from agents.ops_routing import SEND, WHY
+from agents.tools import DataQueryTools
 from app.core.models import ToolResponse
 from app.core.tool_registry import ToolRegistry
 from models import ModelGateway
@@ -33,8 +34,8 @@ class BackendScopeTests(unittest.TestCase):
         self.store = OpsMemory(root / "ops.db", ttl_seconds=600)
         self.addCleanup(self.store.close)
         self.scope = ReadScope("core-demo", "rev-1", {ROAD: "演示路口"}, {GENERATED, PASSAGES, SEND, WHY})
-        self.core = Mock(spec=ToolRegistry)
-        self.core.invoke.return_value = ToolResponse.ok("查到结果", dict(ARGS, status="published")).to_dict()
+        self.core = DataQueryTools.register_diagnostics(ToolRegistry())
+        self.core.invoke = Mock(return_value=ToolResponse.ok("查到结果", dict(ARGS, status="published")).to_dict())
         self.provider = MockProvider()
         self.backend = ScopedDiagnostics(self.core, lambda: self.scope)
         self.agent = AgentHarness(ops_gateway=ModelGateway(self.provider), ops_backend=self.backend,
@@ -159,5 +160,7 @@ class BackendScopeTests(unittest.TestCase):
             replace(self.scope, tools={"green_wave.delete"})
         with self.assertRaises(ValueError):
             self.agent.ops_agent.registry.invoke(GENERATED, dict(ARGS, scope_ref=self.scope.ref))
+        with self.assertRaises(ValueError):
+            self.backend.invoke_scoped(GENERATED, dict(ARGS, path="other"), expected_scope=self.scope.ref)
         self.assertEqual(self.query(scope_ref=self.scope.ref)["data"]["status"], "clarify")
         self.core.invoke.assert_not_called()
