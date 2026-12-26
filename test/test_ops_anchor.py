@@ -6,7 +6,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock
 
-from agents.observation_queries import LEARNING, PASSAGES
+from agents.observation_queries import LEARNING, PASSAGES, SENT
 from agents.ops_agent import OpsAgent
 from agents.ops_conversation import handle_conversation
 from agents.ops_memory import OpsMemory
@@ -110,3 +110,61 @@ class AnchorTests(unittest.TestCase):
         last = self.step(self.step(result, AT + "仅过车", [PASSAGES]))
         followup = self.step(last, "同批配时依据呢", [WHY], reference="round")
         self.assertEqual(followup["data"]["status"], "clarify")
+
+    def test_previous_day_hit_and_its_reason_do_not_replace_requested_cutoff(self):
+        # 开发夹具与 030 不同。命中在前一日，最后一步查决策而非发送。
+        hit = dict(date=DAY, time="23:59:56", batch_id="prior", cross_id=ROAD)
+        self.backend.invoke.side_effect = [
+            response("sent", at=f"{DAY}T23:59:56+08:00", batch_id="prior"),
+            response("located", batch_id="prior"),
+        ]
+        plan = self.step(None, f"{ROAD} 截至 2026-11-26 00:02 最近发送并核对原因", [SENT, WHY])
+        self.backend.invoke.assert_not_called()
+        result = self.step(plan)
+        self.backend.invoke.assert_called_with(WHY, hit)
+        more = self.step(result, "同一截止点再查发送", [SENT], reference="cutoff")
+        self.assertEqual(more["data"]["status"], "confirmation_required")
+        self.assertEqual(more["data"]["plan"]["request"]["arguments"],
+                         dict(cross_id=ROAD, date="2026-11-26", time="00:02"))
+        self.assertEqual(self.backend.invoke.call_count, 2)
+
+    def test_out_of_scope_send_never_authorizes_followup(self):
+        for tool, at in [(SENT, "08:00:01"), (SEND, "08:01:00")]:
+            with self.subTest(tool=tool):
+                self.backend.invoke.reset_mock()
+                hit = f"{DAY}T{at}+08:00"
+                self.backend.invoke.side_effect = [
+                    response("sent", at=hit, batch_id="future") if tool == SENT else sent(hit),
+                    response("located", batch_id="future"),
+                ]
+                result = self.step(self.step(None, AT + "发送和原因", [tool, WHY]))
+                self.assertEqual(self.backend.invoke.call_count, 1)
+                self.assertEqual(result["status"], "error")
+                self.assertNotIn("future", str(result))
+                self.assertEqual(result["meta"]["trace"]["steps"][-2]["error"], "evidence_scope_mismatch")
+
+    def test_resuming_after_midnight_retains_cutoff_and_reconfirms_only_reason(self):
+        self.backend.invoke.side_effect = [
+            response("sent", at=f"{DAY}T23:59:56+08:00", batch_id="prior"),
+            ToolResponse.error("offline").to_dict(),
+            response("located", batch_id="prior"),
+        ]
+        plan = self.step(None, f"{ROAD} 截至 2026-11-26 00:02 最近发送并核对原因", [SENT, WHY])
+        partial = self.step(plan)
+        resume = self.step(partial, "继续", reference="continue")
+        self.assertEqual(self.backend.invoke.call_count, 2)
+        completed = self.step(resume)
+        self.assertEqual([call.args[0] for call in self.backend.invoke.call_args_list], [SENT, WHY, WHY])
+        self.backend.invoke.assert_called_with(WHY, dict(cross_id=ROAD, date=DAY, time="23:59:56", batch_id="prior"))
+        query = self.step(completed, "直到刚才的时间", [SENT], reference="cutoff")
+        self.assertEqual(query["data"]["plan"]["request"]["arguments"],
+                         dict(cross_id=ROAD, date="2026-11-26", time="00:02"))
+
+    def test_non_beijing_hit_cannot_be_sliced_into_a_different_round(self):
+        for hit in ("2026-11-25T16:00:01Z", 1795622401):
+            with self.subTest(hit=hit):
+                self.backend.invoke.reset_mock()
+                self.backend.invoke.side_effect = [response("sent", at=hit, batch_id="wrong")]
+                result = self.step(self.step(None, f"{ROAD} 截至 2026-11-26 00:02 最近发送并查因", [SENT, WHY]))
+                self.assertEqual(result["status"], "error")
+                self.backend.invoke.assert_called_once()

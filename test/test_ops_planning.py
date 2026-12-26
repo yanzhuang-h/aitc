@@ -414,3 +414,15 @@ class PlanningTests(unittest.TestCase):
                                  dict(cross_id=ROAD, date=DAY, time="08:00"))
                 props = self.calls[-1].extra_body["response_format"]["json_schema"]["schema"]["properties"]
                 self.assertNotIn("round", props["reference"]["enum"])
+
+    def test_model_removed_after_confirmation_retains_read_with_zero_calls(self):
+        plan = self.ask(AT + "查发送，必要时查原因", [SEND, WHY], conditional=[WHY])
+        self.agent.gateway = self.agent.backup = None
+        reply = self.reply(plan)
+        self.assertEqual([s["tool"] for s in self.tools(reply)], [SEND])
+        self.assertIn("21, 42", reply["summary"])
+        trace = reply["meta"]["trace"]
+        event, = [s for s in trace["steps"] if s["name"] == "model.summary"]
+        self.assertIs(event["invoked"], False)
+        self.assertEqual(trace["model_usage"]["calls"], 0)
+        self.assertEqual(reply["meta"]["pending_tools"], [WHY])

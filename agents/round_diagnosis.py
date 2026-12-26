@@ -19,6 +19,7 @@ from tools.check_online_learning import _time, matched_experience_seconds
 
 BJ = ZoneInfo("Asia/Shanghai")
 EMPTY_TABLE = sha256(b"{}").hexdigest()
+SEND_EVIDENCE_NOTE = "平台接收和信号机执行未核实，请核对平台回执和信号机阶段回读。"
 
 
 def _stamp(value):
@@ -218,6 +219,8 @@ def _bounds_note(decision):
             notes.append(f"{stages(check['zero_minimum_indexes'])}的绿时下限为 0 秒。")
     if decision.get("safety_status") == "partial":
         notes.append("安全校验仍为部分覆盖。")
+        if missing:
+            notes.append("请核对同期独立边界配置及其生效版本。")
     return "".join(notes)
 
 
@@ -896,7 +899,7 @@ def _send_text(records):
     for item in records:
         label = "本机写入完成" if item["clock"] == "socket_completed" else "发送日志记录"
         parts.append(f"{label} {item['at'][11:19]}，{item['program']} 号方案，{_phase_text(item['greens'])}")
-    return "；".join(parts) + "。" if parts else ""
+    return "；".join(parts) + "，" + SEND_EVIDENCE_NOTE if parts else ""
 
 
 def operator_summary(result):
@@ -928,7 +931,8 @@ def operator_summary(result):
         if result["send_association"] == "time_only":
             prefix += "发送仅按时间匹配，无法关联同批。"
         prefix += _send_text(result["sent"]) or scan_messages.get(result["files_checked"]["send"]["state"], "")
-        return prefix + green_wave_evidence.describe(result["green_wave"], result["files_checked"]["green_wave"]) + "信号机执行未核实。"
+        detail = green_wave_evidence.describe(result["green_wave"], result["files_checked"]["green_wave"])
+        return prefix + detail + ("" if result["sent"] else "信号机执行未核实。")
     if result["status"] in scan_messages:
         return prefix + scan_messages[result["status"]]
     if result["status"] == "missing_evidence":
@@ -947,10 +951,19 @@ def operator_summary(result):
     if decision.get("status") == "withheld":
         detail += "该轮暂停发布。"
     if result.get("sent"):
+        if result.get("send_association") == "time_only":
+            detail += "发送仅按时间匹配，无法关联同批。"
         detail += _send_text(result["sent"])
         same = result.get("sent_timing_matches_published")
         if same is not None:
             detail += "同批发送与发布一致。" if same else "同批发送与发布不一致，请核对方案号和各阶段时长。"
+    elif decision.get("status") == "published":
+        state = result["files_checked"]["send"]["state"]
+        if state == "no_match" and result.get("batch_id"):
+            detail += "已读取发送日志，未找到同批发送记录。"
+        else:
+            detail += scan_messages.get(state, "")
+        detail += "发送情况待核实，请核对该口同批发送日志和广播记录。"
     detail += _experience_note(result) + _bounds_note(decision) + _socket_note(result)
     detail += "".join(result.get("flow_input_evidence", {}).get("notes", []))
     explanation = "；".join(

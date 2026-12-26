@@ -39,6 +39,13 @@ class RecallTests(unittest.TestCase):
             pass
         return self.store.recall("owner")["topics"]
 
+    def test_recalled_topic_keeps_scope_for_host_only(self):
+        source = self.save(dict(SEND, scope_ref="b" * 64))
+        topic, = self.compact()
+        self.assertNotIn("scope_ref", topic)
+        with self.store.query("owner", source=source) as session:
+            self.assertEqual(session.previous["scope_ref"], "b" * 64)
+
     def test_opt_in_scope_head_and_expiry(self):
         private = self.save(remember=False)
         ref = self.save()

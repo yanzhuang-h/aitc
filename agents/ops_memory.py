@@ -149,9 +149,10 @@ def _record(raw, head):
         if not linked_wave and clean.get("status") not in {"sent", "located", "published", "included", "excluded"}:
             clean.pop("batch_id", None)
     cutoff = raw.get("cutoff")
-    if (clean.get("tool") in ("query_latest_report", "query_latest_send") and clean.get("cross_id")
+    if (clean.get("tool") in ("query_latest_report", "query_latest_send", "diagnose_round",
+                              "query_round_green_wave", _LEARNING) and clean.get("cross_id")
             # 部分缺档仍有已确认的请求范围。只有上面核实的成功记录才可携带批次。
-            and clean.get("status") in ("latest", "sent", "no_match", "partial", "file_missing",
+            and clean.get("status") in ("latest", "sent", "located", "ok", "no_match", "partial", "file_missing",
                                         "missing_evidence", "read_failed", "parse_failed")
             and isinstance(cutoff, dict) and cutoff.keys() == {"date", "time"}
             and all(isinstance(v, str) and re.fullmatch(_FIELDS[k], v) for k, v in cutoff.items())):
@@ -219,10 +220,12 @@ def _scope(value):
     return sha256(value.encode()).digest()
 
 
-def _recall_topics(encoded):
+def _recall_topics(encoded, *, internal=False):
     """跨会话仅传递已整理的单口定位条件，排除补问、歧义、原始行号和历史结论。"""
     keys = ("tool", "cross_id", "date", "time", "send_time", "batch_id", "review_id", "kind",
             "query_trace_id", "source")
+    if internal:
+        keys += ("scope_ref",)  # 再次规划时校验来源和修订，不向客户端暴露内部摘要。
     for item in reversed(json.loads(encoded)):
         if item["unresolved"] or item.get("status") == "no_match" or not item.get("cross_id"):
             continue
@@ -448,7 +451,7 @@ class OpsMemory:
         if head != source["after_turn"]:
             raise MemoryConflict()
         if head == through:
-            for turn, item in _recall_topics(encoded):
+            for turn, item in _recall_topics(encoded, internal=True):
                 if turn == source["turn"]:
                     return item
         raise MemoryNotFound()

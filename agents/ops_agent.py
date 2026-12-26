@@ -10,8 +10,9 @@ from app.core.models import ToolResponse
 from app.core.tool_registry import ToolRegistry
 from datahub.flow_index import FLOW_ID
 from lib._local_json_store import unique_keys
-from models import ModelRequest, as_model_gateway
-from .observation_queries import SENT, PASSAGES, LEARNING
+from models import ModelDisabledError, ModelRequest, as_model_gateway
+from .observation_queries import LATEST, SENT, PASSAGES, LEARNING, _moment
+from .round_diagnosis import _stamp
 from .ops_routing import (
     DIAGNOSTICS, MERGED_FIELDS, SEND, WHY, WAVE, QueryTurn, linked_send_batch, missing_fields, tool_arguments, validate_request,
     verified_round,
@@ -130,12 +131,40 @@ def _trace_batch(data):
     return None
 
 
+def _business_time(value):
+    # 后续关联会从 ISO 文本中取北京时间日期和秒，拒绝非本地偏移、时间戳及截断时刻。
+    stamp = _stamp(value) if isinstance(value, str) else None
+    return stamp if stamp and value[:19] == stamp.isoformat()[:19] else None
+
+
 def _scope_conflict(name, args, data, *, confirmed):
-    # 本轮发送只能落在指定日期。最近发送按截止时刻搜索，允许命中更早日期。
+    # 最新命中可跨日，不能越过确认的截止点。工具返回值也须核验，尤其是外部 Core。
+    if name in (LATEST, SENT):
+        hit = data.get("report") if name == LATEST else data
+        if hit is not None and not isinstance(hit, dict):
+            return True
+        if hit and (hit.get("at") or data.get("status") in ("sent", "latest")):
+            at = _business_time(hit.get("at"))
+            cutoff = _moment(args.get("date"), args.get("time"))
+            if not at or (cutoff and at > cutoff):
+                return True
+            if name == LATEST and args.get("kind") and hit.get("kind") != args["kind"]:
+                return True
     if name == SEND:
+        window = args["date"] + "T" + args["time"]
+        scan = data.get("files_checked", {}).get("send", {})
         for row in data.get("sent", []):
-            # 旧直查接口只返回批次的摘要没有时间。确认式调查不能用这种摘要跨步关联。
-            if (confirmed or row.get("at")) and str(row.get("at"))[:10] != args["date"]:
+            if not confirmed and not row.get("at"):
+                continue  # 旧版直查摘要不含时刻。
+            stamp = _business_time(row.get("at"))
+            if not stamp:
+                return True
+            actual = stamp.isoformat()
+            # 保留相同批次按决策分钟查晚发的既有契约。不能跨日或忽略秒级条件。
+            late = (args.get("batch_id") and row.get("batch_id") == args["batch_id"]
+                    and len(args["time"]) == 5 and scan.get("linked_after_window") is True
+                    and actual[:10] == args["date"] and actual > window)
+            if not actual.startswith(window) and not late:
                 return True
     if args.get("cross_id") and data.get("cross_id") and str(data["cross_id"]) != str(args["cross_id"]):
         return True
@@ -303,9 +332,11 @@ class _Investigation:
 
     def invoke(self, gateway, instructions, payload, event, *, extra_body=None):
         event["prompt_sha256"] = sha256(instructions.encode("utf-8")).hexdigest()
+        event.update(invoked=False, network_attempted=False)
+        if gateway is None:
+            raise ModelDisabledError("未启用调查模型")
         event.update(model=model_label(gateway.model), provider=gateway.provider_name,
-                     role="primary" if gateway is self.host.gateway else "backup",
-                     invoked=False, network_attempted=False)
+                     role="primary" if gateway is self.host.gateway else "backup")
         remaining = self.deadline - monotonic()
         if remaining <= 0:
             raise TimeoutError("调查超时")
@@ -354,10 +385,11 @@ class _Investigation:
                 self.descriptions = {k: v for k, v in self.descriptions.items() if k in scope.tools}
                 if not self.descriptions:
                     raise ops_plan.Ask("当前没有获得 Core 只读工具授权。")
-                if previous.get("scope_ref") != scope.ref:
-                    previous = {}
-                if self.turn.pending_plan and self.turn.pending_plan.get("scope_ref") != scope.ref:
-                    self.turn.pending_plan = None
+            current = scope.ref if scope else None
+            if previous.get("scope_ref") != current:
+                previous = {}
+            if self.turn.pending_plan and self.turn.pending_plan.get("scope_ref") != current:
+                self.turn.pending_plan = None
         except ops_plan.Ask as error:
             return _clarify(str(error))
         for key in ("batch_id", "observation_id", "review_id"):
@@ -407,6 +439,9 @@ class _Investigation:
             return _clarify(str(error))
         except (ValueError, OverflowError):
             return _clarify("请核对查询条件和时间范围，未执行查询。")
+        if (proposal.reference == "continue" and previous.get("cutoff")
+                and previous.get("cross_id") == plan["cross_id"] and plan["request"]["arguments"].get("batch_id")):
+            plan["request"]["original_cutoff"] = previous["cutoff"]
         if proposal.reference == "continue" and LEARNING in proposal.goals:
             # 经验工具没有 time 参数。只有已证实批次与待补查范围一致，才单独保留其时刻。
             anchor = verified_round(previous)
@@ -425,6 +460,7 @@ class _Investigation:
         from .ops_runtime import evidence_agent
 
         self.plan = plan
+        self.turn.cutoff = plan["request"].get("original_cutoff")
         self.round_anchor = plan["request"].get("round_anchor")
         self.steps = plan["steps"]
         evidence_agent(tuple(self.descriptions.items())).invoke(
@@ -507,6 +543,8 @@ class _Investigation:
         elif status in ("ambiguous", "clarify"):
             self.stop_reason = status
         else:
+            if name == SENT and params.get("time"):
+                self.turn.cutoff = {k: params[k] for k in ("date", "time")}
             scope = dict(params)
             if _link_evidence(name, data, scope):
                 self.linked[name] = scope

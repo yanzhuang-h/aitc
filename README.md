@@ -9,6 +9,7 @@ HTTP Agent 与 MCP 工具服务各有入口。HTTP Agent 可以使用 Qwen 或 D
 MCP 工具服务直接使用 MCP SDK 2.3.0。运行和测试依赖统一在 `requirements.txt` 维护。
 
 - [三服务边界、专家接口与统一评测](docs/ops_services_evaluation.md) · 离线运行 `.venv/bin/python -m tools.ops_eval`
+- [只读调查与人工确认](docs/ops_investigation.md) · 核对跨日截止点、同批证据和缺项
 - [配置外置后的控制与评测基线](docs/ops_services_evaluation.md#配置外置后的基线)
 - [CI 脱敏产物与多轮失败定位](docs/ops_services_evaluation.md#ci-失败定位) · 复用单元测试内的 92 题，030 双轮专项另计
 - [总控提示词维护与回归](agents/ops_prompts.md) · [路口配时查证 Skill](agents/skills/aitc-timing-evidence/SKILL.md)
