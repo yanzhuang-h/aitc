@@ -251,7 +251,7 @@ def _learning(shared, day, runs, emit, gap, warn):
     # 取运行日实际使用的池，学习证据固定为前一来源日。
     pools = list(dict.fromkeys(run["pool"] for run in runs))
     results = []
-    absent = False
+    absent = 0
     daily = shared / "logs_data/experience_pool/daily" / day
     for pool in pools:
         inputs = []
@@ -259,7 +259,7 @@ def _learning(shared, day, runs, emit, gap, warn):
         report = root / "experience_pool/runs" / f"{day}.json"
         try:
             if not _checked(report).exists():
-                absent = True
+                absent += 1
                 continue
             if not _pool_idle(root):
                 gap("经验发布尚未完成，请稍后重试")
@@ -270,10 +270,16 @@ def _learning(shared, day, runs, emit, gap, warn):
             if data.get("source_date") != day:
                 gap(f"{day} 日更记录来源日不符")
                 continue
-            if status not in COMPLETED:
-                gap(f"{day} 日更状态异常")
             prefix = "" if not results else f"learning_pools/{len(results)}/"
             run_file = prefix + f"experience_pool/runs/{day}.json"
+            if status in ("skipped_missing_source_data", "waiting_complete_source_pair"):
+                # 有跳过记录但没有本次学习产物，避免把同名旧结果归到本次。
+                warn(f"{day} 日更未产出，仅影响学习核对，无需补交")
+                emit(report, run_file)
+                results.append(dict(pool=pool, run=run_file, status=status))
+                continue
+            if status not in COMPLETED:
+                gap(f"{day} 日更状态异常")
             inputs.append((report, run_file))
             row = dict(pool=pool, run=run_file, status=status if status in COMPLETED else "pending",
                        samples_as_of="collection_time")
@@ -314,8 +320,8 @@ def _learning(shared, day, runs, emit, gap, warn):
     disabled = runs and all(str(r["flags"].get("AITC_EXPERIENCE_POOL_ENABLED", "1")).lower()
                             in ("0", "no", "false", "off") for r in runs)
     # 日更只供学习核对。当批实际用过的经验仍由 _snapshot_files 严格校验。
-    if absent and not results and not disabled:
-        warn(f"缺少来源日 {day} 的日更记录，仅影响学习核对，无需补交")
+    if absent and not disabled:
+        warn(f"{absent} 个经验池缺少来源日 {day} 的日更记录，仅影响学习核对，无需补交")
     return results
 
 
