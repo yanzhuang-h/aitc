@@ -70,6 +70,33 @@ class UpgradeTests(TestCase):
         self.process.return_value = None
         return result
 
+    def test_bound_abnormal_shutdown_without_changing_run_metadata(self):
+        self.preview()
+        path = "server_logs/boot/run.json"
+        write(self.shared, path, {"stopped_ns": None})
+        self.switch()
+        self.assertIsNone(read(self.shared, path)["stopped_ns"])
+        self.assertGreater(read(self.shared, "server_logs/boot/stop_bound.json")["not_running_by_ns"], 0)
+
+    def test_legacy_first_poll_must_not_undo_a_newer_http_change(self):
+        env = {"NACOS_PASSWORD": "mock", "AITC_CONFIG_SYNC_TASKS": "floating_value"}
+        path = "lib/floating_value.json"
+        args = env, self.version, self.shared
+        with self.assertRaisesRegex(ValueError, "Nacos"):
+            upgrade._legacy_sync_guard(*args, upgrade._inventory(self.version))
+        write(self.version, "nacos_sync_state.json", {"floating-value": {
+            "revision": "v", "files": {path: upgrade._inventory(self.version)[path]}}})
+        upgrade._legacy_sync_guard(*args, upgrade._inventory(self.version))
+        write(self.version, path, [{"road": "A"}])
+        with self.assertRaisesRegex(ValueError, "Nacos"):
+            upgrade._legacy_sync_guard(*args, upgrade._inventory(self.version))
+
+    def test_existing_release_needs_valid_manifest_even_without_backfill(self):
+        write(self.shared, review.MANIFEST, {"runtime_path": str(self.shared / review.TABLE)})
+        write(self.shared, review.TABLE, {})
+        with self.assertRaisesRegex(ValueError, "指纹"):
+            review._target(self.version, self.shared)
+
     def test_install_restart_preserves_shared_and_never_reseeds_deletions(self):
         write(self.version, CODE, {"x": 1})
         self.preview()

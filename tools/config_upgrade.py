@@ -291,7 +291,14 @@ def _bound_interrupted_runs(shared):
     at = time.time_ns()
     for path in folder.glob("*/run.json"):
         marker = path.with_name("stop_bound.json")
-        if not marker.exists() and _read(path).get("stopped_ns") is None:
+        if marker.exists():
+            continue
+        try:
+            record = _read(path)
+        except (OSError, ValueError):
+            print("无法核实历史启动段，导出时需标注缺口", path.parent.name)
+            continue
+        if isinstance(record, dict) and record.get("stopped_ns") is None:
             _save(marker, {"not_running_by_ns": at})
 
 
