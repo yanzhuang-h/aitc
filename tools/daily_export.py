@@ -24,7 +24,7 @@ from tools import daily_logs, daily_sources
 ZONE = ZoneInfo("Asia/Shanghai")
 _PRIVATE = re.compile(
     rb'(?i)(?:authorization|access[_-]?token|api[_-]?key|password|cookie|private[_ -]key|'
-    rb'license[_-]?plate|plate(?:num|number|no)?|ycsb_cthphm)["\x27 ]*[:=]\s*(?!null\b|""|\[\])'
+    rb'license[_-]?plate|plate(?:num|number|no)?|ycsb_cthphm)["\x27 ]*[:=](?!\s*(?:null\b|""|\[\]))'
     rb'|-----BEGIN [A-Z ]*PRIVATE KEY|\bBearer\s+[a-z0-9._-]+'
 )
 _ALLOWED = {".json", ".jsonl", ".txt", ".log"}
