@@ -358,7 +358,10 @@ async function run(body){
    if(body.request_text&&data.status!=='clarify')$('question').value='';
    show('extra',data.status==='confirmation_required'?'确认后才会读取业务证据。':JSON.stringify(data,null,2));$('topics').replaceChildren();
    for(const t of data.topics||[]){
-    const b=el('button',[t.cross_id,t.date,t.time,t.batch_id,t.review_id,t.tool,'第'+t.from.turn+'轮'].filter(Boolean).join(' · '));
+    const cutoff=t.cutoff&&('截至 '+t.cutoff.date+' '+t.cutoff.time+' 北京时间');
+    const when=[t.date,t.time].filter(Boolean).join(' ');
+    const hit=when&&t.tool==='query_latest_send'?'命中 '+when:when;
+    const b=el('button',[t.cross_id,cutoff,hit,t.batch_id,t.review_id,t.tool,'第'+t.from.turn+'轮'].filter(Boolean).join(' · '));
     const del=el('button','遗忘来源会话');
     del.onclick=()=>{if(confirm('将删除该主题的整个来源会话和摘要，继续吗？'))run({memory:{delete:true,conversation_id:t.from.conversation_id,after_turn:t.from.after_turn}})};
     b.onclick=()=>{reset();source=t.from;show('result','已选择该主题，请输入追问。系统会重新查证。')};

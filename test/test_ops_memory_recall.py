@@ -46,6 +46,34 @@ class RecallTests(unittest.TestCase):
         with self.store.query("owner", source=source) as session:
             self.assertEqual(session.previous["scope_ref"], "b" * 64)
 
+    def test_rebuild_cutoff_topics_after_restart_rechecks_owner_without_restoring_approval(self):
+        report = dict(tool="query_latest_report", cross_id="1700035", status="latest", kind="flow")
+        cid = self.save(report | {"cutoff": dict(date="2026-11-25", time="08:03")})["conversation_id"]
+        for turn, day in enumerate(("2026-11-26", "2026-11-25"), 2):
+            with self.store.query("owner", cid, turn - 1) as session:
+                session.append(report | {"cutoff": dict(date=day, time="08:03")})
+        self.compact()
+        # 旧摘要将两个日期合成了同一主题，且未保存截止点。
+        stale = dict(report, turn=3, unresolved=False)
+        db = sqlite3.connect(self.db)
+        try:
+            db.execute("UPDATE digests SET version=1, topics=?", (json.dumps([stale]),))
+            db.commit()
+        finally:
+            db.close()
+        self.store = OpsMemory(self.db, ttl_seconds=60, clock=lambda: self.now)
+        ref = dict(conversation_id=cid, after_turn=3, turn=3)
+        self.assertEqual(self.store.recall("owner"), {"pending": True, "topics": []})
+        with self.assertRaises(MemoryNotFound), self.store.query("owner", source=ref):
+            self.fail()
+        topics = self.compact()
+        self.assertEqual([(t["from"]["turn"], t["cutoff"]["date"]) for t in topics],
+                         [(3, "2026-11-25"), (2, "2026-11-26")])
+        self.assertFalse(self.store.recall("stranger")["topics"])
+        with self.store.query("owner", source=ref) as session:
+            self.assertEqual(session.previous["cutoff"], dict(date="2026-11-25", time="08:03"))
+            self.assertIsNone(session.confirmed)
+
     def test_opt_in_scope_head_and_expiry(self):
         private = self.save(remember=False)
         ref = self.save()

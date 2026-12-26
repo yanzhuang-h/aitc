@@ -176,11 +176,12 @@ class OpsMemoryStoreTests(unittest.TestCase):
     def test_rule_change_requires_rebuilding_and_old_digest_cannot_override_progress(self):
         cid = self.append()
         self.assertTrue(self.store.compact_once())
-        with patch.object(ops_memory, "_VERSION", 2):
+        next_version = ops_memory._VERSION + 1
+        with patch.object(ops_memory, "_VERSION", next_version):
             self.assertEqual(self.store.digest(SCOPE, cid)["through_turn"], 0)
             self.assertTrue(self.store.compact_once())
             self.assertEqual(self.store.digest(SCOPE, cid)["through_turn"], 1)
-            self.assertEqual(self.store.digest(SCOPE, cid)["version"], 2)
+            self.assertEqual(self.store.digest(SCOPE, cid)["version"], next_version)
 
     def test_concurrent_update_or_delete_discards_old_summary(self):
         summarize = ops_memory._summarize

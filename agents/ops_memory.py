@@ -100,7 +100,7 @@ _FIELDS = {
 }
 # 仅保存 ASCII 结构字段，每轮上限 4096 字节，每次最多 128 KiB。
 _CHUNK = 32
-_VERSION = 1
+_VERSION = 2  # 旧摘要没有查询截止点。按现有进度机制从原轮次重建后才允许召回。
 _TOPICS = 16
 
 
@@ -189,8 +189,9 @@ def _record(raw, head):
 def _summarize(topics, rows):
     """同一主题保留最新证据引用。状态冲突并列，明确更正才撤换旧轮次。"""
     def key(item):
+        # 两个不同的截止点可能命中同一条发送，二者是不同的查证条件。
         return tuple(item.get(k) for k in (
-            "cross_id", "date", "time", "tool", "batch_id", "review_id", "kind", "observation_id", "status"
+            "cross_id", "date", "time", "cutoff", "tool", "batch_id", "review_id", "kind", "observation_id", "status"
         ))
 
     for number, encoded in rows:
@@ -199,7 +200,6 @@ def _summarize(topics, rows):
             continue  # 确认操作不能形成已核实的查询主题。
         item.pop("alternatives", None)
         item.pop("resume", None)
-        item.pop("cutoff", None)
         item.pop("round_anchor", None)  # 仅供当前会话续查，不随主题跨会话召回。
         item.pop("pending", None)  # 待补条件只供紧接着的一轮使用，不作为已核实的事实。
         item["turn"] = number
@@ -222,7 +222,7 @@ def _scope(value):
 
 def _recall_topics(encoded, *, internal=False):
     """跨会话仅传递已整理的单口定位条件，排除补问、歧义、原始行号和历史结论。"""
-    keys = ("tool", "cross_id", "date", "time", "send_time", "batch_id", "review_id", "kind",
+    keys = ("tool", "cross_id", "date", "time", "cutoff", "send_time", "batch_id", "review_id", "kind",
             "query_trace_id", "source")
     if internal:
         keys += ("scope_ref",)  # 再次规划时校验来源和修订，不向客户端暴露内部摘要。

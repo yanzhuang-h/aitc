@@ -391,6 +391,44 @@ class PlanningTests(unittest.TestCase):
                 self.assertEqual(self.ask(text, goals, latest(), reference=ref)["data"]["status"], "clarify")
         self.assertEqual(self.ask("同一截止时间", [SENT], reference="cutoff")["data"]["status"], "clarify")
 
+    def test_recalled_send_reconfirms_cutoff_and_reads_new_evidence(self):
+        self.script.append(dict(goals=[SENT]))
+        first = self.reply(self.post(dict(request_text=f"{ROAD} 截至 2026-11-26 08:00 最近发送",
+                                         memory=dict(new=True, remember=True))))
+        self.assertEqual(first["data"]["at"][:10], DAY)
+        self.assertTrue(self.server._ops_memory.compact_once())
+        topic, = self.post({"memory": {"recall": True}})["data"]["topics"]
+        cutoff = dict(date="2026-11-26", time="08:00")
+        self.assertEqual(topic["cutoff"], cutoff)
+        self.assertEqual(topic["date"], DAY)
+        self.assertEqual(topic["time"], first["data"]["at"][11:19])
+
+        def recheck(reference):
+            self.script.append(dict(goals=[SENT], reference=reference))
+            answer = self.post({"memory": {"new": True, "from": topic["from"]},
+                                "request_text": "截至当时最近发送的是哪套方案？"})
+            self.assertFalse(self.tools(answer))
+            return answer
+
+        self.assertEqual(recheck("road")["data"]["status"], "clarify")
+        plan = recheck("cutoff")
+        self.assertEqual(plan["data"]["status"], "confirmation_required")
+        self.assertNotEqual(self.ref(first)["conversation_id"], self.ref(plan)["conversation_id"])
+        args = dict(cross_id=ROAD, **cutoff)
+        self.assertEqual(plan["data"]["plan"]["steps"][0]["arguments"], args)
+        # 补入截止点前后各一条记录，验证复查既不会重用旧答案，也不会读成最新发送。
+        stamp = int(datetime(2026, 11, 26, 8, tzinfo=BJ).timestamp())
+        log = Path(os.environ["AITC_DIAGNOSTIC_LOG_DIR"]) / "2026-11-26_send.txt"
+        with log.open("w") as stream:
+            for offset, program in ((-1, 6), (1, 8)):
+                frame = dict(id=ROAD, programID=program, phase=[dict(duration=48), dict(duration=27)])
+                stream.write(json.dumps(dict(AITC_SYS_TS=stamp + offset, additional={"tlLogic": frame})) + "\n")
+        final = self.reply(plan)
+        tool, = self.tools(final)
+        self.assertEqual(tool["arguments"], args)
+        self.assertEqual(final["data"]["at"][:19], "2026-11-26T07:59:59")
+        self.assertEqual(str(final["data"]["plan"]["program"]), "6")
+
     def test_window_to_round_never_silently_narrows_to_a_second(self):
         for seconds in ("00", "20"):
             flow = self.reply(self.ask(f"{ROAD} {DAY} 08:00:{seconds} 起一分钟过车", [PASSAGES]))
