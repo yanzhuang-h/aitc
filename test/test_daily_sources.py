@@ -99,6 +99,7 @@ class DailySourcesTests(TestCase):
         self.assertEqual(self.collect()["boot_ids"], ["boot-1"])
         self.assertFalse(self.gaps)
         _write(root / "stop_bound.json", {"not_running_by_ns": self.start+1})
+        self.copied.clear()
         self.assertIn("stale", self.collect()["boot_ids"])
         self.assertTrue(any("停止上界" in gap for gap in self.gaps))
 
