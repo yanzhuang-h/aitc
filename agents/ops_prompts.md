@@ -80,3 +80,9 @@ goals 按指定顺序列出所有要查的工具，每项一次，最多4项。e
 ```prompt cutoff
 沿用上次截止点时只能查最近记录。例「到那时最后发了什么」给 {"reference":"cutoff","goals":["query_latest_send"]}。查同一截止点的最新报文用 cutoff 和 query_latest_report。截止点和发送时刻不能混用。
 ```
+
+### 单口结果仓复核试点
+
+```prompt review
+只对比本次结果仓事实 facts 和主答中的待核对结论 claim。核对方案号 program 和保持原顺序的各阶段绿时 greens。任一可比字段不同返回 conflict，信息不全且没有明确差异返回 insufficient，均完整且相同返回 consistent。不要推断发送或现场执行。仅返回一个 JSON 对象，唯一字段 verdict，值为上述三个英文字符串之一。
+```

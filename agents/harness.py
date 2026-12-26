@@ -62,6 +62,7 @@ class AgentHarness:
         ops_roads=None,
         ops_backend=None,
         ops_gateway=None,
+        ops_review=None,
     ) -> None:
         self.traffic_handlers = TrafficHandlers(signal_timing_tool, green_wave_service)
         self.symbolic_agent = symbolic_agent
@@ -84,7 +85,7 @@ class AgentHarness:
         self.ops_agent = OpsAgent(
             gateway, backup_gateway() if gateway is not None and gateway.enabled else None,
             query_service=query_service,
-            planning=ops_planning, roads=ops_roads, ops_backend=ops_backend,
+            planning=ops_planning, roads=ops_roads, ops_backend=ops_backend, review=ops_review,
         )
         self._register_intents()
 
