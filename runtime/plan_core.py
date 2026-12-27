@@ -1,4 +1,4 @@
-"""独立 Core 入口。可选回环只读桥在控制服务启动后独立装配。"""
+"""独立 Core 入口。可选回环只读桥独立装配。"""
 import argparse
 import logging
 import os
@@ -6,11 +6,15 @@ import signal
 import threading
 
 
-def serve(app, *, port=None, road=None, name=None):
+def start_read_bridge(app, *, port, road, name=None):
+    """只挂接宿主的查询服务。导入、绑定、授权失败均留在旁路线程。"""
     stopping = threading.Event()
 
     def adapter():
         try:
+            # 业务监听可能尚未 bind；不能让旁路先占业务端口。
+            if port in (app.tcp_server.port, app.http_server.port) or not port:
+                raise ValueError("试点需要独立的回环端口")
             from agents.observation_queries import GENERATED
             from agents.ops_backend import ReadScope
             from agents.plan_bridge import PlanBridge
@@ -29,21 +33,31 @@ def serve(app, *, port=None, road=None, name=None):
         except Exception:
             logging.warning("只读 MCP 不可用，Core 继续运行")
 
+    worker = threading.Thread(target=adapter, name="core-plan-read", daemon=True)
+    try:
+        worker.start()
+    except RuntimeError:
+        logging.warning("只读进程内适配器未启动")
+
+    def close():
+        stopping.set()
+        if worker.is_alive():
+            worker.join(2.2)
+
+    return close
+
+
+def serve(app, *, port=None, road=None, name=None):
     app.start()
-    worker = None
+    close = None
     try:
         if port is not None:
-            worker = threading.Thread(target=adapter, name="core-plan-read", daemon=True)
-            try:
-                worker.start()
-            except RuntimeError:
-                logging.warning("只读进程内适配器未启动")
+            close = start_read_bridge(app, port=port, road=road, name=name)
         app.tcp_server.serve_forever()
     finally:
-        stopping.set()
+        if close:
+            close()
         app.stop()
-        if worker and worker.is_alive():
-            worker.join(2.2)
 
 
 def main():

@@ -16,7 +16,7 @@ SCOPE_META = "aitc/scope-ref"
 
 
 def plan_scope(scope):
-    if type(scope) is not ReadScope or scope.tools != {GENERATED} or scope.all_roads:
+    if type(scope) is not ReadScope or scope.tools != {GENERATED} or scope.all_roads or len(scope.roads) != 1:
         raise PermissionError("需要单口结果仓查询授权")
     return scope
 

@@ -56,6 +56,8 @@ def _core(pipe, secret, port):
                     break
                 if cmd == "withdraw":
                     app.decision_pipeline.result_warehouse.withdraw_unobserved({}, 0)
+                if cmd == "revoke":
+                    bridge.revoke(secret)
                 if cmd == "rotate":
                     bridge.grant(secret, scope)
                 if type(cmd) is int:
@@ -134,7 +136,7 @@ def _check(row, result):
     assert data["status"] == "published" and data["sources"] == {"plan": "result_warehouse"}
     assert data["cross_id"] == ROAD and data["batch_id"] == row["batch_id"]
     assert str(data["plan"]["program"]) == row["program"] and data["plan"]["greens"] == row["greens"]
-    assert result["summary"] == plan_reply(ROAD, "published", row["batch_id"], data["plan"])["summary"]
+    assert result["summary"] == plan_reply(ROAD, "published", row["batch_id"], data["plan"])["summary"] + "信号机执行需另核同批现场反馈。"
 
 
 def _trace(result):
@@ -207,6 +209,30 @@ class LivePlanTests(TestCase):
             _check(current, ask(_approval(ask(ASK))))
             self.assertNotEqual(current["batch_id"], first["batch_id"])
         local.assert_not_called()
+
+    def test_only_the_confirming_login_reads_the_batch_current_at_confirmation(self):
+        secret = token_hex(32)
+        provider = MockProvider()
+        provider.invoke = Mock(return_value=ModelResponse(content=json.dumps({"goals": [GENERATED]})))
+        with live_core(secret) as (core, port, _), agent(port, secret, ModelGateway(provider)) as (ask, other):
+            old = core(0)
+            approval = _approval(ask(ASK))
+            counts = [core("counts")]
+            self.assertEqual(ask(approval, user=other)["meta"]["memory"]["state"], "not_found")
+            counts.append(core("counts"))
+            current = core(2)
+            self.assertNotEqual(old["batch_id"], current["batch_id"])
+            _check(current, ask(approval))
+            counts.append(core("counts"))
+            self.assertEqual(ask(approval)["meta"]["memory"]["state"], "conflict")
+            counts.append(core("counts"))
+            self.assertEqual([c["reads"] for c in counts], [0, 0, 1, 1])
+            self.assertTrue(all(c["catalog"] > 0 for c in counts))
+            provider.invoke.assert_called_once()
+            core("revoke")
+            rejected = ask(DIRECT, expected=503)
+            self.assertNotIn(current["batch_id"], json.dumps(rejected))
+            self.assertEqual(core("counts")["reads"], 1)
 
     def test_idle_connection_deadline_and_eof(self):
         import socket

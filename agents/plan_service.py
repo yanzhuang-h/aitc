@@ -88,6 +88,9 @@ class _Login:
         if result["status"] != "ok" or (result["data"] or {}).get("status") == "unavailable":
             result["data"] = {"status": "unavailable"}
             return 503, result
+        if (result["data"] or {}).get("status") == "published":
+            # 仅补充交付边界，不修改与旧 Core 严格比对的 MCP 证据契约。
+            result = dict(result, summary=result["summary"] + "信号机执行需另核同批现场反馈。")
         return 200, result
 
     def _dispatch(self, body, memory, scope):
