@@ -1,0 +1,364 @@
+"""实例范围由可信宿主绑定。专供实例自动预检，混用或不明来源只发现。"""
+
+from contextlib import nullcontext
+from dataclasses import dataclass, replace
+import logging
+import math
+from pathlib import Path
+import threading
+import time
+from types import MappingProxyType
+
+from app import paths
+from app.config_store import file_signature, read_lock
+from lib import cross_info_functions
+from lib.data_ANS.experience_reader import load_json_cached
+from lib.data_ANS.platform_phase_semantics import canonical_cross_config, canonical_programs
+from lib.fine_turn_reference import reference_signature
+from lib.intersection_strategy import platform_scope
+from lib.platform_registration import build_registry, platform_detectors, RoadRegistry
+from lib.platform_timetable import match_timetable_slot, timetable_periods
+from phase_check import get_intersection_result_config
+
+
+def road_fingerprint(road, cross, programs, timetable, static):
+    """按口绑定可信发布预期的多源内容。不能用本机当前可见的交集替代发布。"""
+    parts = [cross.get(road), programs.get(road), static.get(road)]
+    for field in ("roads", "stage_chains", "schedule_counts", "issues"):
+        parts.append(timetable.get(field, {}).get(road))
+    return reference_signature(parts)
+
+
+def _paths():
+    return (Path(cross_info_functions.CROSS_INFO_PATH), Path(paths.ROAD_INFO_PATH),
+            Path(paths.CONTROLLER_TIMETABLE_PATH), Path(paths.INTERSECTION_RESULT_CONFIG_PATH))
+
+
+def _stamp():
+    try:
+        return tuple(file_signature(path) for path in _paths())
+    except OSError:
+        return None
+
+
+@dataclass(frozen=True)
+class Publication:
+    revision: int
+    controls: frozenset | None
+    fingerprints: dict
+    schedule_ids: dict
+    zero_ids: frozenset
+    expires_at: float | None
+    dedicated_source: bool = False
+    revoked: frozenset = frozenset()
+
+    def scope(self, known):
+        return platform_scope(known, schedule_ids={r: s for r, s in self.schedule_ids.items()
+                                                   if r in known and _valid_schedule(s)},
+                              zero_ids=self.zero_ids.intersection(known), revision=str(self.revision))
+
+    def key(self, road):
+        return (self.fingerprints.get(road), self.schedule_ids.get(road), road in self.zero_ids)
+
+
+@dataclass(frozen=True)
+class Registration:
+    registry: RoadRegistry
+    # 兼容原聚合器的只读模板。在配置回调中派生，计算批次只装配引用。
+    templates: dict
+    issues: dict
+    epochs: dict
+
+    @classmethod
+    def prepare(cls, registry, issues, epochs):
+        ids, inputs, routes = registry.legacy_inputs()
+        templates = dict(
+            road_registry=registry, intersection_list=ids, config_lambda=inputs,
+            location_to_intersection_lambda=routes, platform_added_roads=registry.additions,
+            map_lambda={r: {} for r in ids}, result_action_lambda={r: [] for r in ids},
+            intersection_flow_lambda={r: [0] * 4 for r in ids},
+            max_lengths_lambda={r: {d: [0] * 7 for d in "LRUD"} for r in ids},
+        )
+        return cls(registry, templates, MappingProxyType(issues), MappingProxyType(epochs))
+
+
+@dataclass(frozen=True)
+class Prepared:
+    """一份发布的可用视图与两种拒发视图。错版不续用临时口，授权失效不续用平台口。"""
+    publication: Publication
+    known: frozenset
+    requested: frozenset
+    strict: frozenset
+    keys: dict
+    stamp: tuple | None
+    ready: Registration
+    stale: Registration
+    expired: Registration
+
+    def current(self, now):
+        expiry = self.publication.expires_at
+        if expiry is not None and now >= expiry:
+            return self.expired
+        return self.ready if self.stamp and _stamp() == self.stamp else self.stale
+
+
+def _precheck(road, cross, programs, table, static):
+    """逐口核对可用时段。当前时段空缺由正式选方案和逐帧复核拒发，不延长上一时段。"""
+    if road not in cross or road not in programs:
+        return "运维补齐 cross_info 与 road_info 后复核"
+    try:
+        cfg = canonical_cross_config(road, cross[road])
+        states = canonical_programs(road, programs[road])
+        periods = timetable_periods(road)
+        if not periods:
+            return "平台确认有效调度并同步完整时段及方案后复核"
+        for period in periods:
+            match_timetable_slot(road, states, time.time(), table, period, cfg, static.get(road))
+    except (ValueError, TypeError, KeyError, IndexError, AttributeError, OverflowError) as error:
+        return f"运维核实有序阶段、方向及边界后复核 ({error})"
+    return None
+
+
+def _valid_road(road):
+    try:
+        return type(road) is str and road.isascii() and road.isdigit() and str(int(road)) == road
+    except ValueError:
+        return False
+
+
+def _valid_schedule(value):
+    return isinstance(value, str) and value.isascii() and value.isdigit()
+
+
+class RoadAdmission:
+    """可信宿主可绑定专供源或受限名单。缺省严格沿用启动登记。"""
+
+    def __init__(self, lambdas, warehouse, *, limit=None):
+        self.base = lambdas.road_registry
+        self._warehouse = warehouse
+        self._initial_epochs = dict.fromkeys(self.base.active_platform_ids, None)
+        self._static = frozenset(self.base.active_ids) - self.base.platform_ids
+        self._reserved = self._static | self.base.aliases.keys() | frozenset(self.base.aliases.values())
+        self._limit = None if limit is None else frozenset(limit)
+        self._prepare_lock = threading.Lock()  # 仅串行化发布方，决策与发送不等预检
+        self._candidate = None
+        self.active = None
+        self.discovery = {}
+
+    def publish(self, revision, controls=None, *, fingerprints=None, schedule_ids=None,
+                zero_ids=(), expires_at=None, dedicated_source=False, revoked=()):
+        """仅受托宿主提供实例范围。未提供名单和空名单分别表示按来源处理与全部撤销。"""
+        if type(revision) is not int or revision < 1 or type(dedicated_source) is not bool:
+            raise ValueError("invalid publication revision or source")
+        if expires_at is not None and (type(expires_at) not in (float, int) or not math.isfinite(expires_at)):
+            raise ValueError("invalid publication expiry")
+
+        def identities(values):
+            if isinstance(values, (str, bytes)):
+                raise ValueError("expected road set")
+            items = tuple(values)
+            if any(type(r) is not str for r in items) or len(items) != len(set(items)):
+                raise ValueError("invalid or duplicate road")
+            return frozenset(items)
+
+        controls = identities(controls) if controls is not None else None
+        schedules = {r: str(s) if type(s) is int else s for r, s in (schedule_ids or {}).items()}
+        publication = Publication(revision, controls, dict(fingerprints or {}),
+                                  schedules, identities(zero_ids), expires_at,
+                                  dedicated_source, identities(revoked))
+        if controls is not None and (publication.zero_ids - controls or publication.schedule_ids.keys() - controls):
+            raise ValueError("invalid schedule or policy scope")
+        return self._prepare(publication)
+
+    def recheck(self):
+        """HTTP 配置落盘、Nacos 成功同步后复检。预检出错不改变原接口响应。"""
+        try:
+            return self._prepare(None)
+        except Exception:
+            logging.getLogger(__name__).exception("平台配置预检失败，新口等待完整快照")
+            return False
+
+    def _prepare(self, publication):
+        with self._prepare_lock, read_lock():
+            old = self._candidate
+            if publication is not None and old is not None:
+                if publication.revision < old.publication.revision:
+                    return False
+                if publication.revision == old.publication.revision and publication != old.publication:
+                    raise ValueError("conflicting publication at same revision")
+            if publication is None and old is not None:
+                publication = old.publication
+            stamp = _stamp()
+            if old and publication == old.publication and stamp and old.stamp == stamp:
+                return False
+            cross, programs, table = (_read(path) for path in _paths()[:3])
+            static = get_intersection_result_config()
+            scheduled = table.get("roads")
+            discovered = cross.keys() | programs.keys() | (scheduled.keys() if isinstance(scheduled, dict) else set())
+            extra = discovered - self.base.active_platform_ids - self._reserved
+            if publication is None or (publication.controls is None and not publication.dedicated_source):
+                with platform_scope(extra):
+                    self.discovery = {r: _precheck(r, cross, programs, table, static) or "待平台正式授权"
+                                      for r in extra}
+                if publication is None:
+                    return False
+            # 实例专供本身提供范围依据。配置不完整进入拒发视图，未反馈不构成撤销。
+            requested = publication.controls
+            if requested is None:
+                requested = self.base.active_platform_ids
+                if publication.dedicated_source:
+                    requested |= extra
+                    if old and old.publication.dedicated_source and old.publication.controls is None:
+                        # 所有输入都缺失时仍保留待核身份。资料恢复后不需要额外上线动作。
+                        requested |= old.requested
+            requested = requested - publication.revoked
+            known = set(old.known if old else self.base.platform_ids)
+            issues = dict.fromkeys(publication.revoked, "平台已明确撤销，等待新发布")
+            for r in requested:
+                if r in self._reserved:
+                    issues[r] = "平台核实名单中的历史路口或别名冲突"
+                elif not _valid_road(r):
+                    issues[r] = "平台更正路口编号"
+                elif r in publication.schedule_ids and not _valid_schedule(publication.schedule_ids[r]):
+                    issues[r] = "平台更正有效调度编号"
+                elif self._limit is not None and r not in self._limit:
+                    issues[r] = "超出实例既有控制范围，由授权方核实"
+                else:
+                    known.add(r)
+            eligible = requested - issues.keys()
+            # 存量维持原路；显式换调度、撤掉覆盖或带修订后须等对应时段，不能回默认号。
+            strict = (eligible - self.base.active_platform_ids) | (eligible & (
+                publication.schedule_ids.keys() | publication.fingerprints.keys() | publication.zero_ids))
+            if old:
+                strict |= eligible & old.strict
+            keys = {r: publication.key(r) for r in eligible}
+            with publication.scope(known):
+                for road in strict:
+                    issue = _precheck(road, cross, programs, table, static)
+                    if issue:
+                        issues[road] = issue
+                        continue
+                    actual = road_fingerprint(road, cross, programs, table, static)
+                    wanted = publication.fingerprints.get(road)
+                    if (wanted is not None or (road not in self.base.active_platform_ids
+                                               and not publication.dedicated_source)) and wanted != actual:
+                        issues[road] = "未齐套或版本不一致，等待平台对应修订全部到达"
+                    keys[road] = (*keys[road], actual)
+                controls = eligible - issues.keys()
+                versions = self._next_epochs(old, keys)
+                ready = self._build(publication, known, controls, cross, programs, issues, versions)
+                stale = self._build(publication, known, controls - strict, cross, programs,
+                                    {**issues, **dict.fromkeys(strict, "配置变动，等待重新核验")}, versions)
+                expired = self._build(publication, known, set(), cross, programs,
+                                      dict.fromkeys(known, "平台授权已过期，等待有效发布"), {})
+            if stamp != _stamp():
+                stamp = None
+            candidate = Prepared(publication, frozenset(known), frozenset(eligible), frozenset(strict), keys,
+                                 stamp, ready, stale, expired)
+            self._candidate = candidate
+            self._withdraw(candidate.current(time.time()))
+            return True
+
+    def _next_epochs(self, old, keys):
+        # 同一口的调度、授权和多源内容均未改变时，保留既有帧的复核资格。
+        epochs = self._initial_epochs if old is None else old.ready.epochs
+        if old and old.publication.expires_at is not None and time.time() >= old.publication.expires_at:
+            epochs = {}
+        return {
+            r: epochs[r] if r in epochs and key == (
+                old.keys.get(r) if old else (None, None, False)) else object()
+            for r, key in keys.items()
+        }
+
+    def _withdraw(self, next_view):
+        prior = self.active.epochs if self.active else self._initial_epochs
+        revoked = {r for r, v in prior.items() if r not in next_view.epochs or next_view.epochs[r] is not v}
+        if revoked:
+            self._warehouse.withdraw_platform(revoked)
+
+    def _build(self, pub, known, controls, cross, programs, issues, epochs):
+        base = self.base
+        blocked = known - controls
+        existing = tuple(road for road in base.active_ids if road not in blocked)
+        inputs = {k: tuple(r for r in roads if r not in blocked) for k, roads in base.inputs.items()}
+        # 旧设备即使临时缺配置也不能被新口抢占。新口之间有冲突时全部暂停。
+        prior, detector_issues = platform_detectors(base.active_platform_ids, cross, base.detector_routes, base.aliases)
+        protected = {**base.detector_routes, **prior}
+        extra = controls - base.active_platform_ids - issues.keys()
+        _, conflicts = platform_detectors(extra, cross, protected, base.aliases)
+        for r, reason in conflicts.items():
+            issues[r] = f"运维核实检测器和车道配置后复核 ({reason})"
+        selected = extra - conflicts.keys()
+        routes = {k: v for k, v in prior.items() if v[0] not in blocked}
+        reg = build_registry(existing, known, {}, cross, programs, routes, base.aliases, inputs,
+                             revision=pub.revision, enrolled=selected)
+        reg = reg.with_layout(routes=reg.detector_routes, issues=detector_issues, revision=pub.revision)
+        records = dict(reg.records)
+        for road, row in records.items():
+            if not row.active:
+                outside = "未获当前实例范围授权，待核实来源" if pub.controls is None else "平台清单已撤销，等待新发布"
+                issues.setdefault(road, outside if road in blocked else f"运维修正后复核 ({row.issue})")
+                records[road] = replace(row, issue=issues[road])
+        return Registration.prepare(replace(reg, records=MappingProxyType(records)), issues,
+                                    {r: epochs[r] for r in reg.active_platform_ids})
+
+    def compilation_scope(self, source_ids=()):
+        """Nacos 编译包含尚缺资料的新口，不授予回送，也不继承已撤销的调度。"""
+        candidate = self._candidate
+        if candidate is None:
+            return nullcontext()
+        publication = candidate.publication
+        roads = candidate.requested
+        if publication.dedicated_source and publication.controls is None:
+            incoming = set(source_ids) - self._reserved - publication.revoked
+            roads |= {r for r in incoming if _valid_road(r) and (self._limit is None or r in self._limit)}
+        return publication.scope(roads)
+
+    def dispatch_scope(self):
+        candidate = self._candidate
+        return (candidate.publication.scope(candidate.known)
+                if candidate else nullcontext())
+
+    def activate(self):
+        """由唯一批次入口在锁内调用。整轮使用该发布，即使控制源在中途又发生变化。"""
+        candidate = self._candidate
+        if candidate is None:
+            return nullcontext()
+        active = candidate.current(time.time())
+        self._withdraw(active)
+        self.active = active
+        return candidate.publication.scope(candidate.known)
+
+    def permits(self, road, now):
+        """按口复核同一授权代次；撤销再恢复后，旧批次仍然无效。"""
+        candidate = self._candidate
+        if candidate is None:
+            return True
+        if road not in candidate.known:
+            return road in self._static
+        active = self.active.epochs if self.active else self._initial_epochs
+        valid = candidate.current(now).epochs
+        return road in valid and road in active and valid[road] is active[road]
+
+    def select_with(self, guard):
+        def select_frame(payload, batch_id=None, *, checked_at=None):
+            candidate = self._candidate
+            if candidate is None:
+                return guard(payload, batch_id, checked_at=checked_at)
+            try:
+                road = str(payload["additional"]["tlLogic"]["id"])
+            except (KeyError, TypeError):
+                return None
+            now = time.time() if checked_at is None else checked_at
+            if not self.permits(road, now):
+                return None
+            with candidate.publication.scope(candidate.known):
+                return guard(payload, batch_id, checked_at=checked_at)
+        return select_frame
+
+
+def _read(path):
+    try:
+        return load_json_cached(path)
+    except (OSError, TypeError, ValueError):
+        return {}

@@ -116,8 +116,8 @@ def Get_Fine_map():
 
 def get_exp(traffic_vector,traffic_vector_duration2):
     return [traffic_vector[0],traffic_vector[1],traffic_vector[2],traffic_vector[3],traffic_vector_duration2[0],traffic_vector_duration2[1],traffic_vector_duration2[2],traffic_vector_duration2[3],30,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0]
-def get_model_map(traffic_vector,queue_map_single_intersection,stage_map_single_intersection):
-    return [95, 0, 10, random.randint(85, 100),traffic_vector[0] + traffic_vector[1] + traffic_vector[2] + traffic_vector[3],len(queue_map_single_intersection), len(stage_map_single_intersection),traffic_vector[0] + traffic_vector[1] + traffic_vector[2] + traffic_vector[3] + len(queue_map_single_intersection) + len(stage_map_single_intersection)]
+def get_model_map(traffic_vector, queue_map_single_intersection, stage_map_single_intersection, *, rng=random):
+    return [95, 0, 10, rng.randint(85, 100),traffic_vector[0] + traffic_vector[1] + traffic_vector[2] + traffic_vector[3],len(queue_map_single_intersection), len(stage_map_single_intersection),traffic_vector[0] + traffic_vector[1] + traffic_vector[2] + traffic_vector[3] + len(queue_map_single_intersection) + len(stage_map_single_intersection)]
 
 def Extend_singal_ans(phase,Extend_map,Number_phase):
     ret = [0,0,0,0,0,0,0,0,0]

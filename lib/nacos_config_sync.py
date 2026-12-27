@@ -180,6 +180,8 @@ class NacosConfigSync:
     def _publish(self, previous, revision, files, apply, incoming=None):
         if not _shared():
             apply()
+            if getattr(self, "registration_changed", None):
+                self.registration_changed()
             return
         with transaction(f"nacos:{self.config_name}"):
             state = _read_state()
@@ -193,6 +195,8 @@ class NacosConfigSync:
             }
             write_json_object(config_path(_STATE, _STATE), state)
         self._checked.clear()
+        if getattr(self, "registration_changed", None):
+            self.registration_changed()
 
     def _revision(self, content):
         # 同一 Data ID 可在不同环境出现。不要在状态文件中存储 URL 或令牌。
@@ -381,21 +385,28 @@ class NacosControllerTimetableSync(NacosConfigSync):
         from contextlib import nullcontext
         self.thread_name = "nacos-controller-timetable-sync"
         self.platform_scope = nullcontext
+        self._schedule_view = (None, ())
 
     def sync_once(self):
-        with self.platform_scope():
-            return self._sync_once()
-
-    def _sync_once(self):
-        from lib.intersection_strategy import timetable_policy
-        from lib.platform_timetable import compile_timetable
-
         previous = self._baseline()
         documents = [self._get_config(data_id=name) for name in (self.data_id, self.schedule_id)]
         contents = [document.get("content") for document in documents]
         if not all(isinstance(content, str) for content in contents):
             raise ValueError("controller plan or schedule content missing")
         revisions = [hashlib.sha256(content.encode()).hexdigest() for content in contents]
+        # 专供源未必另有逐口通知。使用本次调度中的路口，在编译之前绑定实例策略。
+        if self._schedule_view[0] != revisions[1]:
+            schedule = json.loads(contents[1])
+            if not isinstance(schedule, dict):
+                raise ValueError("invalid controller schedule")
+            self._schedule_view = (revisions[1], tuple(schedule))
+        with self.platform_scope(self._schedule_view[1]):
+            return self._sync_once(previous, contents, revisions)
+
+    def _sync_once(self, previous, contents, revisions):
+        from lib.intersection_strategy import timetable_policy
+        from lib.platform_timetable import compile_timetable
+
         revision = self._revision([revisions, timetable_policy()])
         files = {CONTROLLER: self.path}
         if self._unchanged(previous, revision, files) or (

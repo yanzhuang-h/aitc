@@ -80,6 +80,13 @@ class ShortTermMemory:
                     item for item in self._items[kind] if detector_id(item.data) not in detectors
                 )
 
+    def discard_controllers(self, roads):
+        """同号下线与重新上线间的控制器反馈不进入新窗口。"""
+        with self._lock:
+            for kind in (DataKind.EXTEND, DataKind.STAGE):
+                self._items[kind] = deque(item for item in self._items[kind]
+                                          if str(item.data.get("CrossId")) not in roads)
+
     def clear_expired(self, kind: DataKind | None = None) -> None:
         """清理指定类型或全部类型的过期数据。"""
         now = time.time()
