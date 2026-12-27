@@ -158,3 +158,9 @@ kill -TERM "$core_pid" && wait "$core_pid"
 "$lab/agent/bin/python" -m unittest test.test_plan_service test.test_ops_mcp
 "$lab/full/bin/python" -m unittest test.test_plan_bridge test.test_application test.test_release_workflow
 ```
+
+## 登录隔离和撤权验证
+
+当前独立 CLI 每次启动绑定一个登录及一套 Core 访问凭据。测试宿主可向 PlanService 传入多个登录，各自绑定后端。每个后端只允许当前获授权的一个路口和 query_latest_plan。Core 的 PlanBridge.grant 每次生成新授权版本，即使路口相同，旧确认也会失效。
+
+在测试机私有回环运行 `python -B -m unittest test.test_plan_subjects test.test_plan_service`。使用两套合成登录、两个路口、实际 HTTP/MCP、SQLite 和内存结果仓。测试在读出后、交付前分别撤销登录及 Core 授权，检查不交付旧证据。登录撤销调用宿主 PlanService.revoke，不会自动轮换 Core 凭据。Core 轮换需撤销旧授权、另发独立密钥并重新绑定。修改环境变量不能撤回已在进程内生效的凭据。真实登录来源和跨机传输尚待双方确定。
