@@ -13,7 +13,6 @@ from app import config_store, paths
 from app.config_store import file_signature, read_lock
 from lib import cross_info_functions
 from lib.data_ANS.experience_reader import load_json_cached
-from lib.data_ANS.platform_phase_semantics import canonical_cross_config, canonical_programs
 from lib.fine_turn_reference import reference_signature
 from lib.intersection_strategy import platform_scope
 from lib.platform_registration import build_registry, platform_detectors, RoadRegistry
@@ -116,13 +115,11 @@ def _precheck(road, cross, programs, table, static):
     if road not in cross or road not in programs:
         return "运维补齐 cross_info 与 road_info 后复核"
     try:
-        cfg = canonical_cross_config(road, cross[road])
-        states = canonical_programs(road, programs[road])
         periods = timetable_periods(road)
         if not periods:
             return "平台确认有效调度并同步完整时段及方案后复核"
         for period in periods:
-            match_timetable_slot(road, states, time.time(), table, period, cfg, static.get(road))
+            match_timetable_slot(road, programs[road], time.time(), table, period, cross[road], static.get(road))
     except (ValueError, TypeError, KeyError, IndexError, AttributeError, OverflowError) as error:
         return f"运维核实有序阶段、方向及边界后复核 ({error})"
     return None

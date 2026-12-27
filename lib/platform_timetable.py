@@ -9,7 +9,9 @@ from lib import cross_info_functions
 from lib.fine_turn_reference import approved_slot, reference_signature, uses_fine_turn
 from lib.control_functions.global_processors.phase_adapter import phase_bounds
 from lib.data_ANS.experience_reader import load_json_cached
-from lib.data_ANS.platform_phase_semantics import canonical_cross_config, canonical_programs
+from lib.data_ANS.platform_phase_semantics import (
+    StageIdentityError, canonical_cross_config, canonical_programs, verify_alias_stages,
+)
 from lib.data_ANS.phase_definitions import PHASE_DIRECTION_MAP
 from lib.controller_timetable import bounded_reference_greens, controller_period_at, effective_period_bounds, reference_period_at, traffic_period_at
 from lib.intersection_strategy import (
@@ -250,6 +252,9 @@ def _complete_active_program(road, programs, chains, slot, directions, static_pr
 
 def match_timetable_slot(road, programs, timestamp, snapshot, slot, cross, static_programs):
     """按同一份配置匹配物理阶段及边界。供在线解析和离线时段预检共用。"""
+    verify_alias_stages(road, slot["program"], slot["stage_numbers"], programs, cross)
+    programs = canonical_programs(road, programs)
+    cross = canonical_cross_config(road, cross)
     program = slot["program"]
     if requires_schedule(road) and (program not in programs or not uses_fine_turn(road)):
         # 新口需有独立动态资格、当前调度及本方案自身边界，不能继承同链方案的资格。
@@ -299,6 +304,7 @@ def match_timetable_slot(road, programs, timestamp, snapshot, slot, cross, stati
 def resolve_timetable(road, programs, timestamp, static_programs=None, *, audit=None):
     """返回本次有效的路口配置和时段。补全只在该路口、该时段生效。"""
     road = str(road)
+    original = programs
     programs = canonical_programs(road, programs)
     if audit is None:
         audit = {}
@@ -318,8 +324,8 @@ def resolve_timetable(road, programs, timestamp, static_programs=None, *, audit=
             audit["issue"] = issues.get("schedule") or ("schedule_gap" if periods else "no_selected_schedule")
             return programs, None
         audit.update(start=slot["start"], end=slot["end"], base_program=slot["program"])
-        cross = canonical_cross_config(road, load_json_cached(cross_info_functions.CROSS_INFO_PATH)[road])
-        matched, slot = match_timetable_slot(road, programs, timestamp, snapshot, slot, cross, static_programs)
+        cross = load_json_cached(cross_info_functions.CROSS_INFO_PATH)[road]
+        matched, slot = match_timetable_slot(road, original, timestamp, snapshot, slot, cross, static_programs)
         program = slot["program"]
         audit.update(bounds_program=slot.get("bounds_program", program if program in programs else None),
                      adaptive_program=slot.get("adaptive_program"), fixed_only=bool(slot.get("fixed_only")))
@@ -339,6 +345,10 @@ def resolve_timetable(road, programs, timestamp, static_programs=None, *, audit=
                 slot = approved_slot(road, slot, minute, signature, lows, highs, period,
                                      traffic_period_at(period, timestamp))
         return matched, slot
+    except StageIdentityError as error:
+        # 已知物理阶段冲突不能退回本地默认号，也不能凭齐全车流恢复这套边界。
+        audit["issue"] = str(error)
+        return {}, None
     except (KeyError, IndexError, TypeError, ValueError, OSError) as error:
         if isinstance(error, OSError):
             audit["issue"] = "timetable_or_cross_unavailable"
