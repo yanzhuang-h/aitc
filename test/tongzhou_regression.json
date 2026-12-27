@@ -1,5 +1,5 @@
 {"schema": 1, "seed_sha256": "8c5f081d392b32ad6eea1e8a264f1d7a804590166f925be49f487a1cf3e3f9c0",
- "review": {"ids": ["CFG04"], "reason": "真实阶段顺序与容量映射分开核验，保留合法重复方向。", "base": "ae6e92eee8d0bfbfb015a75fb79131e05a43ce18"},
+ "review": {"ids": ["CFG02"], "reason": "确认调度选择失去依据时单口隔离，临时传输异常保留原保护。", "base": "d74d1354c207019d191424c1b51f7e2e39be21e8"},
  "scenarios": {
 
   "REG01": {
@@ -96,6 +96,10 @@
     "expected": "按北京时间左闭右开，每天取约定工作日调度，1700269 保留调度 2。不可按数组顺序猜，不影响海淀、人工日历和学习日历。",
     "pending": "唯一调度变为多套且缺选择依据，分别构造单独坏口和含健康邻口。检查同步报错至下次成功之前的决策和旧帧。区分暂时读失败、已知失配、正式撤销，补恢复与跨午夜。",
     "required": {
+      "CFG02.08": {"test": "test/test_platform_effective_schedule.py:EffectiveScheduleTests.test_ambiguous_only_does_not_reuse_old_basis_or_remove_a_healthy_neighbor", "kind": "synthetic"},
+      "CFG02.09": {"test": "test/test_platform_effective_schedule.py:EffectiveScheduleTests.test_ambiguous_among_usable_roads_also_blocks_prior_frame_until_recovery", "kind": "synthetic"},
+      "CFG02.10": {"test": "test/test_platform_effective_schedule.py:EffectiveScheduleTests.test_missing_selected_schedule_rejects_new_road_and_preserves_legacy_snapshot", "kind": "synthetic", "count": 2, "subtests": {"selected_1": 1, "selected_2": 1}},
+      "CFG02.11": {"test": "test/test_platform_effective_schedule.py:EffectiveScheduleTests.test_external_config_snapshot_recheck_withdrawal_and_recovery", "kind": "synthetic"},
       "CFG02.07": {"test": "test/test_publication_history.py:PublicationHistoryTests.test_removed_schedule_stays_strict_after_restart", "kind": "synthetic"},
       "CFG02.01": {"test": "test/test_platform_workday_schedule.py:PlatformWorkdayScheduleTests.test_workday_weekend_and_national_day_keep_road_specific_workday_selection", "kind": "synthetic"},
       "CFG02.02": {"test": "test/test_platform_timetable.py:PlatformTimetableTests.test_registered_schedule_two_drives_decision_and_rejects_a_stale_schedule_one", "kind": "synthetic"},

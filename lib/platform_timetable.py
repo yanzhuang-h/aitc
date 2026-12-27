@@ -119,7 +119,17 @@ def compile_timetable(plans, schedules):
     for road, dispatch in schedules.items():
         schedule_id = selected_schedule_id(road)
         counts[road] = len(dispatch) if isinstance(dispatch, dict) else 0
-        if _ambiguous_schedule(road, counts[road]):
+        ambiguous = _ambiguous_schedule(road, counts[road])
+        if (requires_schedule(road) and isinstance(dispatch, dict) and dispatch
+                and (ambiguous or schedule_id not in dispatch)):
+            # 整表不可用时，只有可信的调度集合才足以撤销旧选择。坏表仍按同步失败处理。
+            if not _valid_dispatch(dispatch):
+                issues[road] = {"schedule": "invalid_schedule_map"}
+                continue
+            if not ambiguous:
+                issues[road] = {"schedule": "selected_schedule_missing"}
+                continue
+        if ambiguous:
             issues[road] = {"schedule": "ambiguous_schedule"}
             continue
         day = dispatch.get(schedule_id) if isinstance(dispatch, dict) else None
@@ -148,6 +158,19 @@ def compile_timetable(plans, schedules):
                             "stage_numbers": stages, "phase_times": greens, "schedule_id": schedule_id})
         roads[road] = periods
     return {"roads": roads, "issues": issues, "stage_chains": chains, "schedule_counts": counts}
+
+
+def _valid_dispatch(dispatch):
+    """只证明调度集合的结构，不选择或借用其他调度的方案。"""
+    for key, day in dispatch.items():
+        if not isinstance(key, str) or not key.isascii() or not key.isdigit() or not isinstance(day, dict) or not day:
+            return False
+        for start, value in day.items():
+            program = str(value).partition("_")[0]
+            if (not isinstance(start, str) or not _CLOCK.fullmatch(start)
+                    or not program.isascii() or not program.isdigit()):
+                return False
+    return True
 
 
 def _ambiguous_schedule(road, count):

@@ -419,8 +419,10 @@ class NacosControllerTimetableSync(NacosConfigSync):
         snapshot = compile_timetable(*(json.loads(content) for content in contents))
         snapshot.update(namespace=self.namespace, group=self.group,
                         revisions=dict(zip((self.data_id, self.schedule_id), revisions)))
-        # 个别坏槽位照旧留空并记录 issues。整份不可用时保留上次快照。
+        # 拉取失败或整表无法解析仍保留旧快照。复读确认新口的调度失效后，
+        # 不再沿用该口旧依据；其余口仍以原快照复核。
         if not any(snapshot["roads"].values()):
+            self._suspend_unselected(previous, snapshot)
             raise ValueError("controller timetable has no usable periods")
         self._publish(previous, revision, files, lambda: write_json_object(self.path, snapshot),
                       {CONTROLLER: snapshot})
@@ -428,6 +430,32 @@ class NacosControllerTimetableSync(NacosConfigSync):
         LOGGER.info("Controller timetable synchronized: roads=%s usable_periods=%s issues=%s",
                     len(snapshot["roads"]), sum(map(len, snapshot["roads"].values())), snapshot["issues"])
         return True
+
+    def _suspend_unselected(self, previous, rejected):
+        """仅隔离已确认调度歧义或所选调度已消失的新口，不拼接新方案。"""
+        invalid = {r for r, issue in rejected["issues"].items()
+                   if issue.get("schedule") == "selected_schedule_missing"
+                   or (issue.get("schedule") == "ambiguous_schedule" and rejected["schedule_counts"][r] > 1)}
+        if not invalid:
+            return
+        saved = read_json_object(self.path)
+        affected = {r for r in invalid if saved.get("roads", {}).get(r)}
+        if not affected:
+            return
+        # 保留原快照的双表来源。失效依据单列，旧版只看 roads 也不会误发。
+        for road in affected:
+            saved["roads"][road] = []
+            saved.setdefault("stage_chains", {}).pop(road, None)
+            saved.setdefault("schedule_counts", {})[road] = rejected["schedule_counts"][road]
+            saved.setdefault("issues", {})[road] = {
+                "schedule": rejected["issues"][road]["schedule"], "rejected_revisions": rejected["revisions"],
+            }
+        revision = self._revision(["suspended", saved])
+        self._publish(previous, revision, {CONTROLLER: self.path},
+                      lambda: write_json_object(self.path, saved), {CONTROLLER: saved})
+        # 下一轮若恰好恢复到上次成功的相同内容，仍须从源重新编译。
+        self._remote_md5 = None
+        LOGGER.warning("Controller timetable suspended: invalid selection roads=%s", sorted(affected))
 
 
 class NacosTimeScheduleSync(NacosConfigSync):

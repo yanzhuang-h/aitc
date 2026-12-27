@@ -161,6 +161,107 @@ class EffectiveScheduleTests(TestCase):
             verify_flow_frame(ROAD, plan, permit, T9)
         self.assertTrue(self.overrides.exists())
 
+    def test_ambiguous_only_does_not_reuse_old_basis_or_remove_a_healthy_neighbor(self):
+        self._ambiguous_interval(keep_neighbor=False)
+
+    def test_ambiguous_among_usable_roads_also_blocks_prior_frame_until_recovery(self):
+        self._ambiguous_interval(keep_neighbor=True)
+
+    def test_missing_selected_schedule_rejects_new_road_and_preserves_legacy_snapshot(self):
+        legacy = "1700344"
+        self.plans[legacy] = self.plans[ROAD]
+        day = {"00:00": "6"}
+        for selected, replacement in (("1", {"2": day}), ("2", {"1": day, "3": day})):
+            explicit = {legacy: "1"}
+            if selected != "1":
+                explicit[ROAD] = selected
+            with self.subTest(guard=f"selected_{selected}"), platform_scope({ROAD, legacy}, schedule_ids=explicit):
+                original = {ROAD: {selected: day}, legacy: {"1": day}}
+                self.schedules = original
+                self.assertTrue(self.sync_tables())
+                payload, permit = self.frame(T9)
+                frame = payload["additional"]["tlLogic"]
+                old = self.path.read_bytes()
+                # 空表、坏时间及同号坏方案不可视为所选调度被移除。
+                for damaged in ({}, {"3": {"bad": "6"}}, {"1": day, "3": {}}, {selected: {"00:00": "404"}}):
+                    self.schedules = {ROAD: damaged}
+                    with self.assertRaisesRegex(ValueError, "no usable periods"):
+                        self.sync_tables()
+                    self.assertEqual(self.path.read_bytes(), old)
+                    verify_flow_frame(ROAD, frame, permit, T9)
+                self.schedules = {ROAD: replacement, legacy: {"2": day}}
+                with self.assertRaisesRegex(ValueError, "no usable periods"):
+                    self.sync_tables()
+                saved = json.loads(self.path.read_bytes())
+                self.assertEqual(saved["roads"][legacy], json.loads(old)["roads"][legacy])
+                self.assertEqual(saved["roads"][ROAD], [])
+                self.assertEqual(self.decide(T9)[1]["flow_dispatch"]["reason"], "selected_schedule_missing")
+                with self.assertRaisesRegex(ValueError, "controller_schedule_changed"):
+                    verify_flow_frame(ROAD, frame, permit, T9 + 1)
+                self.schedules = original
+                self.assertTrue(self.sync_tables())
+                self.assertEqual(self.frame(T9 + 2)[1]["program"], "6")
+
+    def _ambiguous_interval(self, *, keep_neighbor):
+        other = "9900743"
+        self.enterContext(platform_scope({ROAD, other}))
+        write_json_object(self.cross_path, {ROAD: self.cross, other: self.cross})
+        self.plans[other] = dict(self.plans[ROAD])
+        neighbor = {"1": {"00:00": "4"}}
+        self.schedules[other] = neighbor
+        self.assertTrue(self.sync_tables())
+        old_table = self.path.read_bytes()
+        old_frame, permit = self.frame(T9)
+        warehouse = ResultWarehouse()
+        warehouse.replace([old_frame], batch_id="old", flow_permissions={ROAD: permit})
+        guard = PeriodDispatchGuard(warehouse.flow_permission)
+        # 短暂不可达、双表读取期间方案改变均不构成可信的撤销或多调度证据。
+        with patch.object(self.sync, "_get_config", side_effect=TimeoutError), self.assertRaises(TimeoutError):
+            self.sync.sync_once()
+        self.schedules[ROAD]["2"] = {"00:00": "4"}
+        if not keep_neighbor:
+            del self.schedules[other]
+        docs = [{"content": json.dumps(x)} for x in (self.plans, self.schedules, {})]
+        with patch.object(self.sync, "_get_config", side_effect=docs), self.assertRaisesRegex(ValueError, "changed"):
+            self.sync.sync_once()
+        self.assertEqual(self.path.read_bytes(), old_table)
+        self.assertTrue(guard.allows(old_frame, "old", checked_at=T9))
+        self.assertEqual(self.decide(T9)[0][9], 6)
+
+        if keep_neighbor:
+            self.assertTrue(self.sync_tables())
+        else:
+            with self.assertRaisesRegex(ValueError, "no usable periods"):
+                self.sync_tables()
+            invalid = json.loads(self.path.read_bytes())
+            self.assertEqual(invalid["roads"][other], json.loads(old_table)["roads"][other])
+            self.assertEqual(invalid["roads"][ROAD], [])
+            self.assertEqual(set(invalid["issues"][ROAD]["rejected_revisions"]),
+                             {self.sync.data_id, self.sync.schedule_id})
+            saved = self.path.stat().st_ino
+            with self.assertRaisesRegex(ValueError, "no usable periods"):
+                self.sync_tables()
+            self.assertEqual(self.path.stat().st_ino, saved)
+        self.assertFalse(guard.allows(old_frame, "old", checked_at=T9 + 1))
+        # 重新创建复核器，无内存黑名单时也须拒绝。
+        self.assertFalse(PeriodDispatchGuard(warehouse.flow_permission).allows(old_frame, "old", checked_at=T9 + 1))
+        for now in (T9 + 1, T9 + 15 * 3600):
+            plan, audit = self.decide(now, {d: now + 60 for d in "LRUD"})
+            self.assertIsNone(plan)
+            self.assertEqual(audit["flow_dispatch"]["reason"], "ambiguous_schedule")
+            self.assertEqual(resolve_timetable(other, self.states, now)[1]["program"], "4")
+        # 后续拉取超时不能复活旧表。恢复到第一次完全一致的源，再次编译后方可计算。
+        with patch.object(self.sync, "_get_config", side_effect=TimeoutError), self.assertRaises(TimeoutError):
+            self.sync.sync_once()
+        self.assertIsNone(self.decide(T9 + 2)[0])
+        self.schedules[other] = neighbor
+        del self.schedules[ROAD]["2"]
+        self.assertTrue(self.sync_tables())
+        self.assertFalse(guard.allows(old_frame, "old", checked_at=T9 + 3))
+        self.assertEqual(self.frame(T9 + 3)[1]["program"], "6")
+        self.assertEqual(self.decide(T9 + 15 * 3600)[1]["flow_dispatch"]["reason"], "schedule_gap")
+        self.assertEqual(self.frame(T9 + 24 * 3600)[1]["program"], "6")
+
     def test_gap_direction_conflict_missing_flow_and_bad_sync_are_distinct(self):
         good = self.path.read_bytes()
         with patch.object(self.sync, "_get_config", side_effect=TimeoutError), self.assertRaises(TimeoutError):
@@ -227,3 +328,61 @@ class EffectiveScheduleTests(TestCase):
         _, checks = self.gate.finalize({ROAD: [0] * 10})
         self.assertEqual(checks[ROAD]["fallback_source"], "no_action")
         self.unsafe.assert_not_called()
+
+    def test_external_config_snapshot_recheck_withdrawal_and_recovery(self):
+        import os
+        from app import config_store as store
+        from runtime.registration import RoadAdmission
+
+        # 真实外置文件事务及重检回调，只有 Nacos 网络请求由夹具替代。
+        root = self.path.parent
+        config = root / "config"
+        inputs = {"lib/cross_info.json": {ROAD: self.cross}, "lib/road_info.json": {ROAD: self.states},
+                  "lib/floating_value.json": []}
+        for name in store.REQUIRED:
+            path = config / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(json.dumps(inputs.get(name, {})))
+        self.path = root / store.CONTROLLER
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self.enterContext(patch.dict(os.environ, AITC_CONFIG_ROOT=str(config)))
+        self.enterContext(patch("lib.nacos_config_sync._shared", return_value=True))
+        self.enterContext(patch.object(paths, "DATA_ROOT", root))
+        self.enterContext(patch.object(paths, "CONTROLLER_TIMETABLE_PATH", self.path))
+        self.enterContext(patch.object(paths, "ROAD_INFO_PATH", config / "lib/road_info.json"))
+        self.enterContext(patch.object(cross_info_functions, "CROSS_INFO_PATH", config / "lib/cross_info.json"))
+        self.enterContext(patch.object(paths, "INTERSECTION_RESULT_CONFIG_PATH",
+                                       config / "intersection_result_config.json"))
+        self.enterContext(patch("runtime.registration.get_intersection_result_config", return_value={}))
+        store.snapshot(config, root, "install")
+        self.sync = NacosControllerTimetableSync(self.path)
+        self.assertTrue(self.sync_tables())
+        empty = build_registry([], set(), {}, {}, {}, {}, {}, {})
+        warehouse = ResultWarehouse()
+        live = RoadAdmission(SimpleNamespace(road_registry=empty), warehouse)
+        self.assertTrue(live.publish(1, dedicated_source=True))
+        self.sync.platform_scope = live.compilation_scope
+        self.sync.registration_changed = live.recheck
+        with live.activate():
+            self.assertTrue(live.permits(ROAD, T9), live.active.issues)
+            frame, permit = self.frame(T9)
+            warehouse.replace([frame], batch_id="old", flow_permissions={ROAD: permit})
+        before = store.current_id()
+        original = self.schedules
+        self.schedules = {ROAD: {"2": {"00:00": "4"}}}
+        with self.assertRaisesRegex(ValueError, "no usable periods"):
+            self.sync_tables()
+        suspended = store.current_id()
+        self.assertNotEqual(before, suspended)
+        self.assertFalse(live.permits(ROAD, T9))
+        self.assertIsNone(warehouse.flow_permission(ROAD, "old"))
+        with live.activate():
+            self.assertFalse(live.permits(ROAD, T9))
+        self.schedules = original
+        self.assertTrue(self.sync_tables())
+        self.assertNotEqual(store.current_id(), suspended)
+        self.assertFalse(live.permits(ROAD, T9))
+        with live.activate():
+            self.assertTrue(live.permits(ROAD, T9), live.active.issues)
+            self.assertEqual(self.frame(T9)[1]["program"], "6")
+        self.assertIsNone(warehouse.flow_permission(ROAD, "old"))
