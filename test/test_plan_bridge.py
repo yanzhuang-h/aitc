@@ -141,7 +141,7 @@ def _trace(result):
     t = result["meta"]["trace"]
     keys = ("name", "step_id", "parent_step_id", "status", "tool", "tool_call_id", "result_status",
             "execution", "transport", "scope_ref", "elapsed_ms", "network_attempted", "invoked",
-            "server_response_id", "model", "usage", "source", "batch_id", "operation")
+            "server_response_id", "call_id", "http_status", "api_ms", "contract", "revision_ref", "source_ref", "model", "usage", "source", "batch_id", "operation")
     return {k: t.get(k) for k in ("request_id", "query_trace_id", "host_ms", "login_ref", "session_ref",
                                    "authority_ref", "plan_ref", "plan_version", "model_usage")} | {
         "steps": [{k: s[k] for k in keys if k in s} for s in t["steps"] if s["name"] in ("tool", "transport")
@@ -164,7 +164,8 @@ def check_confirmation(core, ask, row, other=None):
     if other:
         assert ask(approval)["meta"]["memory"]["state"] == "conflict"
         counts.append(core("counts")["reads"])
-    assert counts[-2 if other else -1:] == [initial["reads"] + 1] * (2 if other else 1)
+    expected = [initial["reads"], initial["reads"] + 1]
+    assert counts == ([expected[0]] * 2 + [expected[1]] * 2 if other else expected)
     traces = [_trace(result), _trace(answer)]
     assert traces[0]["plan_ref"] and traces[0]["plan_ref"] == traces[1]["plan_ref"]
     tool, = [s for s in traces[1]["steps"] if s["name"] == "tool"]
@@ -206,6 +207,19 @@ class LivePlanTests(TestCase):
             _check(current, ask(_approval(ask(ASK))))
             self.assertNotEqual(current["batch_id"], first["batch_id"])
         local.assert_not_called()
+
+    def test_idle_connection_deadline_and_eof(self):
+        import socket
+        from datahub import MemoryQueryLayer, ResultWarehouse, ShortTermMemory, ConfigService
+        service = MemoryQueryLayer(ShortTermMemory(), ResultWarehouse(), ConfigService())
+        token = token_hex(32)
+        grant = ReadScope("source", "r1", {ROAD: "示例"}, {GENERATED})
+        bridge = PlanBridge(service, grants={token: grant}, timeout=0.5).start()
+        self.addCleanup(bridge.stop)
+        with socket.create_connection(("127.0.0.1", bridge.port), timeout=4) as idle:
+            idle.sendall(b"POST /mcp HTTP/1.1")
+            self.assertEqual(idle.recv(1), b"")
+        self.assertIn(ROAD, PlanBackend(port=bridge.port, token=token).scope().roads)
 
     def test_untrusted_reply_and_scope(self):
         plan = {"program": "3", "greens": [0, 53]}

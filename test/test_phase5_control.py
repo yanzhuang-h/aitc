@@ -187,7 +187,7 @@ def profile(mode, app, client, events):
         assert mode == "hung"
         with _stall(app, backend, ref, events) as pending:
             rows = run(app, client)
-            assert pending.done() and isinstance(pending.exception(), ConnectionError)
+            assert pending.done() and isinstance(pending.exception(), (ConnectionError, TimeoutError))
         return rows
 
 

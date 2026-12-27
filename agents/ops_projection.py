@@ -22,7 +22,7 @@ files_checked.shadow.state files_checked.trace.state needed~ platform_reported_g
 rounds.1.batch_id send_association send_records_total sent sent.0.at sent.0.batch_id sent.0.greens sent.0.program
 sent.0.records sent.0.source_override sent.1.greens sent_timing_matches_published sources.candidate sources.decision
 """.split())
-STAGES = {"model.select", "model.summary", "model.review", "model.plan", "tool", "approval", "route", "return",
+STAGES = {"transport", "model.select", "model.summary", "model.review", "model.plan", "tool", "approval", "route", "return",
           "archive_lookup", "proposal", "specialist", "learning.evidence", "flow_lookup",
           "batch_link", "candidate_replay", "batch_replay_check"}
 RESULTS = set(("ok failed skipped timeout error partial sent located matched included excluded unknown "
@@ -168,6 +168,14 @@ def _step(item):
     status = _choice(item.get("status"), RESULTS)
     out = dict(stage=name, status=status, step_id=_id(item.get("step_id")),
                parent_step_id=_id(item.get("parent_step_id")), **_timing(item))
+    if name == "transport":
+        out.update(transport=_choice(item.get("transport"), {"mcp_http"}),
+                   operation=_choice(item.get("operation"), {"scope", "query_latest_plan"}),
+                   source=_choice(item.get("source"), {"read_scope", "result_warehouse"}),
+                   execution=_choice(item.get("execution"), {"core"}),
+                   contract=_choice(item.get("contract"), {"plan-v1"}),
+                   scope_ref=_link(item.get("scope_ref")))
+        return out
     kind = item.get("result_status", item.get("result"))
     result = _choice(kind, RESULTS)
     if result:

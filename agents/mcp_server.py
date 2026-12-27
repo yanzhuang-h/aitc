@@ -187,6 +187,8 @@ def create_mcp_server(registry: ToolRegistry | None = None, *, plan_scope_provid
 
     server = RegistryServer(
         "aitc",
+        # SDK 会调用 basicConfig，未装日志的独立 Core 不能因此开启 INFO 流量明细。
+        log_level="WARNING" if scoped is not None else "INFO",
         instructions="AITC 只读诊断与查询。只能查证已有交通、配时及学习记录。",
     )
     if scoped is not None:

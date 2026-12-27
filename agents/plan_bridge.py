@@ -14,6 +14,7 @@ import time
 from .observation_queries import GENERATED, plan_reply
 from .ops_backend import authorized_diagnostics
 from .ops_mcp import SCOPE_META, SCOPE_URI, parse_scope, plan_scope
+from .ops_projection import _link
 from .ops_trace import step
 
 _HOST = "127.0.0.1"
@@ -72,7 +73,8 @@ class PlanBridge:
         headers = scope["headers"]
         auth = [v for k, v in headers if k == b"authorization"]
         match = re.fullmatch(rb"Bearer ([a-zA-Z0-9_-]{43,128})", auth[0]) if len(auth) == 1 else None
-        if (not match or scope["method"] != "POST" or scope["path"] != "/mcp" or scope["query_string"]
+        if (not match or [v for k, v in headers if k == b"host"] != [f"{_HOST}:{self.port}".encode()]
+                or scope["method"] != "POST" or scope["path"] != "/mcp" or scope["query_string"]
                 or any(k == b"origin" for k, _ in headers)):
             return await Response(status_code=401)(scope, receive, send)
         if self._running >= self._cap:
@@ -91,7 +93,7 @@ class PlanBridge:
             async def collect(message):
                 nonlocal size
                 size += len(message.get("body", b""))
-                if size > _LIMIT:
+                if size > _LIMIT or len(messages) >= 8:
                     raise ValueError
                 messages.append(message)
 
@@ -115,10 +117,26 @@ class PlanBridge:
 
         if self._server is not None:
             raise RuntimeError("请使用新授权启动新实例")
+        from uvicorn.protocols.http.h11_impl import H11Protocol
+
+        cap, deadline = self._cap * 3, self._timeout + 1
+
+        class BoundedHTTP(H11Protocol):
+            # 在完整请求头进入 ASGI 前就限制连接数和寿命。即使没有首字节也会释放。
+            def connection_made(self, transport):
+                super().connection_made(transport)
+                self._expiry = self.loop.call_later(deadline, transport.abort)
+                if len(self.connections) > cap:
+                    transport.abort()
+
+            def connection_lost(self, exc):
+                self._expiry.cancel()
+                super().connection_lost(exc)
+
         self._socket = socket.create_server((_HOST, self.port), backlog=self._cap)
         self.port = self._socket.getsockname()[1]
         config = uvicorn.Config(self, host=_HOST, port=self.port, log_config=None, access_log=False,
-                                ws="none", interface="asgi3", proxy_headers=False, limit_concurrency=self._cap * 3,
+                                http=BoundedHTTP, ws="none", interface="asgi3", proxy_headers=False, limit_concurrency=self._cap * 3,
                                 timeout_keep_alive=1, timeout_graceful_shutdown=1, backlog=self._cap)
         self._server = uvicorn.Server(config)
         self._thread = Thread(target=self._server.run, kwargs={"sockets": [self._socket]}, daemon=True)
@@ -199,7 +217,9 @@ class PlanBackend:
                     return parse_scope(await client.read_resource(SCOPE_URI, cache_mode="bypass"))
 
                 scope = await read()
-                event.update(scope_ref=scope.ref, execution="core", source="result_warehouse")
+                event.update(scope_ref=scope.ref, execution="core", source_ref=_link(scope.source),
+                             revision_ref=_link(scope.revision), contract="plan-v1",
+                             source="result_warehouse" if args else "read_scope")
                 if args is None:
                     return scope
                 if scope.ref != expected or not scope.permits(GENERATED, args):
@@ -216,6 +236,8 @@ class PlanBackend:
                 raise ConnectionError("查询繁忙")
             try:
                 return asyncio.run(self._exchange(args, expected, event))
+            except TimeoutError:
+                raise TimeoutError("Core 查询超时") from None
             except Exception:
                 raise ConnectionError("无法核实 Core 返回或当前授权") from None
             finally:
