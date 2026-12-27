@@ -1,11 +1,12 @@
 {"schema": 1, "seed_sha256": "8c5f081d392b32ad6eea1e8a264f1d7a804590166f925be49f487a1cf3e3f9c0",
- "review": {"ids": ["REG02", "REG04"], "reason": "启动绑定策略，隔离实收复核两口资格、撤销、同号重登与邻口。", "base": "2dcb2d5c515384d5a6f8bb603e81452d61d05e16"},
+ "review": {"ids": ["CFG01", "CFG02", "CFG03", "CFG04", "CFG05", "CTL02", "CTL03", "CTL04", "LRN03", "OPS02", "OPS03", "QA03", "REG01", "REG02", "REG04", "REG06", "TIM03"], "reason": "新增逐方法控制门禁，原反例文字与必测项不变，按子项列明待补的隔离、历史或现场依据。", "base": "a85d014e8f37d32f308fe889fc67dd91b20759b3"},
  "scenarios": {
 
   "REG01": {
     "title": "存量、别名与基础登记",
     "expected": "北京原 67+32 个通州口同批各进一次平台入口，168 个海淀工程分组入口、特例和回退不变。原编号别名、合法默认 0、2702794 的方向底数资格继续生效。",
-    "pending": "给同一口叠加静态和动态记录，再删掉一条有效映射。断言没有双算、双发或落入海淀。267/99 只约束存量场景，34 个旧默认号差异逐口解析。",
+    "counterexample": "给同一口叠加静态和动态记录，再删掉一条有效映射。断言没有双算、双发或落入海淀。267/99 只约束存量场景，34 个旧默认号差异逐口解析。",
+    "needs": {"REG01.02": {"history": "旧默认号缺项按同期实用方案、配置和批次核对。"}},
     "required": {
       "REG01.01": {"test": "test/test_road_registry.py:RoadRegistryTests.test_startup_projection_matches_old_inputs_and_legacy_owners", "kind": "synthetic"},
       "REG01.02": {"test": "test/test_road_registry.py:RoadRegistryTests.test_repository_default_gaps_do_not_override_synthetic_timetable", "kind": "synthetic"},
@@ -17,7 +18,8 @@
   "REG02": {
     "title": "实例内自动登记与真实动态资格",
     "expected": "范围内配置分批到齐且预检通过，下一完整批次自动登记。无逐口本地号、白名单或重启要求。显式限制继续优先。",
-    "pending": "真实启动链引入两个清单外口。同流量同阶段，有动态资格者绿秒须区别于基准且隔离端实收，参考限定者只能给合法参考。禁止改静态集合、直接塞目标或把仅登记当动态授权。",
+    "counterexample": "真实启动链引入两个清单外口。同流量同阶段，有动态资格者绿秒须区别于基准且隔离端实收，参考限定者只能给合法参考。禁止改静态集合、直接塞目标或把仅登记当动态授权。",
+    "needs": {"REG02.08": {"field": "核准专供来源、真实新口的当批发送、平台接收与信号机执行反馈。"}},
     "required": {
       "REG02.09": {"test": "test/test_instance_binding.py:InstanceBindingTests.test_online_bootstrap_auto_dual_road_loopback_restart_and_regrant", "kind": "isolated_tcp"},
       "REG02.10": {"test": "test/test_instance_binding.py:InstanceBindingTests.test_explicit_and_unknown_scopes_cannot_acquire_auto_policy", "kind": "synthetic"},
@@ -34,7 +36,7 @@
   "REG03": {
     "title": "范围、撤销与在途旧帧",
     "expected": "范围只变而文件内容不变也要生效。未通知、暂时同步失败与明确撤销是三件事。确认撤销后，未发送的参考、动态、人工、微调及已选回退帧全部失效。",
-    "pending": "两客户端慢广播，取帧后、复核中、换批前撤销，再同号重登。不能靠删平台身份放行，旧尝试不得复活。已写入的帧单独记录。连续验证恢复首批及重启。",
+    "counterexample": "两客户端慢广播，取帧后、复核中、换批前撤销，再同号重登。不能靠删平台身份放行，旧尝试不得复活。已写入的帧单独记录。连续验证恢复首批及重启。",
     "required": {
       "REG03.09": {"test": "test/test_platform_lifecycle.py:PlatformLifecycleTests.test_real_core_same_pid", "kind": "isolated_tcp", "subtests": {"rows": 1, "dedicated_source_rows": 1}},
       "REG03.10": {"test": "test/test_publication_history.py:PublicationHistoryTests.test_revoke_between_check_and_write_also_blocks_late_batch", "kind": "synthetic"},
@@ -51,7 +53,8 @@
   "REG04": {
     "title": "检测器冲突、换绑与缓存",
     "expected": "检测器归属唯一，保留原有合法路由。候选冲突不能由编号顺序裁决。换绑清旧车流、排队、溢出、最近经验和过期许可，保留邻口。",
-    "pending": "两个新口争同一设备，交换编号、冷启动、热增与重启都得出相同归属结论。仅换实例范围且沿用同一 cross_info 对象再验。新口不抢已确认的老口设备。",
+    "counterexample": "两个新口争同一设备，交换编号、冷启动、热增与重启都得出相同归属结论。仅换实例范围且沿用同一 cross_info 对象再验。新口不抢已确认的老口设备。",
+    "needs": {"REG04.04": {"isolated": "两新口争用同一设备时对比冷启、热增和重启的最终归属。"}},
     "required": {
       "REG04.08": {"test": "test/test_instance_binding.py:InstanceBindingTests.test_online_bootstrap_auto_dual_road_loopback_restart_and_regrant", "kind": "isolated_tcp"},
       "REG04.06": {"test": "test/test_platform_lifecycle.py:PlatformLifecycleTests.test_real_core_same_pid", "kind": "isolated_tcp", "subtests": {"rows": 1, "dedicated_source_rows": 1}},
@@ -66,7 +69,7 @@
   "REG05": {
     "title": "独立城市与多线程实例隔离",
     "expected": "显式纯平台部署与北京兼容部署分离。实例范围、调度、别名、底数和数据版本到达同步、收数、并发决策、广播、日更、回放。",
-    "pending": "同一编号在北京和齐齐哈尔使用不同配置。空实例→6 口→撤销恢复，坏配置不得启动北京默认组。验证无跨实例输入、2702736 别名、1700269 例外、经验或许可。200 口仅核登记。",
+    "counterexample": "同一编号在北京和齐齐哈尔使用不同配置。空实例→6 口→撤销恢复，坏配置不得启动北京默认组。验证无跨实例输入、2702736 别名、1700269 例外、经验或许可。200 口仅核登记。",
     "required": {
       "REG05.06": {"test": "test/test_platform_instance.py:PlatformInstanceTests.test_isolated_install_identity_snapshot_upgrade_and_rollback_guard", "kind": "synthetic"},
       "REG05.07": {"test": "test/test_platform_instance.py:PlatformInstanceTests.test_malformed_missing_or_crossed_identity_stops_before_fallback", "kind": "synthetic"},
@@ -83,7 +86,8 @@
   "CFG01": {
     "title": "Nacos 双表与接口热更新",
     "expected": "cross_info、road_info 接口继续兼容。双表与路口配置在完整批次使用同一可用快照。内容不变但选表、范围或首零资格改变须重编。",
-    "pending": "重复、乱序、半更新、进程重启、同名覆盖和旧发布迟到。复读方案只能证明这次两次读取相同。无共同版本不得伪造原子性，不能混搭新旧配置。",
+    "counterexample": "重复、乱序、半更新、进程重启、同名覆盖和旧发布迟到。复读方案只能证明这次两次读取相同。无共同版本不得伪造原子性，不能混搭新旧配置。",
+    "needs": {"CFG01.03": {"field": "平台双表共同版本或实际发布顺序及生效记录。"}},
     "required": {
       "CFG01.01": {"test": "test/test_config_api_full.py:ConfigApiTestCase.test_cross_info_validate_update_and_code_config", "kind": "synthetic"},
       "CFG01.02": {"test": "test/test_config_http_compat.py:ConfigHttpCompatibility.test_old_clients_and_shared_layout", "kind": "synthetic"},
@@ -97,7 +101,8 @@
   "CFG02": {
     "title": "工作日调度、缺口与时效",
     "expected": "按北京时间左闭右开，每天取约定工作日调度，1700269 保留调度 2。不可按数组顺序猜，不影响海淀、人工日历和学习日历。",
-    "pending": "唯一调度变为多套且缺选择依据，分别构造单独坏口和含健康邻口。检查同步报错至下次成功之前的决策和旧帧。区分暂时读失败、已知失配、正式撤销，补恢复与跨午夜。",
+    "counterexample": "唯一调度变为多套且缺选择依据，分别构造单独坏口和含健康邻口。检查同步报错至下次成功之前的决策和旧帧。区分暂时读失败、已知失配、正式撤销，补恢复与跨午夜。",
+    "needs": {"CFG02.12": {"history": "受阻切换点的同期双表与调度修订快照。"}},
     "required": {
       "CFG02.12": {"test": "test/test_plan_consistency_check.py:NoFlowPreflightTests.test_snapshot_keeps_adjacent_failed_switches_and_gaps", "kind": "synthetic"},
       "CFG02.13": {"test": "test/test_plan_consistency_check.py:NoFlowPreflightTests.test_snapshot_cli_does_not_mix_sources_or_modify_config", "kind": "synthetic"},
@@ -117,7 +122,8 @@
   "CFG03": {
     "title": "基准号、边界来源和最终号",
     "expected": "无默认号不妨碍解析。仅在物理链一致且资格明确时复用边界，最终编号按已核准结果，合法 0 不丢。无合法依据不借旧小时表、其他路口或最小键。",
-    "pending": "重编号、缺本口方案、同链多来源、仅部分边界、切换点和旧许可逐项比对。补全时段不可借用另一方案的已核准底数或自适应权。",
+    "counterexample": "重编号、缺本口方案、同链多来源、仅部分边界、切换点和旧许可逐项比对。补全时段不可借用另一方案的已核准底数或自适应权。",
+    "needs": {"CFG03.01": {"field": "同号阶段链冲突时的权威物理阶段顺序和上下限。"}},
     "required": {
       "CFG03.08": {"test": "test/test_plan_consistency_check.py:NoFlowPreflightTests.test_blocked_proof_keeps_fixed_limits_and_missing_stage_ids", "kind": "synthetic"},
       "CFG03.01": {"test": "test/test_platform_timetable.py:PlatformTimetableTests.test_complete_the_real_program_with_matching_physical_stage_bounds", "kind": "synthetic"},
@@ -132,7 +138,8 @@
   "CFG04": {
     "title": "相位别名与物理阶段身份",
     "expected": "2702736 的 RL、LL 只在该口做容量方向归一。原物理阶段、顺序、阶段边界及许可仍须独立核对。预检与运行须在同输入同口径下解释一致。",
-    "pending": "对已知原链 1/5/10/9/11，交换 10、11 或末段换 10，不得仅凭归一相同继承原资格。另测有权威映射的合法重复。无可信物理映射时明确缺证，不擅改现场表。",
+    "counterexample": "对已知原链 1/5/10/9/11，交换 10、11 或末段换 10，不得仅凭归一相同继承原资格。另测有权威映射的合法重复。无可信物理映射时明确缺证，不擅改现场表。",
+    "needs": {"CFG04.01": {"history": "原始阶段号与对应时段实际灯态，区分别名和物理阶段。"}},
     "required": {
       "CFG04.06": {"test": "test/test_platform_phase_semantics.py:StageIdentityTests.test_independent_stage_identity_before_capacity_alias", "kind": "synthetic"},
       "CFG04.07": {"test": "test/test_platform_phase_semantics.py:StageIdentityTests.test_both_raw_sources_required_and_legal_repeated_movement_preserved", "kind": "synthetic"},
@@ -147,7 +154,8 @@
   "CFG05": {
     "title": "首段零秒与尾部填充",
     "expected": "已核实的首零保留在报文中，观测和撤帧按真实放行阶段；区分全零、内零、布尔值、尾部填充和合法 0 号方案。",
-    "pending": "短链灯态、阶段编号错位、时段切换、同号首零资格撤销以及完整重发。配置、Safety、格式化、结果仓与接收端需一致。",
+    "counterexample": "短链灯态、阶段编号错位、时段切换、同号首零资格撤销以及完整重发。配置、Safety、格式化、结果仓与接收端需一致。",
+    "needs": {"CFG05.01": {"field": "首段为零时设备侧实际接收的有序阶段明细。"}},
     "required": {
       "CFG05.01": {"test": "test/test_skipped_controller_stage.py:SkippedStageTests.test_sender_keeps_zero_and_other_stages", "kind": "synthetic", "count": 6},
       "CFG05.02": {"test": "test/test_skipped_controller_stage.py:SkippedStageTests.test_skipped_movement_needs_no_flow_but_its_stage_must_still_match", "kind": "synthetic"},
@@ -160,7 +168,7 @@
   "CFG06": {
     "title": "人工指定与浮动秒数",
     "expected": "road_state 与 floating_value 保持不同语义。人工方案覆盖、浮动秒数、边界裁剪分别留证。业务时刻与发送时刻分开。",
-    "pending": "使用真实隔离配置，测试 UTC 与北京时间宿主、结束分钟、跨午夜、跨浮动槽、同一时段内规则修改撤销。在途旧帧重验，不能仅检测方案号。保留历史日历。",
+    "counterexample": "使用真实隔离配置，测试 UTC 与北京时间宿主、结束分钟、跨午夜、跨浮动槽、同一时段内规则修改撤销。在途旧帧重验，不能仅检测方案号。保留历史日历。",
     "required": {
       "CFG06.07": {"test": "test/test_platform_floating_guard.py:PlatformFloatingGuardTests.test_batch_clock_is_beijing_and_legacy_keeps_host_calendar", "kind": "synthetic", "count": 2},
       "CFG06.08": {"test": "test/test_platform_floating_guard.py:PlatformFloatingGuardTests.test_same_program_rejected_after_last_slot_or_midnight", "kind": "synthetic", "count": 2},
@@ -182,7 +190,7 @@
   "IN01": {
     "title": "过车、接收和反馈时间",
     "expected": "实时窗口按实际过车与阶段观测时钟，回放按到达时间推进。保留真实接收时刻和推断标记。",
-    "pending": "迟到、批量到达、边界秒、乱序、重复、未来和非法时间。两窗数据归属一致，不能把无证据解释为空窗。",
+    "counterexample": "迟到、批量到达、边界秒、乱序、重复、未来和非法时间。两窗数据归属一致，不能把无证据解释为空窗。",
     "required": {
       "IN01.01": {"test": "test/test_input_timebase_diagnostics.py:InputTimebaseDiagnosticsTests.test_frozen_windows_preserve_passage_and_receipt_boundaries", "kind": "synthetic"},
       "IN01.02": {"test": "test/test_input_timebase_diagnostics.py:InputTimebaseDiagnosticsTests.test_arrival_between_flow_windows_waits_for_next_batch", "kind": "synthetic"},
@@ -194,7 +202,7 @@
   "IN02": {
     "title": "扩展车道与预测器兼容",
     "expected": "按当前进口配置接收高位车道 FLOW/QUEUE，旧预测器输入形状不变。坏记录只隔离局部。",
-    "pending": "车道 7–9、错进口、无映射、坏队列和新旧绑定交替。不得把无效排队当清空信号，不影响其他路口后续数据。",
+    "counterexample": "车道 7–9、错进口、无映射、坏队列和新旧绑定交替。不得把无效排队当清空信号，不影响其他路口后续数据。",
     "required": {
       "IN02.01": {"test": "test/test_detector_rebinding.py:DetectorRebindingTests.test_high_lane_reaches_both_windows_and_expires_on_layout_change", "kind": "synthetic"},
       "IN02.02": {"test": "test/test_detector_rebinding.py:DetectorRebindingTests.test_high_queue_lane_retains_reports_and_seven_slot_prediction_input", "kind": "synthetic"},
@@ -206,7 +214,7 @@
   "IN03": {
     "title": "缺测、零流量、心跳",
     "expected": "进口覆盖、受控车道需求、设备在线和平台选用分开。受控零需求不能借长经验，无观测不能填零。",
-    "pending": "同进口多摄像机分时过期，只有非受控车有流，只有心跳，只有阶段灯态。逐一断言缺测方向、有效期和允许动作。",
+    "counterexample": "同进口多摄像机分时过期，只有非受控车有流，只有心跳，只有阶段灯态。逐一断言缺测方向、有效期和允许动作。",
     "required": {
       "IN03.01": {"test": "test/test_platform_flow_coverage.py:PlatformFlowCoverageTests.test_camera_reporting_on_another_mapped_lane_distinguishes_zero_from_missing", "kind": "synthetic"},
       "IN03.02": {"test": "test/test_platform_flow_coverage.py:PlatformFlowCoverageTests.test_reported_approach_without_a_lane_for_the_selected_phase", "kind": "synthetic"},
@@ -219,7 +227,7 @@
   "IN04": {
     "title": "阶段反馈质量与冷启动预算",
     "expected": "稳定周期按选中方案和实际阶段对齐，拒绝卡灯、冲突、长缺口和未知阶段。保留合格本批证据。",
-    "pending": "两轮错序、切方案、第一轮不足、分母含坏记录。冷启动阶段预算不得被后续通用转换抹去，也不能跨方案错误借用。",
+    "counterexample": "两轮错序、切方案、第一轮不足、分母含坏记录。冷启动阶段预算不得被后续通用转换抹去，也不能跨方案错误借用。",
     "required": {
       "IN04.01": {"test": "lib/data_ANS/tests/test_flow_allocator_shadow.py:FlowAllocatorShadowTests.test_tongzhou_rejects_incomplete_or_sparse_input_but_accepts_qualified_window", "kind": "synthetic"},
       "IN04.02": {"test": "lib/data_ANS/tests/test_flow_allocator_shadow.py:FlowAllocatorShadowTests.test_mature_window_uses_cycle_evidence_for_online_intersections", "kind": "synthetic"},
@@ -232,7 +240,7 @@
   "TIM01": {
     "title": "独放、共放与分段",
     "expected": "保持实际阶段顺序，方向底数累计有效阶段。独放兼顾直左、共放按有效目标，重复方向保留原分段，不重复计时或借无依据余量。",
-    "pending": "重复阶段、对向非对称、专左、只报单进口。核对方向底数、最小绿以上秒数、有效目标和每阶段判据。",
+    "counterexample": "重复阶段、对向非对称、专左、只报单进口。核对方向底数、最小绿以上秒数、有效目标和每阶段判据。",
     "required": {
       "TIM01.01": {"test": "lib/control_functions/global_processors/tests/test_tongzhou_flow.py:TongzhouFlowTests.test_single_release_and_shared_phase_do_not_duplicate_demand", "kind": "synthetic"},
       "TIM01.02": {"test": "lib/control_functions/global_processors/tests/test_tongzhou_flow.py:TongzhouFlowTests.test_repeated_phases_share_total_demand", "kind": "synthetic"},
@@ -244,7 +252,7 @@
   "TIM02": {
     "title": "局部缺测与证据过期",
     "expected": "缺测独放守底数，合放一侧缺测不能减时，其他有依据阶段照常调整。整口缺测优先合法参考。",
-    "pending": "LR 缺 R、U 有效时 50/35 → 50/49，过期且同批参考仍有效再回 50/35。全口缺测、缺参考、超总绿以及恢复各验一次，检查实际允许发送的秒数。",
+    "counterexample": "LR 缺 R、U 有效时 50/35 → 50/49，过期且同批参考仍有效再回 50/35。全口缺测、缺参考、超总绿以及恢复各验一次，检查实际允许发送的秒数。",
     "required": {
       "TIM02.07": {"test": "test/test_platform_dynamic_timing.py:DynamicTimingTests.test_tcp_permission_and_observation_discriminate_reference", "kind": "isolated_tcp", "subtests": {"dynamic": 1, "reference": 1}},
       "TIM02.01": {"test": "test/test_fine_turn_pilot.py:FineTurnPilotTests.test_missing_peer_protected_and_expiry_revalidates_original_table", "kind": "synthetic"},
@@ -258,7 +266,8 @@
   "TIM03": {
     "title": "1700269 冷启动不抹去已验证目标",
     "expected": "灯态稳定周期不足只限制依赖它的微调，不得清空质量合格的同批方向目标。超容量只加不减，不冒充阈值命中。",
-    "pending": "固定历史切片对应的脱敏输入，调度 2 方案 10 期望 50/38/72/47，禁止整口退回 20/38/25/47。再去掉经验版本或让输入质量失败，禁止盲目加秒。",
+    "counterexample": "固定历史切片对应的脱敏输入，调度 2 方案 10 期望 50/38/72/47，禁止整口退回 20/38/25/47。再去掉经验版本或让输入质量失败，禁止盲目加秒。",
+    "needs": {"TIM03.01": {"history": "按同期流量、灯态和经验版本复核历史调度 2 的目标。"}},
     "required": {
       "TIM03.05": {"test": "test/test_platform_dynamic_timing.py:DynamicLaneProofTests.test_zero_lane_needs_coverage_for_lookup_over_capacity_and_lending", "kind": "synthetic"},
       "TIM03.01": {"test": "test/test_fine_turn_pilot.py:FineTurnPilotTests.test_evening_partial_observation_keeps_over_capacity_targets_across_sparse_round", "kind": "synthetic"},
@@ -270,7 +279,7 @@
   "TIM04": {
     "title": "高峰排队、平峰空放及短时断流",
     "expected": "高峰核实排队与下游接收，平峰核实服务下限、空放和完整观测。阶段反馈微调保留原 3 秒约束，独立于经验重算。",
-    "pending": "排队矛盾、下游未知、失效、重复观测、断流后无当期放行证据。不得累计加秒或随机改变，旧反馈不得跨时段延用。",
+    "counterexample": "排队矛盾、下游未知、失效、重复观测、断流后无当期放行证据。不得累计加秒或随机改变，旧反馈不得跨时段延用。",
     "required": {
       "TIM04.01": {"test": "lib/data_ANS/tests/test_phase_service.py:PhaseServiceTest.test_queue_only_discharge_requires_two_observed_releases_and_current_downstream_clear", "kind": "synthetic"},
       "TIM04.02": {"test": "lib/data_ANS/tests/test_phase_service.py:PhaseServiceTest.test_repeated_real_queue_and_sustained_flow_still_need_downstream_confirmation", "kind": "synthetic"},
@@ -283,7 +292,7 @@
   "TIM05": {
     "title": "半小时核准底数与候选学习",
     "expected": "平台为默认。仅匹配版本、路口、签名、半小时与边界的已核准表可覆盖。反馈不足、缺测、超容量与普通候选不能自动变成长期依据。",
-    "pending": "核准 55/36 命中，15:00 或换车道回平台 50/35。无文件、未核准、越界、高峰低于参考、配置只改一项均验。新口无需预制底数。",
+    "counterexample": "核准 55/36 命中，15:00 或换车道回平台 50/35。无文件、未核准、越界、高峰低于参考、配置只改一项均验。新口无需预制底数。",
     "required": {
       "TIM05.01": {"test": "test/test_fine_turn_pilot.py:FineTurnPilotTests.test_candidate_counts_dates_and_only_approved_matching_window_is_consumed", "kind": "synthetic"},
       "TIM05.02": {"test": "test/test_fine_turn_pilot.py:FineTurnPilotTests.test_published_baseline_matches_stage_layout_and_expires_at_half_hour", "kind": "synthetic"},
@@ -294,7 +303,7 @@
   "TIM06": {
     "title": "车道容量与相关方向借时",
     "expected": "有需求的受控车道需有覆盖依据。无记录的零槽不同于已实测零。直行、1A 专左各用自身车道，非容量车道排除。",
-    "pending": "静态口、原追加口及获动态资格的新口同输入。仅部分覆盖时不能命中、走超容量或借时；补足实测覆盖后允许。只换掩码不换表时旧命中失效。",
+    "counterexample": "静态口、原追加口及获动态资格的新口同输入。仅部分覆盖时不能命中、走超容量或借时；补足实测覆盖后允许。只换掩码不换表时旧命中失效。",
     "required": {
       "TIM06.07": {"test": "test/test_platform_dynamic_timing.py:DynamicTimingTests.test_tcp_permission_and_observation_discriminate_reference", "kind": "isolated_tcp", "subtests": {"dynamic": 1, "reference": 1}},
       "TIM06.01": {"test": "lib/data_ANS/tests/test_flow_time_allocator.py:FlowTimeAllocatorTests.test_partial_points_cannot_supply_threshold_or_over_capacity_time", "kind": "synthetic"},
@@ -308,7 +317,7 @@
   "LRN01": {
     "title": "采集、日更与生效范围",
     "expected": "采集、入池、达阈值、发布、运行读取、本轮命中分别核验。无表冷启动可积累，不发布空表，不放松显式白名单。",
-    "pending": "新口无历史→未达阈值→达标发布→读回命中。另设只采不更新口，验证未激活版本和隔离补训不会进入在线决策。",
+    "counterexample": "新口无历史→未达阈值→达标发布→读回命中。另设只采不更新口，验证未激活版本和隔离补训不会进入在线决策。",
     "required": {
       "LRN01.01": {"test": "lib/data_ANS/tests/test_experience_runtime.py:ExperienceRuntimeTests.test_default_collection_and_update_scopes_are_independent", "kind": "synthetic"},
       "LRN01.02": {"test": "lib/data_ANS/tests/test_experience_runtime.py:ExperienceRuntimeTests.test_first_start_can_learn_from_empty_or_missing_table", "kind": "synthetic"},
@@ -321,7 +330,7 @@
   "LRN02": {
     "title": "事件日、长周期与迟到补录",
     "expected": "来源日按事件时间，保留跨十分钟稳定周期和长周期判定。日更、补录、迟到重扫、幂等和重建顺序保持原约束。",
-    "pending": "跨日 FLOW/EXTEND/QUEUE，晚到更正、已完成日重复、次日上下文变化。不能遗漏、重复计数或把复用写成新发布。",
+    "counterexample": "跨日 FLOW/EXTEND/QUEUE，晚到更正、已完成日重复、次日上下文变化。不能遗漏、重复计数或把复用写成新发布。",
     "required": {
       "LRN02.01": {"test": "lib/data_ANS/tests/test_cycle_quality.py:CycleQualityTests.test_two_hundred_second_cycles_expand_when_three_do_not_fit", "kind": "synthetic"},
       "LRN02.02": {"test": "lib/data_ANS/tests/test_raw_feedback_normalizer.py:RawFeedbackNormalizerTests.test_online_feedback_can_verify_two_in_window_cycles_with_a_crossing_third", "kind": "synthetic"},
@@ -334,7 +343,8 @@
   "LRN03": {
     "title": "撤销、重登与日内换绑",
     "expected": "活动配置与旧数据有独立生命周期。撤销 A 不应让健康 B 永久失去学习。保留活动表校验、可恢复历史和变更前证据。",
-    "pending": "A 有历史经验后正式撤销并移出配置，B 仍有合格样本。A 同号换布局重登，旧经验不得静默套用。跨变更学习按有效区间处理，无法证明的窗口排除并说明。",
+    "counterexample": "A 有历史经验后正式撤销并移出配置，B 仍有合格样本。A 同号换布局重登，旧经验不得静默套用。跨变更学习按有效区间处理，无法证明的窗口排除并说明。",
+    "needs": {"LRN03.07": {"history": "检测器换绑时点、同日样本和活动经验版本。"}},
     "required": {
       "LRN03.06": {"test": "lib/data_ANS/tests/test_experience_runtime.py:ExperienceRuntimeTests.test_revocation_validates_old_row_and_allows_other_road_to_publish", "kind": "synthetic"},
       "LRN03.07": {"test": "lib/data_ANS/tests/test_experience_runtime.py:ExperienceRuntimeTests.test_only_post_rebinding_windows_count_toward_threshold", "kind": "synthetic"},
@@ -352,7 +362,7 @@
   "LRN04": {
     "title": "发布一致性与回滚",
     "expected": "只读当前生效版本，表、掩码和元数据一致。采样、候选、发布和回滚分离。",
-    "pending": "原子替换、发布中断、旧哈希、回滚恢复、同表换掩码。确认候选不生效，邻口不丢，恢复一次且不重复混入。",
+    "counterexample": "原子替换、发布中断、旧哈希、回滚恢复、同表换掩码。确认候选不生效，邻口不丢，恢复一次且不重复混入。",
     "required": {
       "LRN04.01": {"test": "lib/data_ANS/tests/test_experience_publication_consistency.py:ExperiencePublicationConsistencyTests.test_manifest_interruption_is_recovered_with_original_rollback_snapshot", "kind": "synthetic"},
       "LRN04.02": {"test": "lib/data_ANS/tests/test_experience_publication_consistency.py:ExperiencePublicationConsistencyTests.test_new_measured_zero_publishes_and_rolls_back_masks_with_same_table", "kind": "synthetic"},
@@ -365,7 +375,7 @@
   "CTL01": {
     "title": "单口异常与整批故障分级",
     "expected": "已证明局限于单口的异常须保留诊断和原有合法处置，健康口继续协调、复核、回送。涉及全局快照或安全完整性失败保留原整批保护。",
-    "pending": "海淀、通州两组及新增口同批，在构建请求前和计算中分别制造局部失败。检查坏口撤帧、健康口实收、协调未被长度判断跳过。保留全局失败反例和恢复首批。",
+    "counterexample": "海淀、通州两组及新增口同批，在构建请求前和计算中分别制造局部失败。检查坏口撤帧、健康口实收、协调未被长度判断跳过。保留全局失败反例和恢复首批。",
     "required": {
       "CTL01.06": {"test": "test/test_platform_lifecycle.py:PlatformLifecycleTests.test_real_core_same_pid", "kind": "isolated_tcp", "subtests": {"rows": 1, "dedicated_source_rows": 1}},
       "CTL01.01": {"test": "test/integration/test_decision_tracing.py:DecisionTracingIntegrationTest.test_worker_failure_before_request_build_is_not_missing_from_trace", "kind": "synthetic"},
@@ -378,7 +388,8 @@
   "CTL02": {
     "title": "协调后复检与独立安全证据",
     "expected": "协调后再核上下限、周期、阶段及最终编号。独立配置覆盖、路口配置回退、部分覆盖和无依据分开，不能把部分验证记作完整。",
-    "pending": "冲突、缺独立规则、时段最小绿、超总绿、全零与当前最低总绿不可满足。只接受原有合法回退，不能自动编造现场规则。",
+    "counterexample": "冲突、缺独立规则、时段最小绿、超总绿、全零与当前最低总绿不可满足。只接受原有合法回退，不能自动编造现场规则。",
+    "needs": {"CTL02.04": {"field": "独立规则与现场有效上下限的来源和覆盖范围。"}},
     "required": {
       "CTL02.01": {"test": "test/integration/test_safety_gate.py:SafetyGateIntegrationTest.test_global_coordination_corruption_restores_captured_baseline_candidate", "kind": "synthetic"},
       "CTL02.02": {"test": "test/integration/test_safety_gate.py:SafetyGateIntegrationTest.test_post_coordinate_bounds_are_clamped_before_publication", "kind": "synthetic"},
@@ -391,7 +402,8 @@
   "CTL03": {
     "title": "批次、TCP 实收与故障",
     "expected": "逐帧按当前有效性复核，区分候选、入仓、验证、重复广播、多连接、写入、接收与现场执行。",
-    "pending": "慢客户端、日志盘故障、断连、同秒同方案不同批次。检查实际字节和连接关联，不能串批、双算或将写入当作设备执行。",
+    "counterexample": "慢客户端、日志盘故障、断连、同秒同方案不同批次。检查实际字节和连接关联，不能串批、双算或将写入当作设备执行。",
+    "needs": {"CTL03.01": {"field": "同批平台接收与信号机执行反馈，独立于本机发送完成。"}},
     "required": {
       "CTL03.01": {"test": "test/test_result_sender.py:ResultSenderTest.test_slow_broadcast_rechecks_each_client_and_holds_expired_frame", "kind": "synthetic"},
       "CTL03.02": {"test": "test/test_result_sender.py:ResultSenderTest.test_guard_io_error_skips_only_unverified_frame", "kind": "synthetic"},
@@ -404,7 +416,8 @@
   "CTL04": {
     "title": "同门协调与显式走廊范围",
     "expected": "既有协调仍在入仓前，新增影子建议保持只读，动态登记不自动入廊。严核阶段、执行证据、路段、时间和批次类型。",
-    "pending": "同一批关闭、开启、超时、冲突及缺证对比帧与许可。时间戳同值异类型不得证明实况。接口按唯一交接文档维护，不改同门算法。",
+    "counterexample": "同一批关闭、开启、超时、冲突及缺证对比帧与许可。时间戳同值异类型不得证明实况。接口按唯一交接文档维护，不改同门算法。",
+    "needs": {"CTL04.01": {"history": "协调前候选、同批灯态和当日映射。", "field": "设备起绿、清空规则和区域断面实测依据。"}},
     "required": {
       "CTL04.01": {"test": "test/integration/test_green_wave_shadow.py:GreenWaveShadowTests.test_one_recommendation_after_publication_never_replaces_frames_or_permits", "kind": "synthetic"},
       "CTL04.02": {"test": "test/integration/test_green_wave_shadow.py:GreenWaveShadowTests.test_dual_strategy_conflict_or_incomplete_feedback_does_not_change_results_or_permits", "kind": "synthetic"},
@@ -417,7 +430,7 @@
   "CTL05": {
     "title": "Core 独立与查询权限",
     "expected": "Agent、模型、MCP 故障不阻断控制。登记范围与账号查询权限独立，禁止空缓存冒充运行实况。",
-    "pending": "新口热增叠加查询超时、在途撤权、切批和代理故障。健康控制帧与关闭 Agent 时一致，未授权用户看不到新增口。",
+    "counterexample": "新口热增叠加查询超时、在途撤权、切批和代理故障。健康控制帧与关闭 Agent 时一致，未授权用户看不到新增口。",
     "required": {
       "CTL05.01": {"test": "test/test_core_startup_boundary.py:CoreStartupBoundaryTests.test_cold_core_import_and_composition_without_optional_packages", "kind": "synthetic"},
       "CTL05.02": {"test": "test/test_plan_faults.py:IndependentControlTests.test_faults_do_not_gate_receive_decide_or_broadcast", "kind": "synthetic"},
@@ -429,7 +442,7 @@
   "OPS01": {
     "title": "配置外置、升级与回切",
     "expected": "shared 与实例隔离，旧版升级保留接口写入、命名空间和已删除配置，异常恢复保持可回退。",
-    "pending": "预检后平台继续更新、启动中断、迁移后回切、编译包启动。不能重新播种旧平台名单、覆盖用户配置或改运维原命令。",
+    "counterexample": "预检后平台继续更新、启动中断、迁移后回切、编译包启动。不能重新播种旧平台名单、覆盖用户配置或改运维原命令。",
     "required": {
       "OPS01.01": {"test": "test/test_config_store.py:ConfigTransactions.test_multi_file_rollback_and_atomic_commit", "kind": "synthetic"},
       "OPS01.02": {"test": "test/test_config_sync_integrity.py:ConfigSyncIntegrityTests.test_handover_preserves_old_http_write_and_preflight_deletion", "kind": "synthetic"},
@@ -441,7 +454,8 @@
   "OPS02": {
     "title": "核准底数、实例快照及日包",
     "expected": "需随批次保存当时生效的实例范围、选择策略、核准底数、经验与车道掩码。日包仍是一条命令，旧包不要求补传。",
-    "pending": "同日先后两版核准底数、跨半小时、配置换绑，宿主故意放不同表。回放只读包内快照。明确未启用、未匹配和版本缺失，最后一种不得判可比。",
+    "counterexample": "同日先后两版核准底数、跨半小时、配置换绑，宿主故意放不同表。回放只读包内快照。明确未启用、未匹配和版本缺失，最后一种不得判可比。",
+    "needs": {"OPS02.09": {"history": "同日两版核准底数及实际启用时间。"}},
     "required": {
       "OPS02.15": {"test": "test/test_day_batches.py:DayBatchTests.test_confirmed_activation_before_scorable_batch", "kind": "synthetic"},
       "OPS02.10": {"test": "test/test_day_reheat.py:ReheatReplayTests.test_single_selected_batch_after_regrant_keeps_neighbour_and_only_new_flow", "kind": "synthetic"},
@@ -463,7 +477,8 @@
   "OPS03": {
     "title": "日包归档及历史证据边界",
     "expected": "业务日 D 日志、D−1 来源日经验报告和 D 实际在用经验分开。保留旧包、当日预热、启动及切换边界。",
-    "pending": "缺前一日报告、历史材料少一段、跨零点、切池与重启。缺报告不得强制补包；无法复现段注明局限，不能借当日宿主配置或跨段预热。",
+    "counterexample": "缺前一日报告、历史材料少一段、跨零点、切池与重启。缺报告不得强制补包；无法复现段注明局限，不能借当日宿主配置或跨段预热。",
+    "needs": {"OPS03.04": {"history": "完整日包的决策、权限和发送对照。"}},
     "required": {
       "OPS03.01": {"test": "test/test_daily_export.py:DailyExport.test_one_command_retry_and_missing_core_log", "kind": "synthetic"},
       "OPS03.02": {"test": "test/test_daily_export.py:DailyExport.test_missing_previous_learning_is_advisory_only", "kind": "synthetic"},
@@ -476,7 +491,7 @@
   "OPS04": {
     "title": "新口诊断、批次和真实采用",
     "expected": "新口可按路口、批次和真实时间定位输入、经验版本、目标、人工改动、边界、最终帧及回送。缺证记未知。",
-    "pending": "对新口让经验命中后被复核裁剪或撤销，报告不能称完整采用。未知组不能默归海淀。同批相同内容不同连接不能当多次决策。",
+    "counterexample": "对新口让经验命中后被复核裁剪或撤销，报告不能称完整采用。未知组不能默归海淀。同批相同内容不同连接不能当多次决策。",
     "required": {
       "OPS04.01": {"test": "test/test_production_diagnostics.py:ProductionDiagnosticsTests.test_shadow_keeps_real_lane_vectors_config_and_experience_profile", "kind": "synthetic"},
       "OPS04.02": {"test": "test/test_production_diagnostics.py:ProductionDiagnosticsTests.test_registered_platform_road_records_batch_and_experience_in_summary", "kind": "synthetic"},
@@ -489,7 +504,7 @@
   "QA01": {
     "title": "可信基线与逐口跨版本对照",
     "expected": "冻结兼容场景和独立基线，按实例、输入时刻和路口对齐，维护每批应出现及应撤销集合。批准的新增变化单列。",
-    "pending": "对照自身副本不能证明版本等价。两边同漏一口、假动态、重复帧、阶段换序、0 变 false、42 变 42.0 均须报错。只忽略跨口排列和重新生成的标识值，仍核对关联。",
+    "counterexample": "对照自身副本不能证明版本等价。两边同漏一口、假动态、重复帧、阶段换序、0 变 false、42 变 42.0 均须报错。只忽略跨口排列和重新生成的标识值，仍核对关联。",
     "required": {
       "QA01.08": {"test": "test/test_replay_brief.py:ReplayBriefTests.test_summary_preserves_whole_warehouse_order_and_detects_other_road", "kind": "synthetic"},
       "QA01.09": {"test": "test/test_compare_release_replays.py:CompareReleaseReplaysTest.test_instance_group_is_recorded_not_taken_from_host", "kind": "synthetic"},
@@ -505,7 +520,7 @@
   "QA02": {
     "title": "入仓与可发送性分别比较",
     "expected": "对比同一历史批次的候选、整仓帧、许可、复检选中帧及原因。单口过滤只用于下钻，不代替整仓。",
-    "pending": "保持入仓完全一致，只改为拒发、观测过期回基准或改变许可。比较必须定位到该口该批，模拟可发不得当作真实发送。",
+    "counterexample": "保持入仓完全一致，只改为拒发、观测过期回基准或改变许可。比较必须定位到该口该批，模拟可发不得当作真实发送。",
     "required": {
       "QA02.01": {"test": "test/test_compare_release_replays.py:CompareReleaseReplaysTest.test_missing_and_new_roads_are_reported_without_allowlisting_whole_groups", "kind": "synthetic"},
       "QA02.02": {"test": "test/test_day_batches.py:DayBatchTests.test_compare_rejects_conflicting_decisions_and_does_not_infer_send", "kind": "synthetic"},
@@ -517,8 +532,14 @@
   "QA03": {
     "title": "必测项防静默消失",
     "expected": "复用 CI 四套 discover 的真实执行结果。声明必测项并保存独立期望，记录未发现、跳过、失败、中断和未验证。",
-    "pending": "关键用例移除、改名未映射、跳过、零样本、必达子场景未到、改测试预期掩盖退化，均应暴露。需新增专门的回归清单自检，当前引用仅为数据反例。",
+    "counterexample": "关键用例移除、改名未映射、跳过、零样本、必达子场景未到、改测试预期掩盖退化，均应暴露。需新增专门的回归清单自检，当前引用仅为数据反例。",
     "required": {
+      "QA03.16": {"test": "test/test_tongzhou_ci.py:GateTests.test_discovery_prefix_skip_and_fixture_review", "kind": "synthetic"},
+      "QA03.11": {"test": "test/test_tongzhou_ci.py:GateTests.test_one_new_link_cannot_hide_second_control_change", "kind": "synthetic", "count": 2, "subtests": {"new": 1, "changed": 1}},
+      "QA03.12": {"test": "test/test_tongzhou_ci.py:GateTests.test_reuse_requires_unchanged_case_and_method_specific_evidence", "kind": "synthetic", "count": 4, "subtests": {"baseline": 1, "wrong_case": 1, "no_detail": 1, "weak_test": 1}},
+      "QA03.13": {"test": "test/test_tongzhou_ci.py:GateTests.test_unclassified_test_needs_a_decision_but_agent_has_no_fake_scope", "kind": "synthetic"},
+      "QA03.14": {"test": "test/test_tongzhou_ci.py:GateTests.test_reg02_isolated_assertions_do_not_close_field_evidence", "kind": "synthetic"},
+      "QA03.15": {"test": "test/test_tongzhou_ci.py:GateTests.test_legacy_counterexample_and_evidence_contract", "kind": "synthetic"},
       "QA03.09": {"test": "test/test_tongzhou_ci.py:GateTests.test_guard_needs_its_own_assertion", "kind": "synthetic", "count": 3, "subtests": {"blank": 3}},
       "QA03.10": {"test": "test/test_tongzhou_ci.py:GateTests.test_verify_rebuilds_success_from_git_contract", "kind": "synthetic", "count": 9, "subtests": {"drift": 9}},
       "QA03.01": {"test": "test/test_road_migration.py:MigrationTests.test_corruption", "kind": "synthetic", "count": 8},
@@ -534,7 +555,8 @@
   "REG06": {
     "title": "平台展示分数与旧控制随机状态",
     "expected": "新口展示分数位于约定范围且不消费旧控制随机状态。",
-    "pending": "跨版相同随机种子下联验历史组候选。",
+    "counterexample": "跨版相同随机种子下联验历史组候选。",
+    "needs": {"REG06.01": {"history": "同一随机种子、同一真实输入的跨版本候选对照。"}},
     "required": {
       "REG06.01": {"test": "test/test_dynamic_admission.py:DynamicAdmissionTests.test_new_display_score_does_not_consume_legacy_control_randomness", "kind": "synthetic"}
     }

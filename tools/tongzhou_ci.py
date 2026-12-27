@@ -20,7 +20,7 @@ ROOTS = ("test", "lib/data_ANS/tests", "lib/control_functions/tests",
          "lib/control_functions/global_processors/tests")
 SCHEMA = "tongzhou-ci-v1"
 GATE = ("tools/tongzhou_ci.py", "test/test_tongzhou_ci.py")
-METHOD = re.compile(r"([\w/]+/test_\w+\.py):(\w+\.test_\w+)", re.ASCII)
+METHOD = re.compile(r"([\w/]+/test_\w+\.py):(\w+\.test\w*)", re.ASCII)
 SID = re.compile(r"[A-Z]{2,5}[0-9]{2,3}")
 
 
@@ -51,8 +51,20 @@ def _catalog(data):
     if doc["schema"] != 1 or not doc["scenarios"]:
         raise ValueError("场景清单为空或版本不支持")
     for sid, group in doc["scenarios"].items():
-        if not SID.fullmatch(sid) or any(not group[k] for k in ("title", "expected", "pending", "required")):
+        # 历史索引的 pending 是反例描述，不是对本次验收结果的声明。
+        if "pending" in group:
+            if "counterexample" in group:
+                raise ValueError("反例描述重复")
+            group["counterexample"] = group.pop("pending")
+        if not SID.fullmatch(sid) or not all(group.get(k) for k in ("title", "expected", "counterexample", "required")):
             raise ValueError("场景缺少范围或预期")
+        needs = group.get("needs", {})
+        if not isinstance(needs, dict) or needs.keys() - group["required"].keys():
+            raise ValueError("待证事项必须关联本组子项")
+        for sources in needs.values():
+            if (not isinstance(sources, dict) or not sources or sources.keys() - {"isolated", "history", "field"}
+                    or not all(isinstance(v, str) and v.strip() for v in sources.values())):
+                raise ValueError("待证事项需说明证据来源和缺项")
         for key, case in group["required"].items():
             match = METHOD.fullmatch(case["test"])
             labels = case.get("subtests", {})
@@ -68,14 +80,53 @@ def _cases(doc):
     return {key: case for g in doc["scenarios"].values() for key, case in g["required"].items()}
 
 
+def _domain(tree):
+    """只用依赖提示分类。跨域或证据不足的方法仍须由本次评审逐项说明。"""
+    imports = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom):
+            imports.add(node.module or "")
+        elif isinstance(node, ast.Import):
+            imports.update(alias.name for alias in node.names)
+    # HTTP 入口同时服务总控与控制，单凭装配类不能断定方法属于配时。
+    shared = imports & {"runtime.http_server", "runtime.ops_session"}
+    packages = {name.partition(".")[0] for name in imports - shared} - sys.stdlib_module_names
+    control = packages & {"control", "safety", "lib", "phase_check", "datahub", "Lambdas", "runtime"}
+    other = packages & {"agents", "models"}
+    if control:
+        return "mixed" if other else "control"
+    return "non_control" if not shared and other and packages == other else "unknown"
+
+
+def _skip_marker(node):
+    name = node.func if isinstance(node, ast.Call) else node
+    return getattr(name, "attr", getattr(name, "id", None)) in {"skip", "skipIf", "skipUnless", "skipTest"}
+
+
+def _test_method(node):
+    return (isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+            and node.name.startswith(unittest.TestLoader.testMethodPrefix))
+
+
 def _definitions(file, source):
     """仅解析变化的测试源。方法体改动、改名和断言变化单列，避免依赖行号。"""
     result = {}
-    for cls in ast.parse(source).body:
+    tree = ast.parse(source)
+    domain = _domain(tree)
+    # 同文件的夹具、辅助断言或类级装饰器变化也要复核已关联方法。
+    helpers = []
+    for item in tree.body:
+        if isinstance(item, ast.ClassDef):
+            helpers.extend(item.decorator_list)
+            helpers.extend(n for n in item.body if not _test_method(n))
+        elif not isinstance(item, (ast.Import, ast.ImportFrom)):
+            helpers.append(item)
+    fixture = _sha(str(list(map(ast.dump, helpers))).encode())
+    for cls in tree.body:
         if not isinstance(cls, ast.ClassDef):
             continue
         for node in cls.body:
-            if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) or not node.name.startswith("test_"):
+            if not _test_method(node):
                 continue
             key = f"{file}:{cls.name}.{node.name}"
             if key in result:
@@ -84,9 +135,43 @@ def _definitions(file, source):
             checks = [x for x in ast.walk(node) if isinstance(x, ast.Assert)
                       or (isinstance(x, ast.Call) and isinstance(x.func, ast.Attribute)
                           and x.func.attr.startswith(("assert", "skip", "fail", "subTest")))]
+            skipped = any(map(_skip_marker, cls.decorator_list + node.decorator_list + checks))
             result[key] = (_sha(ast.dump(node).encode()), _sha(str(list(map(ast.dump, checks))).encode()),
-                           any("skip" in ast.dump(x).lower() for x in cls.decorator_list + node.decorator_list + checks))
+                           skipped, domain, fixture)
     return result
+
+
+def _classify_tests(prior, current, changed, after, review, fixtures):
+    """逐个方法核对，PR 级的 review 或另一个方法的关联不能证明本项。"""
+    by_method = {}
+    for key, case in current.items():
+        by_method.setdefault(case["test"], []).append(key)
+    protected = {row["test"].partition(":")[0] for row in [*prior.values(), *current.values()]}
+    linked, reused, exempt, unlinked, unknown = {}, {}, [], [], []
+    for test in sorted(changed):
+        if test in by_method:
+            linked[test] = sorted(by_method[test])
+            continue
+        file = test.partition(":")[0]
+        domain = after[test][3] if len(after[test]) > 3 else "unknown"
+        control = file in protected or _root(file) != "test" or domain in ("control", "mixed")
+        proof = review.get("reuse", {}).get(test, {})
+        key = proof.get("case")
+        if (key in prior and prior[key] == current.get(key)
+                and key.partition(".")[0] in review.get("ids", ())
+                and len(proof.get("reason", "").strip()) >= 8
+                and prior[key]["test"] not in (changed | fixtures) and not after[test][2]):
+            reused[test] = key
+        elif (not control and domain == "non_control") or (
+                domain != "control" and _root(file) == "test" and file not in GATE
+                and len(review.get("non_control", {}).get(test, "").strip()) >= 8):
+            exempt.append(test)
+        elif control:
+            unlinked.append(test)
+        else:
+            unknown.append(test)
+    return dict(linked=linked, reuse=reused, non_control=exempt,
+                unlinked_control=unlinked, unclassified=unknown)
 
 
 def _audit(old, doc, base, files, before, after):
@@ -97,9 +182,11 @@ def _audit(old, doc, base, files, before, after):
     for sid, group in old_groups.items():
         if sid not in groups:
             causes.append("scenario_removed")
-        elif any(groups[sid][k] != group[k] for k in ("expected", "pending", "title")):
+        elif any(groups[sid].get(k) != group.get(k)
+                 for k in ("expected", "counterexample", "pending", "title", "needs")):
             approvals.add("expectation")
             changed.add(sid)
+    fixtures = {k for k in before.keys() & after.keys() if before[k][4:] != after[k][4:]}
     for key, case in prior.items():
         if key not in current:
             causes.append("required_removed")
@@ -110,12 +197,15 @@ def _audit(old, doc, base, files, before, after):
         if case != new:
             changed.add(key.split(".")[0])
             approvals.add("contract")
-        if before.get(case["test"]) != after.get(new["test"]):
+        if before.get(case["test"], ())[:3] != after.get(new["test"], ())[:3]:
             changed.add(key.split(".")[0])
             approvals.add("test_body")
+        if case["test"] in fixtures:
+            changed.add(key.split(".")[0])
+            approvals.add("fixture")
     added = after.keys() - before.keys()
     removed = before.keys() - after.keys()
-    touched = {k for k in before.keys() & after.keys() if before[k] != after[k]}
+    touched = {k for k in before.keys() & after.keys() if before[k][:3] != after[k][:3]}
     assertions = {k for k in touched if before[k][1] != after[k][1]}
     skipped = {k for k in touched | added if after[k][2]}
     renamed = {k for k in added if any(before[r][0] == after[k][0] for r in removed)}
@@ -128,18 +218,28 @@ def _audit(old, doc, base, files, before, after):
     new_cases = sorted(current.keys() - prior.keys())
     linked = {current[k]["test"] for k in new_cases}
     critical = any(not (_root(f) or f == CATALOG or f in GATE or f.endswith((".md", ".rst"))
-                       or f.startswith(("agents/", "models/", "web/", "docs/", ".github/"))) for f in files)
+                       or f.startswith(("agents/", "models/", "web/", "docs/", ".github/")) or f == "runtime/ops_session.py") for f in files)
     if critical and not linked.intersection(added | touched):
         approvals.add("reuse")
     review = doc.get("review", {})
     reviewed = set(review.get("ids", ()))
     justified = (review.get("base") == base and reviewed and reviewed <= groups.keys()
                  and changed <= reviewed and len(review.get("reason", "").strip()) >= 8)
+    # 独立模块的非控制说明也要绑定完整基点，但不要求填虚假的通州 ID。
+    evidence = review if review.get("base") == base else {}
+    methods = _classify_tests(prior, current, added | touched, after, evidence, fixtures)
+    if methods["reuse"]:
+        approvals.add("reuse")
+    if methods["unlinked_control"]:
+        causes.append("unlinked_control")
+    if methods["unclassified"]:
+        causes.append("unclassified")
     if prior and approvals and not justified:
         causes.append("review_required")
     return dict(violations=sorted(set(causes)), critical=critical, changed=sorted(changed),
                 review=sorted(approvals), justified=bool(justified),
-                basis_sha256=_sha(json.dumps(review, sort_keys=True).encode()) if justified else None,
+                methods=methods,
+                basis_sha256=_sha(json.dumps(evidence, sort_keys=True).encode()) if evidence else None,
                 enrolled=new_cases, added=len(added), removed=len(removed), renamed=len(renamed),
                 assertions=len(assertions), skipped=len(skipped), changed_methods=len(touched))
 
@@ -152,7 +252,9 @@ def _initial(base, head, doc):
                          required=case.get("subtests", {}), reached={})
     return dict(schema=SCHEMA, base=base, commit=head, status="not_run", stage="audit",
                 suites={root: {"status": "not_run"} for root in ROOTS}, cases=rows,
-                scenarios={sid: {"status": "not_run", "pending": True} for sid in doc["scenarios"]})
+                scenarios={sid: dict(status="not_run", pending=bool(group.get("needs")),
+                                     pending_evidence={k: sorted(v) for k, v in group.get("needs", {}).items()})
+                           for sid, group in doc["scenarios"].items()})
 
 
 def _prepare(path, ref):
@@ -421,6 +523,9 @@ def main(argv=None):
     if code:
         report["status"] = "failed"
     _write(path, report)
+    for category in ("unlinked_control", "unclassified"):
+        for method in report["audit"]["methods"][category]:
+            print(category, method)
     print("通州回归", report["status"], "首个差异", report["first_difference"])
     return code or int(not ok)
 
