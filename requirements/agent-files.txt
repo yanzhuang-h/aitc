@@ -1,3 +1,5 @@
+agent/harness.py
+agent/registry.py
 agent/ops_conversation.py
 agent/ops_memory.py
 agent/endpoint_breaker.py

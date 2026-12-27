@@ -1,5 +1,5 @@
 {"schema": 1, "seed_sha256": "8c5f081d392b32ad6eea1e8a264f1d7a804590166f925be49f487a1cf3e3f9c0",
- "review": {"ids": ["QA04"], "reason": "依赖 C3a。QA04.01 逐模块核验会话补参和授权存储的旧名别名，复用 HTTP 会话、跨用户、并发认领、超时保留与续查。保留日志分类，不迁 sqlite 文件或宿主身份。回退代码和清单，保留原私有目录。", "base": "04d74b85a195d067258e2b9f26bfb9e779bbd073"},
+ "review": {"ids": ["QA04"], "reason": "依赖 C3b。QA04.01 覆盖旧 Harness 和注册模块身份。模型、显式工具和只读授权沿用原测试。HTTP、周期回调、ToolRegistry 与混合业务工具不迁，回退本次双模块及清单。", "base": "2cb7104529a00368b8e97c5e1e2fafc4bff09408"},
  "scenarios": {
 
   "QA04": {
@@ -8,7 +8,7 @@
     "counterexample": "先加载新名再加载旧名造成状态分裂，或切换工作目录后误用当前目录的配置、经验或提示词。",
     "required": {
       "QA04.05": {"test": "test/test_qwen_smoke.py:QwenSmokeTests.test_local_only_entries_and_import_orders", "kind": "synthetic", "count": 5, "subtests": {"old_script": 1, "old_module": 1, "new_module": 1, "old_first": 1, "new_first": 1}},
-      "QA04.01": {"test": "test/test_module_name_compatibility.py:ModuleNameCompatibilityTests.test_both_import_orders_share_a_single_module", "kind": "synthetic", "count": 32, "subtests": {"old_first": 16, "new_first": 16}},
+      "QA04.01": {"test": "test/test_module_name_compatibility.py:ModuleNameCompatibilityTests.test_both_import_orders_share_a_single_module", "kind": "synthetic", "count": 36, "subtests": {"old_first": 18, "new_first": 18}},
       "QA04.02": {"test": "test/test_layout_compatibility.py:LayoutCompatibilityTests.test_public_module_commands", "kind": "synthetic", "count": 5, "subtests": {"plan_core": 1, "plan_cli": 1, "replay": 1, "capture": 1, "safety_audit": 1}},
       "QA04.03": {"test": "test/test_layout_compatibility.py:LayoutCompatibilityTests.test_core_paths_from_foreign_cwd", "kind": "synthetic", "count": 2, "subtests": {"baseline": 1, "shared": 1}},
       "QA04.04": {"test": "test/test_layout_compatibility.py:LayoutCompatibilityTests.test_agent_resources_without_control_or_inference", "kind": "synthetic"}
