@@ -54,11 +54,12 @@ git checkout --quiet --detach "$sha"
 [[ $(git rev-parse HEAD) == "$sha" && ! -e .env ]]
 git merge-base --is-ancestor "$base" HEAD
 python -V
-python -m pip check
-python -m compileall -q app datahub control agents models safety runtime infra
 export AITC_DATA_ROOT=/tmp/candidate AITC_DIAGNOSTIC_LOG_DIR=/tmp/candidate-logs
 export AITC_OPS_CI_FILE="$HOME/ops-ci.json" AITC_OPS_CI_SHA=$sha
 python -m tools.ops_eval_ci "$AITC_OPS_CI_FILE"
+python -m tools.tongzhou_ci --init --base "$base" --output "$HOME/tongzhou.json"
+python -m pip check
+python -m tools.compile_sources
 python -m tools.tongzhou_ci --base "$base" --output "$HOME/tongzhou.json" >"$HOME/ci.log" 2>&1 || {
   tail -20 "$HOME/ci.log"; exit 1;
 }

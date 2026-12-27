@@ -20,6 +20,8 @@ ROOTS = ("test", "lib/data_ANS/tests", "lib/control_functions/tests",
          "lib/control_functions/global_processors/tests")
 SCHEMA = "tongzhou-ci-v1"
 GATE = ("tools/tongzhou_ci.py", "test/test_tongzhou_ci.py")
+# 既保留脚本路径本来的复用审查，又核对它们与受检 Git 对象一致。
+GATE_SOURCES = (*GATE, "tools/verify_control.sh", "tools/compile_sources.py")
 METHOD = re.compile(r"([\w/]+/test_\w+\.py):(\w+\.test\w*)", re.ASCII)
 SID = re.compile(r"[A-Z]{2,5}[0-9]{2,3}")
 
@@ -83,19 +85,28 @@ def _cases(doc):
 def _domain(tree):
     """只用依赖提示分类。跨域或证据不足的方法仍须由本次评审逐项说明。"""
     imports = set()
+    relative = False
     for node in ast.walk(tree):
         if isinstance(node, ast.ImportFrom):
-            imports.add(node.module or "")
+            # 测试目录的相对导入不能仅凭同名模块自动认定为独立 Agent。
+            relative |= bool(node.level)
+            if node.module in {"runtime", "agents", "evaluation"}:
+                imports.update(f"{node.module}.{item.name}" for item in node.names)
+            else:
+                imports.add(node.module or "")
         elif isinstance(node, ast.Import):
             imports.update(alias.name for alias in node.names)
-    # HTTP 入口同时服务总控与控制，单凭装配类不能断定方法属于配时。
-    shared = imports & {"runtime.http_server", "runtime.ops_session"}
-    packages = {name.partition(".")[0] for name in imports - shared} - sys.stdlib_module_names
-    control = packages & {"control", "safety", "lib", "phase_check", "datahub", "Lambdas", "runtime"}
-    other = packages & {"agents", "models"}
-    if control:
+    shared = imports & {"runtime.http_server", "runtime.ops_session",
+                        "agents.mcp_server", "agents.observation_queries"}
+    # 旧 agents 下仍有交通业务，evaluation/core 下的控制对照也要逐项核验。
+    control_modules = {"evaluation.core", "agents.control_agent", "agents.control_tools", "agents.experts"}
+    direct = {name for name in imports if ".".join(name.split(".")[:2]) in control_modules}
+    packages = {name.partition(".")[0] for name in imports - shared - direct} - sys.stdlib_module_names
+    control = packages & {"core", "control", "safety", "lib", "phase_check", "datahub", "Lambdas", "runtime"}
+    other = packages & {"agent", "agents", "models"}
+    if control or direct:
         return "mixed" if other else "control"
-    return "non_control" if not shared and other and packages == other else "unknown"
+    return "non_control" if not relative and not shared and other and packages == other else "unknown"
 
 
 def _skip_marker(node):
@@ -119,7 +130,7 @@ def _definitions(file, source):
         if isinstance(item, ast.ClassDef):
             helpers.extend(item.decorator_list)
             helpers.extend(n for n in item.body if not _test_method(n))
-        elif not isinstance(item, (ast.Import, ast.ImportFrom)):
+        else:  # 同名夹具若换了导入来源，也要审查。
             helpers.append(item)
     fixture = _sha(str(list(map(ast.dump, helpers))).encode())
     for cls in tree.body:
@@ -136,8 +147,12 @@ def _definitions(file, source):
                       or (isinstance(x, ast.Call) and isinstance(x.func, ast.Attribute)
                           and x.func.attr.startswith(("assert", "skip", "fail", "subTest")))]
             skipped = any(map(_skip_marker, cls.decorator_list + node.decorator_list + checks))
+            # 混合文件里直接依赖控制的单个方法也不能用非控制说明豁免。
+            scope = domain
+            if domain == "mixed" and _domain(node) in ("control", "mixed"):
+                scope = "control"
             result[key] = (_sha(ast.dump(node).encode()), _sha(str(list(map(ast.dump, checks))).encode()),
-                           skipped, domain, fixture)
+                           skipped, scope, fixture)
     return result
 
 
@@ -209,7 +224,7 @@ def _audit(old, doc, base, files, before, after):
     assertions = {k for k in touched if before[k][1] != after[k][1]}
     skipped = {k for k in touched | added if after[k][2]}
     renamed = {k for k in added if any(before[r][0] == after[k][0] for r in removed)}
-    gate = any(f in GATE for f in files)
+    gate = any(f in GATE_SOURCES for f in files)
     workflow = any(f.startswith(".github/workflows/") for f in files)
     if gate:
         approvals.add("gate")
@@ -281,17 +296,17 @@ def _prepare(path, ref):
     audit = _audit(old, doc, base, files, before, after)
     audit["bootstrap"] = not listed
     audit["files"] = [{
-        "role": "workflow" if f.startswith(".github/workflows/") else "gate" if f in GATE else "catalog",
+        "role": "workflow" if f.startswith(".github/workflows/") else "gate" if f in GATE_SOURCES else "catalog",
         "before": _sha(_git("ls-tree", base, "--", f)),
         "after": _sha(_git("ls-tree", head, "--", f)),
-    } for f in files if f in GATE or f == CATALOG or f.startswith(".github/workflows/")]
+    } for f in files if f in GATE_SOURCES or f == CATALOG or f.startswith(".github/workflows/")]
     report["audit"] = audit
     # 不使用未提交的清单或方法定义。缺失的文件仍要由结果阶段逐项报未发现。
     entries = {case["test"].split(":")[0] for case in _cases(doc).values()}
     inputs = {file: _sha(_git("ls-tree", head, "--", file)) for file in entries}
     for row in report["cases"].values():
         row["test_source_sha256"] = inputs[row["test"].split(":")[0]]
-    for file in sorted(entries | {CATALOG, *GATE}):
+    for file in sorted(entries | {CATALOG, *GATE_SOURCES}):
         if (not Path(file).is_file() or Path(file).is_symlink()
                 or Path(file).read_bytes() != _git("show", f"{head}:{file}")):
             audit["violations"].append("source_mismatch")
