@@ -1,6 +1,10 @@
-"""路口运行策略；上线批次只用于标注，策略由本地onboard登记。"""
+"""存量平台策略与当前实例的追加范围。调度号、方案号和接管授权互相独立。"""
 
+from contextlib import contextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass
 import json
+from types import MappingProxyType
 from pathlib import Path
 
 from lib.platform_registration import registered_platform_programs
@@ -15,8 +19,64 @@ _PLAN_OVERRIDES_PATH = config_path("lib/plan_id_overrides.json", Path(__file__).
 _PLAN_OVERRIDES_CACHE = {"signature": None, "data": {}}
 
 
+@dataclass(frozen=True)
+class PlatformScope:
+    platform_ids: frozenset[str]
+    schedule_ids: MappingProxyType
+    zero_ids: frozenset[str]
+    revision: str
+
+
+_SCOPE = ContextVar("platform_scope", default=PlatformScope(frozenset(), MappingProxyType({}), frozenset(), ""))
+
+
+def get_platform_scope():
+    return _SCOPE.get()
+
+
+@contextmanager
+def platform_scope(platform_ids, *, schedule_ids=None, zero_ids=(), revision=""):
+    """由实例绑定已核验的身份；身份本身不授予计算或发送权限。"""
+    roads = frozenset(map(str, platform_ids))
+    selected = {str(road): str(value) for road, value in (schedule_ids or {}).items()}
+    if not selected.keys() <= roads or any(not value.isdecimal() for value in selected.values()):
+        raise ValueError("invalid selection for platform scope")
+    zero = frozenset(map(str, zero_ids))
+    if not zero <= roads:
+        raise ValueError("zero stage outside platform scope")
+    scope = PlatformScope(roads, MappingProxyType(selected), zero, str(revision))
+    token = _SCOPE.set(scope)
+    try:
+        yield scope
+    finally:
+        _SCOPE.reset(token)
+
+
 def uses_platform_phase_timing(road_id):
-    return str(road_id) in PLATFORM_PHASE_ROAD_IDS
+    return str(road_id) in PLATFORM_PHASE_ROAD_IDS or str(road_id) in _SCOPE.get().platform_ids
+
+
+def requires_schedule(road_id):
+    """仅实例追加的新口须有时段依据。原登记口保留已有人工和自适应兼容路径。"""
+    return str(road_id) in _SCOPE.get().platform_ids and str(road_id) not in PLATFORM_PHASE_ROAD_IDS
+
+
+def selected_schedule_id(road_id):
+    road = str(road_id)
+    return _SCOPE.get().schedule_ids.get(road, CONTROLLER_SCHEDULE_IDS.get(road, "1"))
+
+
+def permits_leading_zero(road_id):
+    return str(road_id) in TONGZHOU or str(road_id) in _SCOPE.get().zero_ids
+
+
+def timetable_policy():
+    """影响编译的输入，参与 Nacos 去重；不把每轮批次号当作配置变化。"""
+    scope = _SCOPE.get()
+    return [sorted(PLATFORM_PHASE_ROAD_IDS | scope.platform_ids),
+            sorted({**CONTROLLER_SCHEDULE_IDS, **scope.schedule_ids}.items()),
+            sorted(TONGZHOU | scope.zero_ids)]
+
 
 
 def supports_online_experience_growth(road_id):
@@ -49,6 +109,8 @@ PLATFORM_PHASE_ROAD_IDS |= frozenset(PLATFORM_ROAD_PROGRAMS)
 
 def program_id_override(road_id, default=None):
     """读取现有方案号覆盖或单文件登记中的默认方案号。"""
+    if requires_schedule(road_id):
+        return default
     entry = _load_plan_overrides().get(str(road_id), default)
     return entry.get("program_id", default) if isinstance(entry, dict) else entry
 

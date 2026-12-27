@@ -3,7 +3,7 @@ from app import paths
 from infra.logging import decision_batch_id
 import logging
 from lib.intersection_strategy import uses_platform_phase_timing
-from lib.platform_timetable import resolve_timetable
+from lib.platform_timetable import beijing_time, resolve_timetable
 import json
 import time
 import random
@@ -41,8 +41,11 @@ fix_plan = None
 direction = ""
 
 
-def _apply_forced_state(Cross_id, state, road_info):
-    forced_state, road_state_report = get_forced_state(Cross_id, state, road_info)
+def _apply_forced_state(Cross_id, state, road_info, *, decision_timestamp=None, audit=None):
+    current_time = beijing_time(decision_timestamp) if decision_timestamp is not None else None
+    forced_state, road_state_report = get_forced_state(Cross_id, state, road_info, current_time=current_time)
+    if audit is not None:
+        audit["manual_program"] = forced_state if (road_state_report or {}).get("forced") else None
     if road_state_report:
         if uses_platform_phase_timing(Cross_id):
             logging.getLogger("FlowControl").info("road_state_match %s", json.dumps({
@@ -1366,8 +1369,10 @@ def coordinate(result_action_map, coordinate_map_set, online_data_map, OverFlow,
         observed_until = coordinate_info.get("flow_observed_until")
         config = road_info.get(Cross_id, {}) if observed_until is not None else road_info[Cross_id]
         resolved = None
+        timetable_audit = {}
         if uses_platform_phase_timing(Cross_id):
-            resolved = resolve_timetable(Cross_id, config, decision_timestamp, static_by_road.get(Cross_id))
+            resolved = resolve_timetable(Cross_id, config, decision_timestamp, static_by_road.get(Cross_id),
+                                         audit=timetable_audit)
             # 本批的强制方案选择和最终格式化共用这份配置。
             road_info[Cross_id] = resolved[0]
         flow_plan, flow_report = process_flow_intersection(
@@ -1376,7 +1381,8 @@ def coordinate(result_action_map, coordinate_map_set, online_data_map, OverFlow,
             config,
             hour,
             lambda selected_cross_id, state: _apply_forced_state(
-                selected_cross_id, state, road_info
+                selected_cross_id, state, road_info,
+                decision_timestamp=decision_timestamp if resolved is not None else None, audit=timetable_audit,
             ),
             Get_time_map,
             cold_start_phase_plan=coordinate_info.get("cold_start_phase_plan"),
@@ -1385,7 +1391,7 @@ def coordinate(result_action_map, coordinate_map_set, online_data_map, OverFlow,
             observed_until=observed_until,
             allow_phase_adjustment=corridors_known and Cross_id not in green_wave_cross_ids,
             static_programs=static_by_road.get(Cross_id),
-            resolved_timetable=resolved, history_context=coordinate_info,
+            resolved_timetable=resolved, history_context=coordinate_info, timetable_audit=timetable_audit,
         )
         if corridor_batch is not None and Cross_id in corridor_batch.roads:
             try:

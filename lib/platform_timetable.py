@@ -6,18 +6,25 @@ from zoneinfo import ZoneInfo
 
 from app import paths
 from lib import cross_info_functions
-from lib.road_groups import TONGZHOU
 from lib.fine_turn_reference import approved_slot, reference_signature, uses_fine_turn
 from lib.control_functions.global_processors.phase_adapter import phase_bounds
 from lib.data_ANS.experience_reader import load_json_cached
 from lib.data_ANS.platform_phase_semantics import canonical_cross_config, canonical_programs
 from lib.data_ANS.phase_definitions import PHASE_DIRECTION_MAP
 from lib.controller_timetable import bounded_reference_greens, controller_period_at, effective_period_bounds, reference_period_at, traffic_period_at
-from lib.intersection_strategy import CONTROLLER_SCHEDULE_IDS, program_id_override, uses_platform_phase_timing
+from lib.intersection_strategy import (
+    get_platform_scope, permits_leading_zero, program_id_override,
+    requires_schedule, selected_schedule_id, uses_platform_phase_timing,
+)
 
 
 _BEIJING = ZoneInfo("Asia/Shanghai")
 _CLOCK = re.compile(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]")
+
+
+def beijing_time(timestamp):
+    """road_state 接受 struct_time，避免按宿主时区再次换算。"""
+    return datetime.fromtimestamp(timestamp, _BEIJING).timetuple()
 
 
 def _number(value, field):
@@ -42,7 +49,7 @@ def observed_phases_for_withdrawal(road, permit, timestamp):
     """撤帧时只用同批已验许可，避免在仓锁内读盘。证据不全仍检查全部阶段。"""
     phases = permit["phases"]
     slot = permit.get("platform_schedule")
-    if road not in TONGZHOU or permit["mode"] != "observed_flow" or not isinstance(slot, dict):
+    if not permits_leading_zero(road) or permit["mode"] != "observed_flow" or not isinstance(slot, dict):
         return phases
     checked = permit.get("checked_greens")
     if not isinstance(checked, list) or not checked or checked[0] != 0:
@@ -52,7 +59,7 @@ def observed_phases_for_withdrawal(road, permit, timestamp):
     stages = slot.get("stage_numbers")
     if (not isinstance(program, str) or not program.isdecimal() or slot.get("program") != program
             or slot.get("controller_program", program) != program or slot.get("fixed_only")
-            or slot.get("schedule_id", "1") != CONTROLLER_SCHEDULE_IDS.get(road, "1")
+            or slot.get("schedule_id", "1") != selected_schedule_id(road)
             or len(checked) != len(phases) or not leading_zero(stages, checked)
             or not leading_zero(stages, slot.get("phase_times"))):
         return phases
@@ -69,7 +76,7 @@ def observed_phases_for_withdrawal(road, permit, timestamp):
 
 def skips_leading_stage(road, program, timestamp):
     """安全门和报文格式化只认可该口当前生效的方案。"""
-    if road not in TONGZHOU:
+    if not permits_leading_zero(road):
         return False
     try:
         minute = datetime.fromtimestamp(timestamp, _BEIJING).strftime("%H:%M")
@@ -97,7 +104,7 @@ def _plan_stages(rows, road=None, program=None):
         raise ValueError("seqNo must start at 1 and be consecutive")
     stages = [stage for _, stage, _ in ordered]
     greens = [seconds for _, _, seconds in ordered]
-    if 0 in greens and (road not in TONGZHOU or not leading_zero(stages, greens)):
+    if 0 in greens and (not permits_leading_zero(road) or not leading_zero(stages, greens)):
         raise ValueError("zero stageTime")
     return stages, greens
 
@@ -106,9 +113,13 @@ def compile_timetable(plans, schedules):
     """先按所有切换点划界。坏时段留空，前一个方案不会延伸到这里。"""
     if not isinstance(plans, dict) or not isinstance(schedules, dict):
         raise ValueError("controller configuration must contain two road dictionaries")
-    roads, issues, chains = {}, {}, {}
+    roads, issues, chains, counts = {}, {}, {}, {}
     for road, dispatch in schedules.items():
-        schedule_id = CONTROLLER_SCHEDULE_IDS.get(road, "1")
+        schedule_id = selected_schedule_id(road)
+        counts[road] = len(dispatch) if isinstance(dispatch, dict) else 0
+        if _ambiguous_schedule(road, counts[road]):
+            issues[road] = {"schedule": "ambiguous_schedule"}
+            continue
         day = dispatch.get(schedule_id) if isinstance(dispatch, dict) else None
         if not isinstance(day, dict) or not day or any(not _CLOCK.fullmatch(t) for t in day):
             issues[road] = {"schedule": f"missing schedule {schedule_id} or invalid start time"}
@@ -134,7 +145,13 @@ def compile_timetable(plans, schedules):
             periods.append({"start": start, "end": end, "program": program,
                             "stage_numbers": stages, "phase_times": greens, "schedule_id": schedule_id})
         roads[road] = periods
-    return {"roads": roads, "issues": issues, "stage_chains": chains}
+    return {"roads": roads, "issues": issues, "stage_chains": chains, "schedule_counts": counts}
+
+
+def _ambiguous_schedule(road, count):
+    # 既有口沿用原约定；追加口无显式调度来源时仅接受唯一的调度 1。
+    return (requires_schedule(road) and road not in get_platform_scope().schedule_ids
+            and (type(count) is not int or count != 1))
 
 
 def _active_slot(periods, minute):
@@ -144,11 +161,13 @@ def _active_slot(periods, minute):
 def _road_periods(snapshot, road):
     roads = snapshot["roads"]
     rows = roads.get(road) if isinstance(roads, dict) else None
-    if not isinstance(rows, list):
+    counts = snapshot.get("schedule_counts", {})
+    if not isinstance(rows, list) or not isinstance(counts, dict) or _ambiguous_schedule(road, counts.get(road)):
         return ()
-    expected = CONTROLLER_SCHEDULE_IDS.get(road, "1")
-    # 未记录调度号的旧快照只编译了调度 1。
-    return [row for row in rows if isinstance(row, dict) and row.get("schedule_id", "1") == expected]
+    expected = selected_schedule_id(road)
+    # 未记录调度号的旧快照只编译了调度 1，仅对既有口兼容。
+    legacy = None if requires_schedule(road) else "1"
+    return [row for row in rows if isinstance(row, dict) and row.get("schedule_id", legacy) == expected]
 
 
 def timetable_periods(road):
@@ -213,6 +232,8 @@ def _complete_active_program(road, programs, chains, slot, directions, static_pr
         if not rules and str(program_id_override(road)) == source:
             origin["adaptive_program"] = source
     else:
+        if requires_schedule(road) and not complete_rules:
+            raise ValueError("missing_platform_bounds")
         lows, highs = zip(*(rules.get(str(i), (green, green))
                             for i, green in enumerate(slot["phase_times"])))
 
@@ -230,6 +251,9 @@ def _complete_active_program(road, programs, chains, slot, directions, static_pr
 def match_timetable_slot(road, programs, timestamp, snapshot, slot, cross, static_programs):
     """按同一份配置匹配物理阶段及边界。供在线解析和离线时段预检共用。"""
     program = slot["program"]
+    if requires_schedule(road):
+        # 登记仅允许使用核准参考。方向、链或编号相同均不授予自适应权限。
+        slot = {**slot, "fixed_only": True}
     stages, greens = slot["stage_numbers"], slot["phase_times"]
     if (str(_number(program, "program")) != program or not 1 <= len(stages) <= 8
             or len(greens) != len(stages) or any(type(g) is not int or g < 0 for g in greens)):
@@ -239,7 +263,7 @@ def match_timetable_slot(road, programs, timestamp, snapshot, slot, cross, stati
     if not isinstance(road_chains, dict):
         raise ValueError("invalid_stage_chains")
     skipped = 0 in greens
-    if skipped and (road not in TONGZHOU or not leading_zero(stages, greens)
+    if skipped and (not permits_leading_zero(road) or not leading_zero(stages, greens)
                     or road_chains.get(program) != stages):
         raise ValueError("zero stageTime")
     try:
@@ -254,6 +278,8 @@ def match_timetable_slot(road, programs, timestamp, snapshot, slot, cross, stati
             rules = (static_programs or {}).get(program, {})
             if not isinstance(rules, dict) or rules.keys() - {str(i) for i in range(len(stages))}:
                 raise ValueError("stage count conflicts with the scheduled program limits")
+            if requires_schedule(road) and len(rules) != len(stages):
+                raise ValueError("missing_platform_bounds")
             state = {"phase": directions, "min_pass_time": greens, "max_pass_time": greens}
             slot = {**slot, "fixed_only": True}
         else:
@@ -270,22 +296,34 @@ def match_timetable_slot(road, programs, timestamp, snapshot, slot, cross, stati
                                     slot, directions, static_programs or {}, timestamp)
 
 
-def resolve_timetable(road, programs, timestamp, static_programs=None):
+def resolve_timetable(road, programs, timestamp, static_programs=None, *, audit=None):
     """返回本次有效的路口配置和时段。补全只在该路口、该时段生效。"""
     road = str(road)
     programs = canonical_programs(road, programs)
+    if audit is None:
+        audit = {}
+    audit.update(decision_timestamp=timestamp, schedule_id=selected_schedule_id(road),
+                 scope_revision=get_platform_scope().revision)
     if timestamp is None or not programs:
+        audit["issue"] = "missing_decision_timestamp" if timestamp is None else "missing_road_info"
         return programs, None
     try:
         snapshot = load_json_cached(paths.CONTROLLER_TIMETABLE_PATH)
+        audit["revisions"] = snapshot.get("revisions")
         minute = datetime.fromtimestamp(timestamp, _BEIJING).strftime("%H:%M")
-        slot = _active_slot(_road_periods(snapshot, road), minute)
+        periods = _road_periods(snapshot, road)
+        slot = _active_slot(periods, minute)
         if slot is None:
+            issues = snapshot.get("issues", {}).get(road, {})
+            audit["issue"] = issues.get("schedule") or ("schedule_gap" if periods else "no_selected_schedule")
             return programs, None
+        audit.update(start=slot["start"], end=slot["end"], base_program=slot["program"])
         cross = canonical_cross_config(road, load_json_cached(cross_info_functions.CROSS_INFO_PATH)[road])
         matched, slot = match_timetable_slot(road, programs, timestamp, snapshot, slot, cross, static_programs)
         program = slot["program"]
-        if program in programs and uses_fine_turn(road):
+        audit.update(bounds_program=slot.get("bounds_program", program if program in programs else None),
+                     adaptive_program=slot.get("adaptive_program"), fixed_only=bool(slot.get("fixed_only")))
+        if program in programs and uses_fine_turn(road) and not requires_schedule(road):
             state = matched[program]
             static = (static_programs or {}).get(program)
             phases, lows, highs = phase_bounds(state)
@@ -301,7 +339,11 @@ def resolve_timetable(road, programs, timestamp, static_programs=None):
                 slot = approved_slot(road, slot, minute, signature, lows, highs, period,
                                      traffic_period_at(period, timestamp))
         return matched, slot
-    except (KeyError, IndexError, TypeError, ValueError, OSError):
+    except (KeyError, IndexError, TypeError, ValueError, OSError) as error:
+        if isinstance(error, OSError):
+            audit["issue"] = "timetable_or_cross_unavailable"
+        else:
+            audit["issue"] = str(error) if isinstance(error, ValueError) else "invalid_timetable_or_cross"
         return programs, None
 
 

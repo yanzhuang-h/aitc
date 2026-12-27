@@ -54,9 +54,13 @@ class OnboardIntersectionTest(unittest.TestCase):
             *args,
         ])
 
+    def test_preflight_never_assigns_a_default_or_enrolls_without_a_source(self):
+        self.assertEqual(self._apply(), 0)
+        self.assertFalse((self.root / "lib" / "plan_id_overrides.json").exists())
+
     def test_onboard_writes_one_registry_and_runtime_derives_all_mappings(self):
         existing = {path: path.read_bytes() for path in self.root.rglob("*") if path.is_file()}
-        self.assertEqual(self._apply(), 0)
+        self.assertEqual(self._apply("--program-id", "1"), 0)
         self.assertEqual(existing, {path: path.read_bytes() for path in existing})
         registry = self.root / "lib" / "plan_id_overrides.json"
         self.assertEqual(json.loads(registry.read_text()), {"999999": {"program_id": 1}})
@@ -116,7 +120,7 @@ with patch.object(paths, "ROAD_INFO_PATH", directory / "road_info.json"), \\
         self.assertTrue(all(row == [42] + [0] * 8 + [3] for row in weekend.values()))
 
     def test_onboard_is_idempotent(self):
-        self._apply()
+        self._apply("--program-id", "1")
         registry = self.root / "lib" / "plan_id_overrides.json"
         first = registry.stat().st_mtime_ns
         self._apply()

@@ -147,24 +147,27 @@ def summarize(report):
 def audit_no_flow(schedule, plans, cross_info, road_info, day, *, roads=None, static_rules=None):
     """按平台实际切换点预检整口缺流的参考基准，不接入服务或执行发送。"""
     from lib.fine_turn_reference import reference_signature
-    from lib.intersection_strategy import CONTROLLER_SCHEDULE_IDS, PLATFORM_PHASE_ROAD_IDS, program_id_override
+    from lib.intersection_strategy import (PLATFORM_PHASE_ROAD_IDS, get_platform_scope, program_id_override,
+                                           selected_schedule_id)
     from lib.platform_flow_coverage import flow_dispatch_permission
     from lib.platform_timetable import compile_timetable, match_timetable_slot
 
     if static_rules is None:
         from phase_check import get_intersection_result_config
         static_rules = get_intersection_result_config()
-    selected = PLATFORM_PHASE_ROAD_IDS if roads is None else set(roads)
-    if not selected or not selected <= PLATFORM_PHASE_ROAD_IDS:
+    allowed = PLATFORM_PHASE_ROAD_IDS | get_platform_scope().platform_ids
+    selected = allowed if roads is None else set(roads)
+    if not selected or not selected <= allowed:
         raise ValueError("仅支持已登记的平台路口")
     snapshot = compile_timetable(plans, schedule)
     rows, missing = [], []
     for road in sorted(selected):
-        schedule_id = CONTROLLER_SCHEDULE_IDS.get(road, "1")
+        schedule_id = selected_schedule_id(road)
         programs, cross = road_info.get(road), cross_info.get(road)
         static = static_rules.get(road, {})
-        default = str(program_id_override(road))
-        if not isinstance(programs, dict) or default not in programs:
+        override = program_id_override(road)
+        default = str(override) if override is not None else None
+        if default is not None and (not isinstance(programs, dict) or default not in programs):
             missing.append(road)
         dispatch = schedule.get(road)
         table = dispatch.get(schedule_id) if isinstance(dispatch, dict) else None
