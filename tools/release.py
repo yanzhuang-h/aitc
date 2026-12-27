@@ -106,7 +106,7 @@ PRUNE_ROOT_DIRS = {"docs", "todo-done", "test", "logs_data", "requirements"}
 PRUNE_FILE_NAMES = {
     ".gitignore", ".gitattributes", ".python-version",
     "requirements.txt", "setup_lib.py", "AGENTS.md", "README.md",
-    "server.log",
+    "server.log", "phase5_probe.py",  # 仅隔离验收使用，依赖已裁掉的测试夹具
 }
 PRUNE_FILE_SUFFIXES = (".pyc", ".pyo", ".log", ".tmp", ".bak", ".egg-info")
 

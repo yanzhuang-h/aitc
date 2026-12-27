@@ -34,6 +34,8 @@ class ReleaseWorkflowTest(TestCase):
         (self.root / "requirements").mkdir()
         (self.root / "requirements/core.txt").write_text("-c ../requirements.txt\n")
         (self.root / "requirements.txt").touch()
+        probe = self.root / "tools" / "phase5_probe.py"
+        probe.touch()
         entries = ["runtime.replay", "agents.mcp_server", "runtime.plan_core", "agents.plan_cli"]
         for public in entries:
             path = self.root / (public.replace(".", "/") + ".py")
@@ -41,6 +43,7 @@ class ReleaseWorkflowTest(TestCase):
             path.touch()
 
         release.prune(self.root)
+        self.assertFalse(probe.exists())
         self.assertFalse((self.root / "requirements").exists())
         self.assertFalse((self.root / "requirements.txt").exists())
         modules, _ = release.collect_modules(self.root)
