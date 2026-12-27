@@ -24,8 +24,15 @@ def plan_caller(scoped, meta_key):
 
 def register_scope(server, uri, current):
     """每次读取都向宿主核实当前主体，不保存上一次请求的范围。"""
-    @server.resource(uri, mime_type="application/json")
+    from mcp.server.mcpserver.resources import FunctionResource
+
     def read_scope():
         scope = current()
         return dict(source=scope.source, revision=scope.revision, roads=dict(scope.roads),
                     tools=sorted(scope.tools), all_roads=scope.all_roads)
+
+    # 固定 URI 无入参。装饰器的 validate_call 不接受 Cython 函数。
+    # SDK 仍在读取时调度回调，不能把注册时的授权做成静态文本。
+    server.add_resource(FunctionResource(
+        uri=uri, name="read_scope", description="", mime_type="application/json", fn=read_scope,
+    ))

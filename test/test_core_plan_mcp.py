@@ -1,5 +1,7 @@
 """只经临时回环连接受限 Core。无模型、无业务下发。"""
+import asyncio
 from importlib import import_module
+import json
 from pathlib import Path
 from secrets import token_hex
 import subprocess
@@ -10,12 +12,34 @@ from unittest.mock import Mock, patch
 from agents.mcp_server import create_mcp_server
 from agents.ops_backend import ReadScope
 from agents.plan_bridge import PlanBackend, PlanBridge
+from agents.ops_mcp import SCOPE_URI
 from contracts.observation import GENERATED
 from core.mcp import plans
 from datahub import MemoryQueryLayer, ResultWarehouse, ShortTermMemory
 
 
 class CorePlanMcpTests(TestCase):
+    def test_scope_resource_reads_each_grant_without_function_decorator(self):
+        server = Mock(spec_set=["add_resource"])
+        current = Mock(side_effect=[
+            ReadScope("test", "v1", {"1900001": "A"}, {GENERATED}),
+            ReadScope("test", "v2", {"1900002": "B"}, {GENERATED}),
+            PermissionError("revoked"),
+        ])
+        plans.register_scope(server, SCOPE_URI, current)
+        current.assert_not_called()
+        server.add_resource.assert_called_once()
+        resource, = server.add_resource.call_args.args
+        self.assertEqual((resource.uri, resource.name, resource.mime_type),
+                         (SCOPE_URI, "read_scope", "application/json"))
+        for revision, roads in (("v1", {"1900001": "A"}), ("v2", {"1900002": "B"})):
+            with self.subTest(guard=revision):
+                self.assertEqual(json.loads(asyncio.run(resource.read())), dict(
+                    source="test", revision=revision, roads=roads, tools=[GENERATED], all_roads=False,
+                ))
+        with self.subTest(guard="revoked"), self.assertRaises(PermissionError):
+            asyncio.run(resource.read())
+
     def test_scoped_bridge_uses_live_warehouse_and_rejects_stale_grant(self):
         token, road = token_hex(32), "1900001"
         batch = "e2-" + token_hex(8)
