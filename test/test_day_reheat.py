@@ -56,9 +56,6 @@ class ReheatReplayTests(TestCase):
             for line in lines:
                 if "aitc.config_batch " in line and line[11:19] >= "08:00:00":
                     line = line.replace(identity, ids[int(line[11:19] >= "08:04:00")])
-                # 首次刷新后即使决策缺失，激活时刻仍有唯一可核实的配置绑定。
-                if line[11:19] == "08:04:10" and '"aitc.decision"' in line:
-                    continue
                 server.write(line)
             server.truncate()
 
