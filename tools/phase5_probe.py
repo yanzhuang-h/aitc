@@ -96,7 +96,7 @@ def isolated_core(*, core_only=True):
                 yield app, client
                 # 包含两次驱动之间及最后一批后的只读请求。拒发专项另核对三次故意失败的尝试。
                 assert writes.call_count == app.probe_cycles
-                assert broadcasts.call_count == app.probe_cycles + app.probe_rejections
+                assert broadcasts.call_count == app.probe_cycles + app.probe_rejections + getattr(app, "probe_repeats", 0)
         finally:
             app.stop()
 
