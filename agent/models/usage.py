@@ -95,7 +95,7 @@ def _save(run, row, trace_step=None):
         # 观测故障不能阻断工具返回，且不将路径或原始异常发到接口。
         if trace_step is not None:
             trace_step["usage_log_status"] = "unavailable"
-        logging.getLogger(__name__).warning("模型用量记录失败 %s %s", run["id"], type(exc).__name__)
+        logging.getLogger("models.usage").warning("模型用量记录失败 %s %s", run["id"], type(exc).__name__)
 
 
 def _event(run, stage, attempt):

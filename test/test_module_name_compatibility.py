@@ -13,6 +13,13 @@ MODULE_PAIRS = (
     ("lib.cha1", "lib.movement_experience_timing"),
     ("lib.lvbotest", "lib.green_wave_coordination"),
     ("agents.ops_time", "agent.ops_time"),
+    ("models.errors", "agent.models.errors"),
+    ("models.gateway", "agent.models.gateway"),
+    ("models.openai_compatible", "agent.models.openai_compatible"),
+    ("models.providers", "agent.models.providers"),
+    ("models.schemas", "agent.models.schemas"),
+    ("models.usage", "agent.models.usage"),
+    ("models.usage_log", "agent.models.usage_log"),
 )
 
 

@@ -123,6 +123,13 @@ RUNTIME_MARKDOWN = {
 
 # 冒烟测试：这些模块必须能导入
 CRITICAL_IMPORTS = [
+    "agent.models.errors",
+    "agent.models.gateway",
+    "agent.models.openai_compatible",
+    "agent.models.providers",
+    "agent.models.schemas",
+    "agent.models.usage",
+    "agent.models.usage_log",
     "agent.ops_time",
     "Server_AITC",
     "runtime",
