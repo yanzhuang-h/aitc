@@ -26,16 +26,18 @@ first, second = (old, new) if legacy_first == 'yes' else (new, old)
 a = importlib.import_module(first)
 b = importlib.import_module(second)
 assert a is b, (first, second)
-package = importlib.import_module('lib')
-assert getattr(package, old.rsplit('.', 1)[1]) is b
-assert getattr(package, new.rsplit('.', 1)[1]) is b
+for path in (old, new):
+    package, _, name = path.rpartition('.')
+    assert sys.modules[path] is b
+    assert getattr(importlib.import_module(package), name) is b
 probe = object()
 a._compatibility_probe = probe
 assert b._compatibility_probe is probe
 """
         for old, new in MODULE_PAIRS:
             for legacy_first in ("yes", "no"):
-                with self.subTest(module=old, legacy_first=legacy_first):
+                order = "old_first" if legacy_first == "yes" else "new_first"
+                with self.subTest(module=old, guard=order):
                     result = subprocess.run(
                         [sys.executable, "-c", script, old, new, legacy_first],
                         cwd=Path(__file__).resolve().parents[1],

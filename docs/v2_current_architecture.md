@@ -40,6 +40,27 @@ flowchart TB
 
 LangGraph 仍是 LangChain 的运行依赖。总控已移除轮次诊断中手写的状态图，后续如需持久化暂停与恢复，再评估显式编图。
 
+## 第 8 阶段迁移前的兼容面
+
+读取本表时，旧路径指阶段开始时的调用契约，目标列是实现归属。目标目录随实际迁入创建。回退采用反向依赖顺序，逐个撤销迁移 PR 中的实现、导入、资源定位和清单，不回写运行目录。表中测试名省略 `test/test_` 和 `.py`。
+
+| 旧入口与实际调用者 | 归属与资源、安装或编译约束 | 保护测试 | 目标与回退点 |
+| --- | --- | --- | --- |
+| `Server_AITC.main` → `runtime.application.create_application` → `AITCApplication` 周期调用 `PeriodicDecisionPipeline.run_once`。另由 `runtime.tcp_server` 调用 `datahub.result_sender.ResultSender.send_batch` | Core 使用 `requirements/core.txt`。候选、协调、安全复核、入仓、许可和 `sendall` 保持原顺序与边界。主入口留源码，`Flow_predict/Queue_predict/Lambdas/phase_check` 保留原名并编译 | core_startup_boundary、http_core_boundary、plan_faults | 保持现路径。装配失败回退装配 PR，禁止改默认开关恢复 |
+| `app.paths`、`app.config_store`、`runtime.http_server` | Core 以模块位置定位工程根和 `web/`。`AITC_CONFIG_ROOT` 决定配置根，缺省使用版本基准。`AITC_DATA_ROOT` 决定日志、经验、时段和授权快照。纯平台另验实例身份。HTTP 更新和 Nacos 同步共用配置契约 | layout_compatibility、platform_instance | 保留路径、配置锁、快照和热更时机。回退代码，不替换 shared 内容 |
+| `agents.tools.DataQueryTools.register_diagnostics` → `register_observations`、`app.core.tool_registry.ToolRegistry`。HTTP 与 MCP 复用 | `agents.observation_contract` 引用 `ToolResponse`、`DataKind`、`FLOW_ID` 和 `read_handler`。独立 Agent 安装按文件清单裁取，完整仓库中导入 `datahub` 还会执行包初始化 | diagnostic_tool_contracts、ops_backend_scope | 纯字段与报文归 `contracts/`，实际读取归 `core/queries/`。撤销提取时同步恢复注册导入及独立安装清单 |
+| `runtime.plan_core` 可选启动 `agents.plan_bridge.PlanBridge`。`agents.mcp_server` 另有脚本与模块两种 stdio 入口 | Core 桥用 `requirements/core-mcp.txt`。单口桥只查获授权的 `query_latest_plan`。独立 stdio 自建缓存，`--diagnostics-only` 缩小工具集。两个模块入口均有编译包装 | plan_boot、plan_bridge、mcp_server、diagnostic_tool_contracts | 只读服务侧归 `core/mcp/`，恢复原桥和两套入口时保持权限区分 |
+| `agents.plan_cli` → `PlanService`、`PlanBackend`，经 `agents.ops_mcp` 访问受限后端。进程内 `runtime.http_server` 兼容装配 `AgentHarness` | 独立 Agent 使用 `requirements/agent.txt`、`agent-files.txt`。`install_agent.py` 核验 `agents/plan_cli.py`、文件指纹和版本收据。整包另有编译入口 | plan_service、ops_mcp、plan_subjects、独立演练 `test/fixtures/pilot_install.py` | 客户端与编排归 `agent/`，保留旧入口。恢复安装清单，旧版本激活须通过原收据校验 |
+| `agents.harness`、`ops_agent`、`ops_specialists`、`ops_plan`、`ops_legacy` 读取时间、提示词与技能。`agents.ops_memory` 和 `runtime.ops_session` 动态加载 sqlite3 | Agent 的 `ops_time`、`ops_trace` 等随独立清单安装。`agents/ops_prompts.md` 与 `agents/skills/aitc-timing-evidence/SKILL.md` 均为运行资源。发布保留 Markdown，评测与报告沿用原哈希键 | ops_time、ops_memory_store、ops_trace_steps、layout_compatibility | 迁入 `agent/`，宿主会话边界留在宿主。回退时同步还原资源读取和清单，禁止保留两份资源 |
+| `agents.plan_cli`、`agents.harness` 和可选装配使用 `models/`。另有 `infra/model/qwen/main.py` | 前者是模型客户端，独立安装与整包编译均需收录。后者是相邻权重的 0.6B 冒烟脚本，独立 8B 推理服务另行验收 | model_gateway、core_startup_boundary，脚本仅用桩核对 | 分别归 `agent/models/`、`qwen/`。可独立撤销，各自保持旧导入及脚本定位 |
+| `tools.ops_eval` 调用 `eval_ops_agent`、`eval_ops_planning`、`ops_investigations`、`ops_eval_catalog`。`tools.ops_eval_ci` 与 `agents.ops_reports` 消费版本信息 | 开发和 CI 使用整套依赖。目录位置影响 `test/fixtures/ops_eval` 查找。旧评分、ID、资源哈希键和在线报告读取必须可用 | ops_experiments、ops_reports | 离线实现归 `evaluation/`，保留命令和在线读取。撤销实现迁移时恢复旧定位，不回写历史结果 |
+| `tools.compare_release_replays` 比较归档。`tools.replay_day._private_code` 按目录复制 py/so，隔离子进程再导入 `tools.replay_day` 和 `runtime.replay.run_worker` | `runtime.replay`、`runtime.capture`、`runtime.safety_audit` 均有编译包装。依赖新增包时须同步审查隔离复制清单。日期回放只读包内快照 | compare_release_replays、replay_day、day_worker、layout_compatibility | 离线对照归 `evaluation/core/`。回退时恢复隔离复制和入口，不能把源码根加回回放进程 |
+| `tools/release.py` 生成整包。运维按原顺序调用 `tools/deploy.sh`、`tools/start.sh`，分别进 `experience_review.py preflight/start` | `requirements.txt` 整包。检查 `PROTECT_DIRS`、`PROTECT_ROOT_MODULES`、`ENTRY_WRAPPERS`、`CRITICAL_IMPORTS` 动态导入及 `RUNTIME_MARKDOWN`。六个模块命令由公开 py 入口调用私有编译实现 | release_workflow、release_commands、daily_export | 内部清单归 `deployment/`。把旧清单和工具一起恢复，保留 `update_env.sh`、可选补训、经验导出及 `export_daily.sh` |
+
+**并行开发保护**　同门维护的协调范围沿用[交接记录](coordination_handoff.md)。冻结 `control/synergy/`、`control/dispatch/`、`datahub/coordination_input.py`、`runtime/green_wave_shadow.py`、`safety/coordination.py`、`lib/cha.py`、`lib/cha1.py`、`lib/lvbotest.py`、`lib/green_wave_*`、`lib/Global_intersection_coordinate.py` 及协调配置、示例和夹具。此为保护范围，每次提交前另核实并行分支的实际改动。正式协调与入仓后影子记录分开验证，保留 `tools.compare_green_wave`、`tools.compare_region`。引用旧模块的测试继续通过原入口检验共享状态。
+
+**迁移验证**　新旧模块需要共享状态时，在 `test_module_name_compatibility.MODULE_PAIRS` 加入真实迁移对，按两种加载顺序在独立解释器核对模块、父包属性和可变状态，同步调整 QA04.01 的子测数量。QA04.02 检查五个帮助入口。第六个 `agents.mcp_server` 的 stdio 握手和调用由原有测试覆盖。QA04.03–04 检查异工作目录下的配置与 Agent 资源。完整独立安装、旧版本激活和编译整包仍需专门演练。
+
 ## Phase 0–10 历史验收记录
 
 <details>
