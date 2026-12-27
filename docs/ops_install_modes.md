@@ -1,0 +1,96 @@
+# 单口只读试点的安装与回退
+
+以下命令仅供隔离验证。使用 Linux、CPython 3.11、同一提交的全新源码、无 `.env` 的独立目录和私有回环网络。不得在运行中的版本目录、共享数据根或生产网络上执行。命令从仓库根目录运行。
+
+| 模式 | 安装清单 | 能力与边界 |
+| --- | --- | --- |
+| Core | `requirements/core.txt` | 保留 TCP、HTTP、计算、协调、校验、发送与回放。无 MCP、LangChain、LangGraph、Langfuse 或 vLLM。 |
+| Core 加只读适配器 | `requirements/core-mcp.txt` | 复用 Core 进程内的结果仓。MCP SDK 在 Linux 上一并安装其 ASGI、回环 HTTP 依赖。无 LangChain 和模型服务。 |
+| 独立 Agent | `requirements/agent.txt` | 独立进程、会话 SQLite 和受限 MCP 客户端。复用报文定义，不启用调度器，不挂载 Core 配置、日志或经验。 |
+| 原整包 | `requirements.txt` | 保留原入口、整包依赖和离线升级方式。无需启动另两个服务。 |
+
+## 安装
+
+```bash
+umask 077
+lab=$(mktemp -d)
+for mode in core core-mcp agent full; do
+  req="requirements/$mode.txt"
+  if [ "$mode" = full ]; then req=requirements.txt; fi
+  python3.11 -m venv "$lab/$mode" || break
+  "$lab/$mode/bin/python" -m pip install -r "$req" || break
+  "$lab/$mode/bin/python" -m pip check || break
+done
+```
+
+有配套轮子时，在 `pip install` 后加 `--no-index --find-links "$WHEELS" --only-binary=:all:`。三份源码清单通过 `-c` 复用整包版本约束。正式交付仍走原 `requirements.txt` 和部署脚本，裁剪时排除源码清单。新入口按现有 `python -m` 包装方式登记，编译清单测试不等于正式出包验证。
+
+## 隔离启动与检查
+
+使用相同源码同时只启动一种 Core。下面沿用仓库基准配置和独立数据根，关闭外部同步、模型、预测和日更。设置 `AITC_CONFIG_ROOT` 时只允许指向另备的有效测试配置副本。不要复用现场配置或写入共享目录。
+
+```bash
+core_env=(
+  AITC_RUN_MODE=replay AITC_DATA_ROOT="$lab/data"
+  AITC_TCP_HOST=127.0.0.1 AITC_TCP_PORT=65432
+  AITC_HTTP_HOST=127.0.0.1 AITC_HTTP_PORT=8088
+  AITC_ENABLE_CONFIG_SYNC=0 AITC_ENABLE_PREDICTION_SCHEDULER=0
+  AITC_EXPERIENCE_POOL_ENABLED=0 AITC_LLM_ENABLED=0
+)
+env "${core_env[@]}" "$lab/core/bin/python" -m runtime.plan_core &
+core_pid=$!
+# 就绪后检查，不代表模型或 MCP 就绪
+kill -0 "$core_pid" && curl --noproxy '*' -fsS http://127.0.0.1:8088/health
+kill -TERM "$core_pid" && wait "$core_pid"
+```
+
+适配器只在显式指定端口时尝试启动。宿主以环境变量分别注入两个独立凭据，`AITC_CORE_READ_KEY` 仅供桥两端，`AITC_AGENT_SESSION_KEY` 仅供 Agent 和受信客户端。试验用一次性值可分别调用 `secrets.token_hex(32)` 生成，不打印、不进参数或文件。命令示例中的 `read_key`、`session_key` 是未导出的临时 Bash 变量，禁用 shell 命令跟踪。
+
+```bash
+read_key=$(python3.11 -c 'import secrets;print(secrets.token_hex(32))')
+session_key=$(python3.11 -c 'import secrets;print(secrets.token_hex(32))')
+AITC_CORE_READ_KEY="$read_key" env "${core_env[@]}" "$lab/core-mcp/bin/python" \
+  -m runtime.plan_core --port 18095 --road 1700452 --name 演示路口 &
+core_pid=$!
+AITC_CORE_READ_KEY="$read_key" AITC_AGENT_SESSION_KEY="$session_key" \
+  "$lab/agent/bin/python" -m agents.plan_cli --core-port 18095 --port 18096 \
+  --memory "$lab/sessions.db" &
+agent_pid=$!
+# 两个进程就绪后
+kill -0 "$core_pid" && kill -0 "$agent_pid"
+curl --noproxy '*' -fsS http://127.0.0.1:8088/health
+curl --noproxy '*' -fsS http://127.0.0.1:18096/health
+printf 'Authorization: Bearer %s\n' "$session_key" | curl --noproxy '*' -fsS \
+  -H @- -H 'Content-Type: application/json' -d '{"intent":"query_latest_plan","cross_id":"1700452"}' \
+  http://127.0.0.1:18096/api/agent/query
+```
+
+`/health` 仅说明对应 HTTP 服务可用。授权查询才能确认桥可用。无数据可返回 `no_match`，`published` 仅表示已入仓。默认不请求模型。适配器失败不关闭 Core，Agent 不可用时不能据此推断没有业务记录。模型严格就绪检查单独看 `test.test_application.ApplicationTest.test_required_model_fails_its_own_check_without_blocking_core`。
+
+## 撤回适配器并回到原整包模式
+
+只处理本次启动并记录的 PID。先退出 Agent，确认 Core 仍可响应。退出试点 Core 后可重新使用纯 Core 命令，或按下面方式验证旧入口。端口和数据根不可并用。
+
+```bash
+kill -TERM "$agent_pid" && wait "$agent_pid"
+curl --noproxy '*' -fsS http://127.0.0.1:8088/health
+kill -TERM "$core_pid" && wait "$core_pid"
+unset read_key session_key
+env "${core_env[@]}" "$lab/full/bin/python" Server_AITC.py &
+core_pid=$!
+# 就绪后
+kill -0 "$core_pid" && curl --noproxy '*' -fsS http://127.0.0.1:8088/health
+kill -TERM "$core_pid" && wait "$core_pid"
+```
+
+## 自动验证
+
+以下使用合成输入、隔离目录和回环收发。无需连接生产、模型或共享服务。控制探针不会启动只读桥，两端实际交互由跨进程测试覆盖。
+
+```bash
+"$lab/core/bin/python" -m unittest test.test_core_startup_boundary test.test_replay_day
+"$lab/core/bin/python" -m tools.phase5_probe
+"$lab/core-mcp/bin/python" -m unittest test.test_mcp_server
+"$lab/agent/bin/python" -m unittest test.test_plan_service test.test_ops_mcp
+"$lab/full/bin/python" -m unittest test.test_plan_bridge test.test_application test.test_release_workflow
+```
