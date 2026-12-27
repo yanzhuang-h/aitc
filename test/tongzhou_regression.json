@@ -1,5 +1,5 @@
 {"schema": 1, "seed_sha256": "8c5f081d392b32ad6eea1e8a264f1d7a804590166f925be49f487a1cf3e3f9c0",
- "review": {"ids": ["QA03", "QA01", "QA02"], "reason": "逐子项核查有效断言，使用 Git 基点和当前提交重建验收条件。新增两种漏检反例及受托开发机双版本对照入口。", "base": "d9691944be65bed8967004d03066d307c8183e41"},
+ "review": {"ids": ["REG05"], "reason": "独立纯平台实例空启动、登记、撤销、同号恢复和跨实例路径保护。", "base": "22afe549a1fb8f7ed6778979d3fac2a14010a646"},
  "scenarios": {
 
   "REG01": {
@@ -65,6 +65,11 @@
     "expected": "显式纯平台部署与北京兼容部署分离。实例范围、调度、别名、底数和数据版本到达同步、收数、并发决策、广播、日更、回放。",
     "pending": "同一编号在北京和齐齐哈尔使用不同配置。空实例→6 口→撤销恢复，坏配置不得启动北京默认组。验证无跨实例输入、2702736 别名、1700269 例外、经验或许可。200 口仅核登记。",
     "required": {
+      "REG05.06": {"test": "test/test_platform_instance.py:PlatformInstanceTests.test_isolated_install_identity_snapshot_upgrade_and_rollback_guard", "kind": "synthetic"},
+      "REG05.07": {"test": "test/test_platform_instance.py:PlatformInstanceTests.test_malformed_missing_or_crossed_identity_stops_before_fallback", "kind": "synthetic"},
+      "REG05.08": {"test": "test/test_platform_instance.py:PlatformInstanceTests.test_foreign_paths_and_inherited_switches_do_not_bind", "kind": "synthetic"},
+      "REG05.09": {"test": "test/test_platform_instance.py:PlatformInstanceTests.test_symlink_in_default_or_explicit_path_stops_handover", "kind": "synthetic"},
+      "REG05.10": {"test": "test/test_platform_instance.py:PlatformInstanceTests.test_platform_only_core", "kind": "isolated_tcp"},
       "REG05.01": {"test": "test/test_road_registry.py:RoadRegistryTests.test_instance_refresh_does_not_mutate_other_instances_or_registration", "kind": "synthetic"},
       "REG05.02": {"test": "test/test_platform_effective_schedule.py:EffectiveScheduleTests.test_implicit_schedule_requires_evidence_and_does_not_leak_between_scopes", "kind": "synthetic"},
       "REG05.03": {"test": "test/integration/test_decision_tracing.py:DecisionTracingIntegrationTest.test_concurrent_workers_keep_road_identity_and_candidate_isolation", "kind": "synthetic"},

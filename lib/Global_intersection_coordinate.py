@@ -1193,6 +1193,11 @@ ti = {
 
 #online_map_info
 
+if paths.PLATFORM_ONLY:
+    # 纯平台口仅从当前受托范围进入 flow，不能命中北京同号静态入口和历史映射。
+    intern_road_id, aibi_road, video_road, video_flow_road = set(), set(), set(), set()
+    road_map, se_map, online_map_info, ti = {}, {}, {}, {}
+
 inter_road_state = dict()
 def Init_add(cross_state):
     ret =0
@@ -1432,11 +1437,12 @@ def coordinate(result_action_map, coordinate_map_set, online_data_map, OverFlow,
         else:
             print("error_cross", Cross_id)
         continue
-    result_action_map = apply_special_intersection_adjustments(
-        result_action_map, inter_road_state, forced_aibi_roads,
-        online_data_map, road_map, se_map, coordinate_map_set, hour,
-        Get_time_map, get_min_sub,
-    )
+    if not paths.PLATFORM_ONLY:
+        result_action_map = apply_special_intersection_adjustments(
+            result_action_map, inter_road_state, forced_aibi_roads,
+            online_data_map, road_map, se_map, coordinate_map_set, hour,
+            Get_time_map, get_min_sub,
+        )
     # 缺测参考及基于它的微调保留原阶段顺序和经核实的秒数。
     for road in restricted_flow_plans:
         del result_action_map[road]

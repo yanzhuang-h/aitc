@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
-from app.config_store import config_path, root_path
+from app.config_store import config_path, platform_only, root_path, validate_platform_paths
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 
@@ -63,6 +63,11 @@ if CONFIG_ROOT:
     DATA_ROOT = DATA_ROOT.resolve()
     if DATA_ROOT == PROJECT_ROOT or DATA_ROOT.resolve() == CONFIG_ROOT:
         raise ValueError("共享配置需要独立的 AITC_DATA_ROOT")
+# 每个独立安装进程只绑定一次。仅在正式进程启动或日包分段加载时选择。
+PLATFORM_ONLY = platform_only(CONFIG_ROOT, DATA_ROOT) if CONFIG_ROOT or _DATA_ROOT_ENV else False
+PLATFORM_INSTALL = PLATFORM_ONLY and CONFIG_ROOT == DATA_ROOT / "config"
+if PLATFORM_INSTALL:
+    validate_platform_paths(DATA_ROOT, os.environ)
 LOGS_DIR = DATA_ROOT / "logs_data"
 CONTROLLER_TIMETABLE_PATH = DATA_ROOT / "datahub" / "runtime" / "controller_timetable.json"
 # 未配置共享目录时保持旧布局 lib/experience_pool，避免本地/旧部署行为变化

@@ -12,7 +12,8 @@ import logging
 import os
 from pathlib import Path
 
-from app.paths import LOGS_DIR
+from app.paths import DATA_ROOT, LOGS_DIR, PLATFORM_ONLY, PLATFORM_INSTALL
+from app.config_store import validate_platform_paths
 from typing import Annotated, Any, Callable, Literal, TypeVar
 
 from pydantic import AliasChoices, Field, field_validator, model_validator
@@ -41,7 +42,7 @@ class ExperienceReleaseSettings(BaseSettings):
         ignored_types=CYTHON_METHOD_TYPES,
     )
 
-    versions_dir: Path = Path(__file__).resolve().parents[1] / "lib" / "experience_versions"
+    versions_dir: Path = (DATA_ROOT if PLATFORM_ONLY else Path(__file__).resolve().parents[1] / "lib") / "experience_versions"
     manifest: Path | None = None
 
     @property
@@ -301,13 +302,13 @@ class RuntimeSettings:
     # ── 调度 ──
     prediction_hour: int = 3              # 每日预测执行时刻（时）
     prediction_minute: int = 0            # 每日预测执行时刻（分）
-    enable_config_sync: bool = True       # Nacos 配置同步开关（与 2.65 一致默认开启；未配 NACOS_PASSWORD 时各任务自行跳过）
+    enable_config_sync: bool = not PLATFORM_ONLY       # Nacos 配置同步开关（与 2.65 一致默认开启；未配 NACOS_PASSWORD 时各任务自行跳过）
     enable_prediction_scheduler: bool = True   # 每日流量/排队预测调度开关
-    enable_experience_pool_scheduler: bool = True  # 经验池调度开关
+    enable_experience_pool_scheduler: bool = not PLATFORM_ONLY  # 经验池调度开关
 
     # ── 落盘路径 ──
     persist_runtime_data: bool = False    # 是否逐条落 JSONL 运行仓库（高频写，默认关闭；AITC_RUNTIME_PERSIST）
-    runtime_data_dir: Path = Path("datahub/runtime")      # 长期历史仓库（jsonl）
+    runtime_data_dir: Path = (DATA_ROOT if PLATFORM_ONLY else Path()) / "datahub/runtime"      # 长期历史仓库（jsonl）
     runtime_output_dir: Path = LOGS_DIR             # 兼容日志输出目录
     prediction_data_dir: Path = LOGS_DIR            # 预测历史与每日预测输出目录
     control_snapshot_dir: Path = LOGS_DIR / "control_snapshots"  # 控制快照目录
@@ -417,6 +418,15 @@ class RuntimeSettings:
 
     def validate_core(self) -> "RuntimeSettings":
         """流量接收、调度和发送必须独立通过校验。模型在装配网关时单独校验。"""
+        if PLATFORM_INSTALL:
+            if self.enable_config_sync or self.enable_experience_pool_scheduler:
+                raise ValueError("纯平台隔离验证禁止启动外部配置同步与自动经验任务")
+            # 覆盖 dotenv 后续载入和调用方直接构造 RuntimeSettings 的两条路径。
+            validate_platform_paths(DATA_ROOT, os.environ, runtime_paths=(
+                self.runtime_data_dir, self.runtime_output_dir, self.prediction_data_dir,
+                self.control_snapshot_dir, self.green_wave_shadow_path,
+                self.experience_release.versions_dir, self.experience_release.manifest,
+            ))
         for name, port in (("tcp_port", self.tcp_port), ("http_port", self.http_port)):
             if not 1 <= port <= 65535:
                 raise ValueError(f"{name} 端口必须在 1-65535 之间（must be between 1 and 65535）")

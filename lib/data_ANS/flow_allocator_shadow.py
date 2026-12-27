@@ -5,6 +5,7 @@ schedule, shadow the new allocator, or select the new result for explicitly
 configured pilot roads. Every error falls back to the legacy schedule.
 """
 
+from app.paths import PLATFORM_ONLY
 from lib.road_groups import road_group
 from lib.intersection_strategy import (
     PLATFORM_PHASE_ROAD_IDS, get_platform_scope, supports_online_experience_growth, uses_platform_phase_timing,
@@ -98,6 +99,9 @@ def _configured_road_ids():
 def _target_road_ids():
     configured = _configured_road_ids()
     scope = get_platform_scope()
+    if PLATFORM_ONLY:
+        ids = scope.dynamic_ids
+        return ids if configured is None else ids.intersection(configured)
     if configured is not None:
         # 已有显式限制仍优先，未获调节资格的新口不能借此启动分配器。
         return configured - (scope.platform_ids - PLATFORM_PHASE_ROAD_IDS - scope.dynamic_ids)

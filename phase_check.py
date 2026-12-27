@@ -10,7 +10,7 @@ import time
 from pathlib import Path
 # -*- coding: utf-8 -*-
 
-from app.paths import INTERSECTION_RESULT_CONFIG_PATH as INTERSECTION_CONFIG_PATH
+from app.paths import PLATFORM_ONLY, INTERSECTION_RESULT_CONFIG_PATH as INTERSECTION_CONFIG_PATH
 from lib.control_functions.global_processors.phase_adapter import phase_bounds
 from lib.control_functions.global_processors.phase_demand import phase_service_baseline
 from lib.platform_timetable import beijing_time, skips_leading_stage, resolve_timetable, schedule_for_program
@@ -97,7 +97,11 @@ def validate_intersection_result_config(data):
 
 def load_intersection_result_config(path=INTERSECTION_CONFIG_PATH):
     with open(path, "r", encoding="utf-8-sig") as config_file:
-        return validate_intersection_result_config(json.load(config_file))
+        value = json.load(config_file)
+        if PLATFORM_ONLY and value == {} and path == INTERSECTION_CONFIG_PATH:
+            # 仅允许纯平台空实例引导。登记预检拒绝缺少独立边界的路口，更新仍走原校验。
+            return {}
+        return validate_intersection_result_config(value)
 
 
 def get_intersection_result_config():
