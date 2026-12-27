@@ -46,7 +46,7 @@ def _read(backend, ref):
 
 def _matches(row, reply):
     assert reply["status"] == "published" and reply["batch_id"] == row["batch_id"]
-    assert reply["plan"] == dict(program=row["program"], greens=row["greens"])
+    assert reply["plan"] == dict(program=int(row["program"]), greens=row["greens"]), reply["plan"]
 
 
 @contextmanager
