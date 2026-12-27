@@ -535,7 +535,10 @@ def _workday_key(current_time):
 
 
 def _time_slot_key(current_time):
-    local_time = time.localtime(current_time)
+    return _slot_key(time.localtime(current_time))
+
+
+def _slot_key(local_time):
     minute = (local_time.tm_min // TIME_SLOT_MINUTES) * TIME_SLOT_MINUTES
     return f"{local_time.tm_hour:02d}:{minute:02d}"
 
@@ -618,6 +621,74 @@ def _empty_report(current_time=None):
     }
 
 
+def _platform_clock(timestamp):
+    from lib.platform_timetable import beijing_time
+
+    current = beijing_time(timestamp)
+    day = date(current.tm_year, current.tm_mon, current.tm_mday)
+    return day.isoformat(), "yes" if is_workday(day) else "no", _slot_key(current)
+
+
+def _rules_by_road(records, road=None):
+    grouped = {}
+    for record in records:
+        if road is not None and (not isinstance(record, dict) or _normalize_key(record.get("Cross_id")) != road):
+            continue
+        try:
+            normalized = _normalize_floating_update_payload(record)
+        except (TypeError, ValueError):
+            continue
+        grouped.setdefault(normalized["cross_id"], []).append(normalized)
+    return grouped
+
+
+def _match_rule(road_records, workday_key, plan_id, time_slot_key):
+    # 与写入接口共用含结束槽的时间段；重叠时最后一条生效。
+    matched = None
+    matches = {"road": len(road_records), "day": 0, "program": 0, "time": 0}
+    for normalized in road_records:
+        if normalized["day_key"] != workday_key:
+            continue
+        matches["day"] += 1
+        if normalized["change_id"] != plan_id:
+            continue
+        matches["program"] += 1
+        if time_slot_key not in normalized["slots"]:
+            continue
+        matches["time"] += 1
+        matched = normalized
+    return matched, matches
+
+
+def _rule_snapshot(rule, day):
+    # 只绑定命中规则和业务日期。跨槽仍在同一有效范围内，或其他路口更新，不撤销。
+    return {"date": day, **{key: rule[key] for key in (
+        "cross_id", "change_id", "day_key", "start_slot", "end_slot", "offsets",
+    )}}
+
+
+def current_floating_rule(road, program, now):
+    """发送侧按同一工作日和含结束槽的规则复核，只解析本口。"""
+    try:
+        records = _rules_by_road(_load_floating_value(), road).get(road, ())
+        if not records:
+            return None
+        day, workday, slot = _platform_clock(now)
+        rule, _ = _match_rule(records, workday, program, slot)
+        return _rule_snapshot(rule, day) if rule else None
+    except (OSError, ValueError, OverflowError, NotImplementedError) as exc:
+        raise ValueError("floating_value_unavailable") from exc
+
+
+def floating_changes_greens(greens, offsets, lows, highs):
+    """已无人工净调整的帧，仅在新规则影响真实阶段秒数时拒发。"""
+    from lib.control_functions.global_processors.phase_adapter import complete_phase_cycle
+
+    changed = _apply_phase_offsets(greens, offsets)
+    return (changed != greens and complete_phase_cycle(greens, lows, highs)[0]
+            != complete_phase_cycle(changed, lows, highs)[0])
+
+
 def apply_floating_value(action_map, current_time=None, path=FLOATING_VALUE_PATH, return_report=False):
     """
     Apply floating offsets after global coordination and before phase_check.
@@ -626,24 +697,23 @@ def apply_floating_value(action_map, current_time=None, path=FLOATING_VALUE_PATH
     same fields accepted by update_floating_value(). Range boundaries are inclusive.
     When ranges overlap, the last matching record wins.
     """
-    if current_time is None:
-        current_time = time.time()
+    return _apply_batch_floating_value(action_map, None, current_time, path, return_report)
 
-    report = _empty_report(current_time)
+
+def _apply_batch_floating_value(action_map, platform_timestamp, current_time=None, path=FLOATING_VALUE_PATH,
+                                return_report=False):
+    # 海淀等历史口仍按执行时宿主日历。平台口和选表、人工指定方案使用同一批北京时间。
+    platform_clock = None
+    if platform_timestamp is not None and action_map and all(map(uses_platform_phase_timing, action_map)):
+        platform_clock = _platform_clock(platform_timestamp)
+        report = {"workday": platform_clock[1], "time_slot": platform_clock[2], "modifications": []}
+    else:
+        report = _empty_report(time.time() if current_time is None else current_time)
     floating_data = _load_floating_value(path)
     if not floating_data:
         return (action_map, report) if return_report else action_map
 
-    workday_key = report["workday"]
-    time_slot_key = report["time_slot"]
-    records_by_road = {}
-    for record in floating_data:
-        try:
-            normalized = _normalize_floating_update_payload(record)
-        except (TypeError, ValueError):
-            continue
-        records_by_road.setdefault(normalized["cross_id"], []).append(normalized)
-
+    records_by_road = _rules_by_road(floating_data)
     adjusted_map = copy.deepcopy(action_map)
 
     for intersection_id, action in adjusted_map.items():
@@ -652,22 +722,18 @@ def apply_floating_value(action_map, current_time=None, path=FLOATING_VALUE_PATH
         except (TypeError, IndexError):
             continue
 
-        offsets = None
+        platform = uses_platform_phase_timing(intersection_id)
+        day = None
+        workday_key, time_slot_key = report["workday"], report["time_slot"]
+        if platform and platform_timestamp is not None:
+            if platform_clock is None:
+                platform_clock = _platform_clock(platform_timestamp)
+            day, workday_key, time_slot_key = platform_clock
         road_records = records_by_road.get(_normalize_key(intersection_id), ())
-        matches = {"road": len(road_records), "day": 0, "program": 0, "time": 0}
-        for normalized in road_records:
-            if normalized["day_key"] != workday_key:
-                continue
-            matches["day"] += 1
-            if normalized["change_id"] != plan_id:
-                continue
-            matches["program"] += 1
-            if time_slot_key not in normalized["slots"]:
-                continue
-            matches["time"] += 1
-            offsets = normalized["offsets"]
+        matched, matches = _match_rule(road_records, workday_key, plan_id, time_slot_key)
+        offsets = matched["offsets"] if matched else None
 
-        if uses_platform_phase_timing(intersection_id):
+        if platform:
             LOGGER.info(
                 "floating_value_match batch_id=%s cross_id=%s plan_id=%s day=%s slot=%s matches=%s offsets=%s",
                 decision_batch_id.get(), intersection_id, plan_id, workday_key, time_slot_key, matches, offsets,
@@ -691,6 +757,9 @@ def apply_floating_value(action_map, current_time=None, path=FLOATING_VALUE_PATH
                 "after_floating": copy.deepcopy(after_action),
                 "phase_changes": phase_changes,
             })
+            if day is not None:
+                report["modifications"][-1]["beijing_slot"] = time_slot_key
+                report["modifications"][-1]["floating_rule"] = _rule_snapshot(matched, day)
 
     return (adjusted_map, report) if return_report else adjusted_map
 

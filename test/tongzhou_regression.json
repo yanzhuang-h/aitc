@@ -1,5 +1,5 @@
 {"schema": 1, "seed_sha256": "8c5f081d392b32ad6eea1e8a264f1d7a804590166f925be49f487a1cf3e3f9c0",
- "review": {"ids": ["CFG02"], "reason": "确认调度选择失去依据时单口隔离，临时传输异常保留原保护。", "base": "d74d1354c207019d191424c1b51f7e2e39be21e8"},
+ "review": {"ids": ["CFG06"], "reason": "平台人工浮动绑定批次北京时间，原口径保持，失效重发独立核验。", "base": "3f5b5018df77df53460a4eacfe29ba768587eefe"},
  "scenarios": {
 
   "REG01": {
@@ -156,6 +156,15 @@
     "expected": "road_state 与 floating_value 保持不同语义。人工方案覆盖、浮动秒数、边界裁剪分别留证。业务时刻与发送时刻分开。",
     "pending": "使用真实隔离配置，测试 UTC 与北京时间宿主、结束分钟、跨午夜、跨浮动槽、同一时段内规则修改撤销。在途旧帧重验，不能仅检测方案号。保留历史日历。",
     "required": {
+      "CFG06.07": {"test": "test/test_platform_floating_guard.py:PlatformFloatingGuardTests.test_batch_clock_is_beijing_and_legacy_keeps_host_calendar", "kind": "synthetic", "count": 2},
+      "CFG06.08": {"test": "test/test_platform_floating_guard.py:PlatformFloatingGuardTests.test_same_program_rejected_after_last_slot_or_midnight", "kind": "synthetic", "count": 2},
+      "CFG06.09": {"test": "test/test_platform_floating_guard.py:PlatformFloatingGuardTests.test_changed_or_withdrawn_rule_blocks_inflight_and_retry", "kind": "synthetic", "count": 2},
+      "CFG06.10": {"test": "test/test_platform_floating_guard.py:PlatformFloatingGuardTests.test_valid_rule_survives_next_slot_and_clipping", "kind": "synthetic"},
+      "CFG06.11": {"test": "test/test_platform_floating_guard.py:PlatformFloatingGuardTests.test_new_slot_invalidates_previously_unadjusted_frame", "kind": "synthetic"},
+      "CFG06.12": {"test": "test/test_platform_floating_guard.py:PlatformFloatingGuardTests.test_no_net_effect_preserves_reference_and_later_real_change_invalidates", "kind": "synthetic"},
+      "CFG06.13": {"test": "test/test_platform_floating_guard.py:PlatformFloatingGuardTests.test_final_check_after_serialization_and_old_frame_retry", "kind": "synthetic", "count": 10, "subtests": {"base_withdraw": 1, "published_withdraw": 1, "base_edit": 1, "published_edit": 1, "base_next_slot": 1, "published_next_slot": 1, "base_unrelated": 1, "published_unrelated": 1, "base_activate": 1, "published_activate": 1}},
+      "CFG06.14": {"test": "test/test_platform_floating_guard.py:PlatformFloatingGuardTests.test_stale_failure_cannot_withdraw_a_later_batch", "kind": "synthetic"},
+      "CFG06.15": {"test": "test/test_platform_floating_guard.py:PlatformFloatingGuardTests.test_slot_changes_during_last_read_recheck_at_new_slot", "kind": "synthetic", "count": 2},
       "CFG06.01": {"test": "test/test_platform_effective_schedule.py:EffectiveScheduleTests.test_new_manual_rule_invalidates_a_previous_frame_without_manual_metadata", "kind": "synthetic"},
       "CFG06.02": {"test": "test/test_platform_effective_schedule.py:EffectiveScheduleTests.test_manual_cross_midnight_inclusive_end_minute_and_expiry", "kind": "synthetic"},
       "CFG06.03": {"test": "test/test_floating_value_rules.py:FloatingValueRulesTest.test_round_normalizes_each_rule_once_and_preserves_last_matching_range", "kind": "synthetic"},
