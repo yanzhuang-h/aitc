@@ -37,11 +37,11 @@ ROLES = MappingProxyType({
 class ReviewTask:
     role: str
     purpose: str
-    tool: str
+    tool: str | None
     arguments: Mapping
     result_status: str
     evidence_ref: str
-    model: str
+    model: str | None
     deadline: float
     token_budget: int
     facts: Mapping
