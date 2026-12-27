@@ -1,5 +1,5 @@
 {"schema": 1, "seed_sha256": "8c5f081d392b32ad6eea1e8a264f1d7a804590166f925be49f487a1cf3e3f9c0",
- "review": {"ids": ["REG03", "REG04", "CTL01", "OPS02", "CFG02"], "reason": "撤销至写入前复核，按批次登记生成预测，持久化撤下覆盖后的调度校验要求。", "base": "a29dc08660d3232cfb0bfe92141099a840229131"},
+ "review": {"ids": ["QA03", "QA01", "QA02"], "reason": "逐子项核查有效断言，使用 Git 基点和当前提交重建验收条件。新增两种漏检反例及受托开发机双版本对照入口。", "base": "d9691944be65bed8967004d03066d307c8183e41"},
  "scenarios": {
 
   "REG01": {
@@ -475,6 +475,8 @@
     "expected": "复用 CI 四套 discover 的真实执行结果。声明必测项并保存独立期望，记录未发现、跳过、失败、中断和未验证。",
     "pending": "关键用例移除、改名未映射、跳过、零样本、必达子场景未到、改测试预期掩盖退化，均应暴露。需新增专门的回归清单自检，当前引用仅为数据反例。",
     "required": {
+      "QA03.09": {"test": "test/test_tongzhou_ci.py:GateTests.test_guard_needs_its_own_assertion", "kind": "synthetic", "count": 3, "subtests": {"blank": 3}},
+      "QA03.10": {"test": "test/test_tongzhou_ci.py:GateTests.test_verify_rebuilds_success_from_git_contract", "kind": "synthetic", "count": 9, "subtests": {"drift": 9}},
       "QA03.01": {"test": "test/test_road_migration.py:MigrationTests.test_corruption", "kind": "synthetic", "count": 8},
       "QA03.02": {"test": "test/test_compare_release_replays.py:CompareReleaseReplaysTest.test_duplicate_empty_malformed_and_nonfinite_results_fail", "kind": "synthetic"},
       "QA03.03": {"test": "test/test_tongzhou_ci.py:GateTests.test_real_outcomes_and_redaction", "kind": "synthetic", "count": 7, "subtests": {"passed": 1, "skipped": 2, "failed": 1, "error": 1, "expected_failure": 1, "unexpected_success": 1}},
