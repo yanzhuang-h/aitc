@@ -35,7 +35,7 @@ CAMERAS = {r: {d: str(997100 + i * 10 + j) for j, d in enumerate("LRU")}
            for i, r in enumerate(ROADS)}
 
 
-def _post(app, road):
+def _post(app, road, *, fixed=False):
     cross = {"phase": {"3": "LR", "5": "U"}, "Cycle": [[3, 5]],
              "jtll_ddbh": {k: d for d, k in CAMERAS[road].items()},
              "LaneNo": {"L": {"1": "1B"}, "R": {"1": "1B"}, "U": {"1": "1B", "2": "1B"}}}
@@ -43,6 +43,9 @@ def _post(app, road):
     config = {"phase": ["LR", "U"], "min_pass_time": [20, 20], "max_pass_time": [90, 90],
               "platform_min_pass_time": [20, 20], "platform_max_pass_time": [90, 90],
               "phase_weight": [0, 0]}
+    if fixed:
+        for key in ("min_pass_time", "max_pass_time", "platform_min_pass_time", "platform_max_pass_time"):
+            config[key] = [50, 35]
     with closing(HTTPConnection(*app.http_server.address, timeout=5)) as conn:
         conn.request("POST", "/road_info/update",
                      json.dumps({"Cross_id": road, "road_info": {"4": config}}),
@@ -115,7 +118,7 @@ class DynamicTimingTests(TestCase):
         write_json_object(self.manifest, {"active_sha256": self.digest,
                                         "seeded_point_lane_masks": {f"{r}/U/49": lanes for r in ROADS}})
 
-    def _batch(self, timestamp, inputs=()):
+    def _batch(self, timestamp, inputs=(), *, excluded=frozenset()):
         app, pipeline = self.app, self.pipeline
         time.time.return_value = timestamp
         if inputs:
@@ -124,7 +127,7 @@ class DynamicTimingTests(TestCase):
         with (patch.object(pipeline, "dqn_select", wraps=pipeline.dqn_select) as called,
               self.assertLogs("FlowControl", "INFO") as audit):
             result = pipeline.run_once()
-        registry = set(Lambdas.intersection_list) | {DYNAMIC, REFERENCE}
+        registry = (set(Lambdas.intersection_list) | {DYNAMIC, REFERENCE}) - excluded
         _unique((c.args[0].cross_id for c in called.call_args_list), registry)
         traces = [json.loads(c.args[1]) for c in app.logger.info.call_args_list
                   if c.args[0] == "%s" and '"aitc.decision"' in c.args[1]]
@@ -136,14 +139,15 @@ class DynamicTimingTests(TestCase):
         issued = [t["intersection_id"] for t in traces if t["status"] == "published"]
         _unique(map(_id, frames), issued)
         receipt = _receipt(app, self.client, batch, frames)
-        self.assertTrue(set(ROADS + (HAIDIAN,)) <= set(receipt["ids"]))
+        self.assertTrue(set(ROADS + (HAIDIAN,)) - excluded <= set(receipt["ids"]))
+        self.assertTrue(excluded.isdisjoint(receipt["ids"]))
         reports = [json.loads(x.args[0]) for x in audit.records if x.msg == "flow_control %s"]
         self.reports = {row["cross_id"]: row for row in reports}
         self.published = {_id(frame): frame for frame in frames}
         self.traces = {t["intersection_id"]: t for t in traces}
         self.batch = batch
         self.receipt = receipt
-        for r in ROADS:
+        for r in set(ROADS) - excluded:
             trace = self.traces[r]
             self.assertFalse(trace["errors"])
             self.assertEqual(trace["batch_id"], batch)

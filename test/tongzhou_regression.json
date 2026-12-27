@@ -1,5 +1,5 @@
 {"schema": 1, "seed_sha256": "8c5f081d392b32ad6eea1e8a264f1d7a804590166f925be49f487a1cf3e3f9c0",
- "review": {"ids": ["CFG02", "CFG03"], "reason": "运行快照逐段预检保留连续缺方案切换点，区分同号方向、缺阶段及总绿边界不足，不改变在线决策。", "base": "472d84cddfef5839dde97832c16d046a5e1d3f30"},
+ "review": {"ids": ["REG02", "REG04"], "reason": "启动绑定策略，隔离实收复核两口资格、撤销、同号重登与邻口。", "base": "2dcb2d5c515384d5a6f8bb603e81452d61d05e16"},
  "scenarios": {
 
   "REG01": {
@@ -19,6 +19,8 @@
     "expected": "范围内配置分批到齐且预检通过，下一完整批次自动登记。无逐口本地号、白名单或重启要求。显式限制继续优先。",
     "pending": "真实启动链引入两个清单外口。同流量同阶段，有动态资格者绿秒须区别于基准且隔离端实收，参考限定者只能给合法参考。禁止改静态集合、直接塞目标或把仅登记当动态授权。",
     "required": {
+      "REG02.09": {"test": "test/test_instance_binding.py:InstanceBindingTests.test_online_bootstrap_auto_dual_road_loopback_restart_and_regrant", "kind": "isolated_tcp"},
+      "REG02.10": {"test": "test/test_instance_binding.py:InstanceBindingTests.test_explicit_and_unknown_scopes_cannot_acquire_auto_policy", "kind": "synthetic"},
       "REG02.08": {"test": "test/test_platform_dynamic_timing.py:DynamicTimingTests.test_tcp_permission_and_observation_discriminate_reference", "kind": "isolated_tcp", "subtests": {"dynamic": 1, "reference": 1}},
       "REG02.01": {"test": "test/test_platform_effective_schedule.py:EffectiveScheduleTests.test_switch_in_one_process_rechecks_old_batch_and_receives_both_real_frames", "kind": "isolated_tcp"},
       "REG02.02": {"test": "test/test_platform_effective_schedule.py:EffectiveScheduleTests.test_gap_direction_conflict_missing_flow_and_bad_sync_are_distinct", "kind": "synthetic"},
@@ -51,6 +53,7 @@
     "expected": "检测器归属唯一，保留原有合法路由。候选冲突不能由编号顺序裁决。换绑清旧车流、排队、溢出、最近经验和过期许可，保留邻口。",
     "pending": "两个新口争同一设备，交换编号、冷启动、热增与重启都得出相同归属结论。仅换实例范围且沿用同一 cross_info 对象再验。新口不抢已确认的老口设备。",
     "required": {
+      "REG04.08": {"test": "test/test_instance_binding.py:InstanceBindingTests.test_online_bootstrap_auto_dual_road_loopback_restart_and_regrant", "kind": "isolated_tcp"},
       "REG04.06": {"test": "test/test_platform_lifecycle.py:PlatformLifecycleTests.test_real_core_same_pid", "kind": "isolated_tcp", "subtests": {"rows": 1, "dedicated_source_rows": 1}},
       "REG04.07": {"test": "test/test_publication_history.py:PublicationHistoryTests.test_restart_rollback_and_damage", "kind": "synthetic"},
       "REG04.01": {"test": "test/test_detector_rebinding.py:DetectorRebindingTests.test_active_detector_swap_quarantines_old_inputs_and_keeps_neighbor", "kind": "synthetic"},

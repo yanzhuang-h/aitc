@@ -15,9 +15,9 @@ from lib import cross_info_functions
 from lib.data_ANS.experience_reader import load_json_cached
 from lib.fine_turn_reference import reference_signature
 from lib.floating_value import TIME_SLOT_MINUTES
-from lib.intersection_strategy import platform_scope
+from lib.intersection_strategy import PLATFORM_PHASE_ROAD_IDS, platform_scope
 from lib.platform_registration import build_registry, platform_detectors, RoadRegistry
-from lib.platform_timetable import match_timetable_slot, timetable_periods
+from lib.platform_timetable import match_timetable_slot, _road_periods
 from phase_check import get_intersection_result_config, verify_floating_frame
 
 
@@ -52,12 +52,13 @@ class Publication:
     dedicated_source: bool = False
     revoked: frozenset = frozenset()
     dynamic_ids: frozenset = frozenset()
+    auto_dynamic: bool = False
 
-    def scope(self, known, *, active=()):
+    def scope(self, known, *, active=(), derived=frozenset()):
         return platform_scope(known, schedule_ids={r: s for r, s in self.schedule_ids.items()
                                                    if r in known and _valid_schedule(s)},
                               zero_ids=self.zero_ids.intersection(known), revision=str(self.revision),
-                              dynamic_ids=self.dynamic_ids.intersection(active))
+                              dynamic_ids=(self.dynamic_ids | derived).intersection(active))
 
     @property
     def strict_ids(self):
@@ -65,7 +66,8 @@ class Publication:
 
     def key(self, road):
         return (self.fingerprints.get(road), self.schedule_ids.get(road), road in self.zero_ids,
-                road in self.dynamic_ids)
+                "own_bounds" if self.auto_dynamic and road not in PLATFORM_PHASE_ROAD_IDS
+                else road in self.dynamic_ids)
 
 
 @dataclass(frozen=True)
@@ -101,6 +103,10 @@ class Prepared:
     ready: Registration
     stale: Registration
     expired: Registration
+    derived: frozenset
+
+    def scope(self, view):
+        return self.publication.scope(self.known, active=view.epochs, derived=self.derived)
 
     def current(self, now):
         expiry = self.publication.expires_at
@@ -116,7 +122,7 @@ def _precheck(road, cross, programs, table, static):
     if road not in cross or road not in programs:
         return "运维补齐 cross_info 与 road_info 后复核"
     try:
-        periods = timetable_periods(road)
+        periods = _road_periods(table, road)
         if not periods:
             return "平台确认有效调度并同步完整时段及方案后复核"
         for period in periods:
@@ -124,6 +130,40 @@ def _precheck(road, cross, programs, table, static):
     except (ValueError, TypeError, KeyError, IndexError, AttributeError, OverflowError) as error:
         return f"运维核实有序阶段、方向及边界后复核 ({error})"
     return None
+
+
+def _own_adjustable(road, cross, programs, table, static):
+    """受托策略仅覆盖有自身可调边界、有效检测器与受控车道的新标准口。"""
+    from lib.control_functions.global_processors.phase_adapter import phase_bounds
+    from lib.controller_timetable import effective_period_bounds
+    from lib.data_ANS.lane_policy import capacity_lane_indexes
+    from lib.data_ANS.phase_definitions import PHASE_DIRECTION_MAP
+
+    try:
+        monitored = set(cross["jtll_ddbh"].values())
+        periods = _road_periods(table, road)
+        # 授权粒度为路口。混有借用边界、仅固定或不明时段时保持参考资格。
+        if not periods:
+            return False
+        for slot in periods:
+            program = slot["program"]
+            state = programs[program]
+            if state.get("controller_periods") or 0 in slot["phase_times"]:
+                return False
+            phases, lows, highs = phase_bounds(state)
+            # phase_bounds 的协议下限 1 不能代替明确配置的最小绿。
+            for i in range(len(phases)):
+                if not any(i < len(state.get(k) or ()) and float(state[k][i]) > 0
+                           for k in ("min_pass_time", "platform_min_pass_time")):
+                    return False
+            lows, highs = effective_period_bounds(lows, highs, static.get(program))
+            if not any(lo < hi and any(m[0] in monitored and capacity_lane_indexes(cross, m)
+                                       for m in PHASE_DIRECTION_MAP[phase])
+                       for phase, lo, hi in zip(phases, lows, highs)):
+                return False
+        return True
+    except (KeyError, TypeError, ValueError, AttributeError, IndexError, OverflowError):
+        return False
 
 
 def _valid_road(road):
@@ -154,12 +194,19 @@ class RoadAdmission:
         self._commit = threading.RLock()
         self._denied = frozenset()
 
-    def restore(self):
+    def restore(self, *, bootstrap=None):
         """只从该实例已核验摘要的历史恢复范围，重做预检。旧帧与许可不恢复。"""
-        if config_store.root_path() is None:
+        root = config_store.root_path()
+        if bootstrap and (bootstrap not in ("dedicated_reference", "dedicated_own_bounds")
+                          or root != paths.DATA_ROOT / "config"):
+            raise ValueError("实例首次绑定需要有效的专供约定和独立外置配置")
+        if root is None:
             return
         record = config_store.checked_publication(paths.DATA_ROOT)
-        if record is not None:
+        if record is None and bootstrap:
+            # 只初始化一次。重启始终以已验发布为准，旧启动参数不能重放已撤销授权。
+            self.publish(1, dedicated_source=True, auto_dynamic=bootstrap == "dedicated_own_bounds")
+        elif record is not None:
             inherited = record.pop("inherited_strict", [])
             if not isinstance(inherited, list) or any(not _valid_road(r) for r in inherited):
                 raise ValueError("历史调度复核范围无效")
@@ -230,16 +277,17 @@ class RoadAdmission:
             self._warehouse.replace(results, batch_id=batch_id, flow_permissions=permissions)
 
     def publish(self, revision, controls=None, *, fingerprints=None, schedule_ids=None,
-                zero_ids=(), expires_at=None, dedicated_source=False, revoked=(), dynamic_ids=()):
+                zero_ids=(), expires_at=None, dedicated_source=False, revoked=(), dynamic_ids=None, auto_dynamic=False):
         """仅受托宿主提供实例范围。未提供名单和空名单分别表示按来源处理与全部撤销。"""
         return self._prepare(self._publication(
             revision, controls, fingerprints=fingerprints, schedule_ids=schedule_ids, zero_ids=zero_ids,
             expires_at=expires_at, dedicated_source=dedicated_source, revoked=revoked, dynamic_ids=dynamic_ids,
+            auto_dynamic=auto_dynamic,
         ))
 
     @staticmethod
     def _publication(revision, controls=None, *, fingerprints=None, schedule_ids=None,
-                     zero_ids=(), expires_at=None, dedicated_source=False, revoked=(), dynamic_ids=()):
+                     zero_ids=(), expires_at=None, dedicated_source=False, revoked=(), dynamic_ids=None, auto_dynamic=False):
         if type(revision) is not int or revision < 1 or type(dedicated_source) is not bool:
             raise ValueError("invalid publication revision or source")
         if expires_at is not None and (type(expires_at) not in (float, int) or not math.isfinite(expires_at)):
@@ -253,11 +301,14 @@ class RoadAdmission:
                 raise ValueError("invalid or duplicate road")
             return frozenset(items)
 
+        if type(auto_dynamic) is not bool or (auto_dynamic and (not dedicated_source or dynamic_ids is not None)):
+            raise ValueError("自动动态资格须独立约定专供策略，不可叠加显式动态名单")
         controls = identities(controls) if controls is not None else None
         schedules = {r: str(s) if type(s) is int else s for r, s in (schedule_ids or {}).items()}
         publication = Publication(revision, controls, dict(fingerprints or {}),
                                   schedules, identities(zero_ids), expires_at,
-                                  dedicated_source, identities(revoked), identities(dynamic_ids))
+                                  dedicated_source, identities(revoked),
+                                  identities(() if dynamic_ids is None else dynamic_ids), auto_dynamic)
         if controls is not None and (publication.zero_ids | publication.dynamic_ids |
                                      publication.schedule_ids.keys()) - controls:
             raise ValueError("invalid schedule or policy scope")
@@ -291,7 +342,9 @@ class RoadAdmission:
                         controls=None if publication.controls is None else sorted(publication.controls),
                         schedule_ids=publication.schedule_ids, zero_ids=sorted(publication.zero_ids),
                         expires_at=publication.expires_at, dedicated_source=publication.dedicated_source,
-                        revoked=sorted(publication.revoked), dynamic_ids=sorted(publication.dynamic_ids),
+                        revoked=sorted(publication.revoked),
+                        **({"auto_dynamic": True} if publication.auto_dynamic
+                           else {"dynamic_ids": sorted(publication.dynamic_ids)}),
                     )
                     # 只存本版字段无法推导的存量口限制，不保存自动发现清单或帧授权。
                     inherited = (candidate.strict & self.base.active_platform_ids) - publication.strict_ids
@@ -356,6 +409,7 @@ class RoadAdmission:
         inherited = old.strict if old else (restored_strict or frozenset())
         strict = (eligible - self.base.active_platform_ids) | (eligible & (publication.strict_ids | inherited))
         keys = {r: publication.key(r) for r in eligible}
+        derived = set()
         with publication.scope(known):
             for road in strict:
                 issue = _precheck(road, cross, programs, table, static)
@@ -367,6 +421,9 @@ class RoadAdmission:
                 if (wanted is not None or (road not in self.base.active_platform_ids
                                            and not publication.dedicated_source)) and wanted != actual:
                     issues[road] = "未齐套或版本不一致，等待平台对应修订全部到达"
+                elif (publication.auto_dynamic and road not in self.base.active_platform_ids
+                      and _own_adjustable(road, cross[road], programs[road], table, static.get(road, {}))):
+                    derived.add(road)
                 keys[road] = (*keys[road], actual)
             controls = eligible - issues.keys()
             versions = self._next_epochs(old, keys)
@@ -378,7 +435,7 @@ class RoadAdmission:
         if stamp != _stamp():
             stamp = None
         candidate = Prepared(publication, frozenset(known), frozenset(eligible), frozenset(strict), keys,
-                             stamp, ready, stale, expired)
+                             stamp, ready, stale, expired, frozenset(derived))
         return candidate
 
     def _next_epochs(self, old, keys):
@@ -442,7 +499,7 @@ class RoadAdmission:
 
     def dispatch_scope(self):
         candidate = self._candidate
-        return (candidate.publication.scope(candidate.known, active=candidate.current(time.time()).epochs)
+        return (candidate.scope(candidate.current(time.time()))
                 if candidate else nullcontext())
 
     def activate(self):
@@ -453,7 +510,7 @@ class RoadAdmission:
         active = candidate.current(time.time())
         self._withdraw(active)
         self.active = active
-        return candidate.publication.scope(candidate.known, active=active.epochs)
+        return candidate.scope(active)
 
     def permits(self, road, now):
         """按口复核同一授权代次；撤销再恢复后，旧批次仍然无效。"""
@@ -482,7 +539,7 @@ class RoadAdmission:
                 return None
             if candidate is None:
                 return guard(payload, batch_id, checked_at=checked_at)
-            with candidate.publication.scope(candidate.known, active=candidate.current(now).epochs):
+            with candidate.scope(candidate.current(now)):
                 return guard(payload, batch_id, checked_at=checked_at)
         return select_frame
 

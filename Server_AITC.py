@@ -39,7 +39,8 @@ def main():
     from runtime import create_application
 
     # 装配完整应用（数据底座 + 决策管线 + Agent + 协议服务）
-    application = create_application(logger)
+    # 只有在线宿主可首次绑定。离线回放调用通用工厂时只恢复对应历史版本。
+    application = create_application(logger, platform_bootstrap=os.getenv("AITC_PLATFORM_BOOTSTRAP"))
 
     def stop_server(_signal, _frame):
         """停机回调：在主线程内优雅停止整个应用。"""
