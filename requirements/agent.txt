@@ -1,0 +1,11 @@
+# 单口查询仍复用 DataHub 的报文定义及其工作日依赖。
+-c ../requirements.txt
+chinesecalendar
+pydantic
+pydantic-settings
+mcp
+jsonschema
+langchain
+langgraph
+langgraph-prebuilt
+langfuse

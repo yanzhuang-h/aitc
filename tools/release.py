@@ -98,7 +98,7 @@ PRUNE_DIR_NAMES = {
     ".venv", "venv", "build", "dist", "logs_data", "tests",
 }
 # ---- 只在顶层删掉的目录 ----
-PRUNE_ROOT_DIRS = {"docs", "todo-done", "test", "logs_data"}
+PRUNE_ROOT_DIRS = {"docs", "todo-done", "test", "logs_data", "requirements"}
 
 # ---- 删掉的文件（按文件名/后缀匹配）----
 PRUNE_FILE_NAMES = {
