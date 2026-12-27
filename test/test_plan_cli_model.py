@@ -1,4 +1,5 @@
 """真实独立 CLI、HTTP、MCP 与内存结果仓，仅两台临时模型桩。直接运行可输出脱敏对账行。"""
+import asyncio
 from contextlib import closing, contextmanager
 from http.client import HTTPConnection
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -12,11 +13,12 @@ import sys
 from tempfile import TemporaryDirectory
 from threading import Event, Thread
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 from agents.plan_bridge import PlanBridge
-from agents.plan_cli import local_gateway
+from agents.plan_cli import local_gateway, main
 from datahub import ConfigService, MemoryQueryLayer, ResultWarehouse, ShortTermMemory
+from models.errors import ModelRequestError
 from models.schemas import ModelRequest
 from test.test_plan_service import ASK, DIRECT, GENERATED, PUBLISHED, ROAD, ReadScope, _decision
 
@@ -42,7 +44,7 @@ class _Stub(BaseHTTPRequestHandler):
             model=body["model"], chinese="演示路口".encode() in raw,
             thinking=body.get("chat_template_kwargs", {}).get("enable_thinking"),
             schema=body.get("response_format", {}).get("type"), nested="response_format" in body.get("extra_body", {}),
-            response_id=rid if mode not in ("timeout", "redirect", "busy") else None,
+            response_id=rid if mode not in ("timeout", "redirect", "busy", "slow", "overflow", "encoded") else None,
         ))
         if mode == "timeout":
             self.server.stop.wait(4)
@@ -58,9 +60,24 @@ class _Stub(BaseHTTPRequestHandler):
             reply["choices"][0]["message"] = "private-response"
         if mode != "missing":
             reply["usage"] = USAGE if mode != "partial" else {"prompt_tokens": 11}
+        raw = json.dumps(reply).encode()
+        if mode in ("bound", "overflow"):
+            # 不声明长度，靠实际读取字节计数。两者都是有效 JSON。
+            raw = raw.ljust(65536 + int(mode == "overflow"))
         self.send_response(200)
+        if mode == "encoded":
+            self.send_header("Content-Encoding", "gzip")
         self.end_headers()
-        self.wfile.write(json.dumps(reply).encode())
+        try:
+            if mode == "slow":
+                # 约 2.4 s 才给完整 JSON，每块间隔均短于 250 ms。
+                for _ in range(60):
+                    self.wfile.write(b" ")
+                    if self.server.stop.wait(0.04):
+                        return
+            self.wfile.write(raw)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
 
 
 class PlanCliTests(unittest.TestCase):
@@ -161,7 +178,7 @@ class PlanCliTests(unittest.TestCase):
         self.assertEqual(usage["missing_usage"], int("total_tokens" not in expected))
         self.assertEqual(usage["known_total_tokens"], expected.get("total_tokens"))
         self.assertEqual(reply["data"]["status"], "confirmation_required"
-                         if mode in ("normal", "missing", "partial") else "clarify")
+                         if mode in ("normal", "missing", "partial", "bound") else "clarify")
         if __name__ == "__main__":
             fields = ("call_id", "model", "server_response_id", "finish_reason", "http_status", "status", "api_ms")
             print(json.dumps(dict(mode=mode, request_id=trace["request_id"], query_id=trace["query_trace_id"],
@@ -189,6 +206,21 @@ class PlanCliTests(unittest.TestCase):
                 self.assertEqual(answer["meta"]["trace"]["model_usage"]["calls"], 0)
                 self.read.assert_called_once_with(ROAD)
                 self.assertEqual(len(target.rows), 1)
+
+    def test_response_limit_and_whole_transfer_timeout(self):
+        with self.cli(self.a):
+            for mode in ("bound", "overflow", "encoded", "slow"):
+                with self.subTest(mode):
+                    _, step = self.check_call(self.a, mode)
+                    self.assertEqual(step["http_status"], 200)
+                    if mode == "slow":
+                        self.assertEqual(step["status"], "timeout")
+                        self.assertTrue(150 < step["api_ms"] < 1800)
+                    elif mode != "bound":
+                        self.assertEqual(step["error"], "ModelResponseError")
+            self.assertEqual(self.post(DIRECT)["data"], PUBLISHED)
+            self.read.assert_called_once_with(ROAD)
+            self.assertEqual(len(self.a.rows), 4)
 
     def test_no_proxy_redirect_retry_or_hidden_fallback(self):
         with self.cli(self.a):
@@ -220,18 +252,38 @@ class HostConfigurationTests(unittest.TestCase):
                 with self.subTest(field=field), patch.dict(os.environ, env, clear=True), self.assertRaises(ValueError):
                     local_gateway()
 
+    def test_reject_overlapping_service_ports_before_startup(self):
+        env = dict(AITC_AGENT_SESSION_KEY=token_hex(32), AITC_CORE_READ_KEY=token_hex(32),
+                   AITC_MODEL_API_KEY=token_hex(32))
+        for core, agent in [(0, 18094), (18094, 18094), (18093, 0), (18094, 18093)]:
+            args = ["plan_cli", "--core-port", str(core), "--port", str(agent), "--memory", "unused", "--qwen"]
+            with (self.subTest(core=core, agent=agent), patch.dict(os.environ, env, clear=True),
+                  patch.object(sys, "argv", args), patch("sys.stderr"), patch("os.umask"),
+                  patch("agents.plan_cli.OpsMemory") as memory):
+                with self.assertRaises(SystemExit) as error:
+                    main()
+                self.assertEqual(error.exception.code, 2)
+                memory.assert_not_called()
+
     def test_defaults_and_remaining_harness_budget(self):
         with patch.dict(os.environ, {"AITC_MODEL_API_KEY": "test"}, clear=True):
-            with patch("urllib.request.build_opener") as factory:
-                gateway = local_gateway()
-                self.assertEqual(gateway.base_url, "http://127.0.0.1:18093/v1")
-                self.assertEqual(gateway.model, "Qwen3-8B")
-                opener = factory.return_value.open
-                opener.return_value.__enter__.return_value.read.return_value = b'{"choices":[{"message":{}}]}'
+            gateway = local_gateway()
+            self.assertEqual(gateway.base_url, "http://127.0.0.1:18093/v1")
+            self.assertEqual(gateway.model, "Qwen3-8B")
+            with patch("agents.plan_cli._LoopbackClient._receive", new_callable=AsyncMock) as receive:
+                receive.return_value = b'{"choices":[{"message":{}}]}'
                 for budget in (8, 0.01):
-                    gateway.invoke_sync(ModelRequest(messages=[dict(role="user", content="test")],
-                                                     timeout_seconds=budget))
-                    self.assertEqual(opener.call_args.kwargs["timeout"], budget)
+                    query = ModelRequest(messages=[dict(role="user", content="test")], timeout_seconds=budget)
+                    gateway.invoke_sync(query)
+                    self.assertEqual(receive.await_args.args[1], budget)
+
+                async def check_async():
+                    with self.assertRaises(ModelRequestError):
+                        gateway.invoke_sync(query)
+                    await gateway.invoke(query)
+
+                asyncio.run(check_async())
+                self.assertEqual(receive.await_count, 3)
 
 
 if __name__ == "__main__":
