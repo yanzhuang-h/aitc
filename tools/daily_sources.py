@@ -62,7 +62,7 @@ def _digest(path):
 
 
 def _config_name(name):
-    return (name in (*config_store.FILES, config_store.CONTROLLER)
+    return (name in (*config_store.FILES, *config_store.RUNTIME_FILES)
             or re.fullmatch(re.escape(config_store.SCHEDULE)
                             + r"/(?:Time_schedule_(?:weekend_)?[0-9]+|FIne_turn(?:_weekend)?|"
                               r"Outer_time_schedule|time_schedule_manifest)\.json", name))

@@ -1371,6 +1371,8 @@ def coordinate(result_action_map, coordinate_map_set, online_data_map, OverFlow,
 
         Cross_id = str(cross_id)
 
+        if Cross_id not in result_action_map and uses_platform_phase_timing(Cross_id):
+            continue
         coordinate_info = coordinate_map_set.get(Cross_id)
         if not isinstance(coordinate_info, dict):
             coordinate_info = {}

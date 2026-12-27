@@ -360,7 +360,12 @@ def create_application(logger=None, settings: RuntimeSettings | None = None) -> 
     # 实例独享。配置保存只触发预检；没有受托发布时不改变原有控制范围。
     from .registration import RoadAdmission
     admission = pipeline.admission = RoadAdmission(datahub.lambdas, warehouse)
+    admission.restore()
     admission.recheck()
+    with admission.activate():
+        if admission.active is not None:
+            pipeline._current_cross_info()
+    sender.frame_allowed = admission.before_send
     config_service.registration_changed = admission.recheck
     sender.select_frame = admission.select_with(sender.select_frame)
     sync = ConfigSyncManager()
