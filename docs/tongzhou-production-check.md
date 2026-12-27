@@ -65,6 +65,17 @@
     --no-flow-date 2026-12-08 --roads 1700125,1700269 --json
 ```
 
+手头只有已编译的运行快照时，用同一批配置核对，不能把当前路口配置当成历史配置。以下命令假设 `DAY` 指向解包后的数据根，已包含同期共享配置和运行时段快照。
+
+```sh
+AITC_DATA_ROOT="$DAY" AITC_CONFIG_ROOT="$DAY/config" python -m tools.plan_consistency_check \
+    --timetable "$DAY/datahub/runtime/controller_timetable.json" \
+    --cross-info "$DAY/config/lib/cross_info.json" --road-info "$DAY/config/lib/road_info.json" \
+    --no-flow-date 2026-12-24 --roads 1700453,1700345 --json
+```
+
+快照模式同时读取成功时段和编译失败的时间点，相邻失败分开计数。快照缺少原表细节时保留未知，两种输入的配置指纹分别比较。`blocked_roads` 按路口去重。`missing_stages` 列出未映射的阶段。若边界内无法满足最小总绿，`raw_total` 是原始纯绿合计，`effective_max_total` 为各阶段有效整数上限之和，`shortfall` 是后者距离检查下限还差的秒数。不得据此自动加时。
+
 `same` 表示整口缺流时可用平台原值，`adjusted` 表示参考绿时有修正，`blocked` 表示该切换点未通过平台参考校验。退出码 0 表示没有阻塞，1 表示有阻塞，2 表示参数或输入文件错误。默认号缺失另列在 `missing_default_roads`，有匹配的分时方案仍可能通过。`config_sha256` 是每个路口的调度、平台方案、阶段与车道映射、本地方案、默认号和独立限制的内容指纹。
 
 预检只检查给定日期平台切换点的分时基准，不应用已审核的底数调整、人工指定、动态车流和协调，不广播。核实历史发送需另查当批生效配置、决策和发送记录。

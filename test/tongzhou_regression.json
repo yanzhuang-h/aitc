@@ -1,5 +1,5 @@
 {"schema": 1, "seed_sha256": "8c5f081d392b32ad6eea1e8a264f1d7a804590166f925be49f487a1cf3e3f9c0",
- "review": {"ids": ["CFG06"], "reason": "平台人工浮动绑定批次北京时间，原口径保持，失效重发独立核验。", "base": "3f5b5018df77df53460a4eacfe29ba768587eefe"},
+ "review": {"ids": ["CFG02", "CFG03"], "reason": "运行快照逐段预检保留连续缺方案切换点，区分同号方向、缺阶段及总绿边界不足，不改变在线决策。", "base": "472d84cddfef5839dde97832c16d046a5e1d3f30"},
  "scenarios": {
 
   "REG01": {
@@ -96,6 +96,8 @@
     "expected": "按北京时间左闭右开，每天取约定工作日调度，1700269 保留调度 2。不可按数组顺序猜，不影响海淀、人工日历和学习日历。",
     "pending": "唯一调度变为多套且缺选择依据，分别构造单独坏口和含健康邻口。检查同步报错至下次成功之前的决策和旧帧。区分暂时读失败、已知失配、正式撤销，补恢复与跨午夜。",
     "required": {
+      "CFG02.12": {"test": "test/test_plan_consistency_check.py:NoFlowPreflightTests.test_snapshot_keeps_adjacent_failed_switches_and_gaps", "kind": "synthetic"},
+      "CFG02.13": {"test": "test/test_plan_consistency_check.py:NoFlowPreflightTests.test_snapshot_cli_does_not_mix_sources_or_modify_config", "kind": "synthetic"},
       "CFG02.08": {"test": "test/test_platform_effective_schedule.py:EffectiveScheduleTests.test_ambiguous_only_does_not_reuse_old_basis_or_remove_a_healthy_neighbor", "kind": "synthetic"},
       "CFG02.09": {"test": "test/test_platform_effective_schedule.py:EffectiveScheduleTests.test_ambiguous_among_usable_roads_also_blocks_prior_frame_until_recovery", "kind": "synthetic"},
       "CFG02.10": {"test": "test/test_platform_effective_schedule.py:EffectiveScheduleTests.test_missing_selected_schedule_rejects_new_road_and_preserves_legacy_snapshot", "kind": "synthetic", "count": 2, "subtests": {"selected_1": 1, "selected_2": 1}},
@@ -114,6 +116,7 @@
     "expected": "无默认号不妨碍解析。仅在物理链一致且资格明确时复用边界，最终编号按已核准结果，合法 0 不丢。无合法依据不借旧小时表、其他路口或最小键。",
     "pending": "重编号、缺本口方案、同链多来源、仅部分边界、切换点和旧许可逐项比对。补全时段不可借用另一方案的已核准底数或自适应权。",
     "required": {
+      "CFG03.08": {"test": "test/test_plan_consistency_check.py:NoFlowPreflightTests.test_blocked_proof_keeps_fixed_limits_and_missing_stage_ids", "kind": "synthetic"},
       "CFG03.01": {"test": "test/test_platform_timetable.py:PlatformTimetableTests.test_complete_the_real_program_with_matching_physical_stage_bounds", "kind": "synthetic"},
       "CFG03.02": {"test": "test/test_platform_timetable.py:PlatformTimetableTests.test_synthesized_slot_never_uses_an_approved_fine_turn_base", "kind": "synthetic"},
       "CFG03.03": {"test": "test/test_platform_timetable.py:PlatformTimetableTests.test_partial_flow_keeps_the_scheduled_number_until_an_adjustment_is_justified", "kind": "synthetic"},
