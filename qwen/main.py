@@ -1,11 +1,4 @@
-"""Local smoke test for Qwen3-0.6B.
-
-Run from this directory:
-    python .\main.py --prompt "Explain traffic flow and queue length."
-
-The model files are expected under:
-    infra/model/qwen/Qwen3-0.6B/
-"""
+"""Local Qwen3-0.6B smoke test. See qwen/README.md for the legacy weights path."""
 
 from __future__ import annotations
 
@@ -18,7 +11,8 @@ import torch
 from transformers import AutoModelForCausalLM, AutoTokenizer
 
 
-MODEL_PATH = Path(__file__).parent / "Qwen3-0.6B"
+# Keep the original adjacent weights in place for both entry points.
+MODEL_PATH = Path(__file__).resolve().parents[1] / "infra/model/qwen/Qwen3-0.6B"
 QWEN3_THINK_END_TOKEN_ID = 151668
 DEFAULT_PROMPT = "Please briefly explain the relationship between traffic flow and queue length."
 

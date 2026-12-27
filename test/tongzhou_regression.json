@@ -1,5 +1,5 @@
 {"schema": 1, "seed_sha256": "8c5f081d392b32ad6eea1e8a264f1d7a804590166f925be49f487a1cf3e3f9c0",
- "review": {"base": "3cf9a06ae4828bfbe46c6f7119bdc238ad025683", "ids": ["CFG01", "CTL05"], "reason": "8B1 只读观测字段及类型唯一化。CFG01.02 的旧客户端隔离夹具只新增 contracts 代码根，预期、配置文件和接口对照不变。CTL05 补双端导入、读权限与交付缺件反例。"},
+ "review": {"ids": ["QA04", "OPS01"], "reason": "本地推理的两种新旧入口和原脚本使用模块桩。编译清单保留两份入口，隔离权重和缓存，不启模型。", "base": "885910293433b1ab37cd605a84cea49aa6b05e31"},
  "scenarios": {
 
   "QA04": {
@@ -7,6 +7,7 @@
     "expected": "旧命令可运行，别名在两种加载顺序下共享同一模块。配置与资源定位不依赖工作目录，Agent 纯时间与提示词读取不加载控制和推理服务。",
     "counterexample": "先加载新名再加载旧名造成状态分裂，或切换工作目录后误用当前目录的配置、经验或提示词。",
     "required": {
+      "QA04.05": {"test": "test/test_qwen_smoke.py:QwenSmokeTests.test_local_only_entries_and_import_orders", "kind": "synthetic", "count": 5, "subtests": {"old_script": 1, "old_module": 1, "new_module": 1, "old_first": 1, "new_first": 1}},
       "QA04.01": {"test": "test/test_module_name_compatibility.py:ModuleNameCompatibilityTests.test_both_import_orders_share_a_single_module", "kind": "synthetic", "count": 6, "subtests": {"old_first": 3, "new_first": 3}},
       "QA04.02": {"test": "test/test_layout_compatibility.py:LayoutCompatibilityTests.test_public_module_commands", "kind": "synthetic", "count": 5, "subtests": {"plan_core": 1, "plan_cli": 1, "replay": 1, "capture": 1, "safety_audit": 1}},
       "QA04.03": {"test": "test/test_layout_compatibility.py:LayoutCompatibilityTests.test_core_paths_from_foreign_cwd", "kind": "synthetic", "count": 2, "subtests": {"baseline": 1, "shared": 1}},
@@ -458,6 +459,7 @@
     "expected": "shared 与实例隔离，旧版升级保留接口写入、命名空间和已删除配置，异常恢复保持可回退。",
     "counterexample": "预检后平台继续更新、启动中断、迁移后回切、编译包启动。不能重新播种旧平台名单、覆盖用户配置或改运维原命令。",
     "required": {
+      "OPS01.11": {"test": "test/test_qwen_smoke.py:QwenSmokeTests.test_only_compile_smoke_sources", "kind": "synthetic"},
       "OPS01.06": {"test": "test/test_release_workflow.py:DistributionContractTests.test_compile_plan_requires_exact_entries_and_root_modules", "kind": "synthetic", "count": 13, "subtests": {"missing": 10, "wrong_name": 1, "collision": 1, "server": 1}},
       "OPS01.07": {"test": "test/test_release_workflow.py:DistributionContractTests.test_extension_count_cannot_hide_a_different_module", "kind": "synthetic"},
       "OPS01.08": {"test": "test/test_release_workflow.py:DistributionContractTests.test_prune_does_not_leave_a_second_copy_of_runtime_resources", "kind": "synthetic", "count": 2, "subtests": {"duplicate": 2}},
