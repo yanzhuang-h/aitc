@@ -171,6 +171,24 @@ class ReviewTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.review(turn, reply)).meta["error"], "scope")
         self.assertFalse(self.calls)
 
+    async def test_trace_and_turn_cannot_rewrite_the_original_call_together(self):
+        self.register()
+        for field in ("query_trace_id", "tool_call_id", "batch_id", "scope_ref"):
+            with self.subTest(field=field):
+                turn, reply = self.query()
+                trace = reply["meta"]["trace"]
+                event, = [s for s in trace["steps"] if s["name"] == "tool"]
+                if field == "query_trace_id":
+                    turn.trace_id = trace[field] = "a" * 32
+                elif field == "tool_call_id":
+                    turn.tool_call_id = event[field] = "b" * 32
+                elif field == "batch_id":
+                    reply["data"][field] = event[field] = "other"
+                else:
+                    turn.scope_ref = turn.confirmed["request"][field] = "c" * 64
+                self.assertEqual((await self.review(turn, reply)).meta["error"], "scope")
+        self.assertFalse(self.calls)
+
     async def test_deadline_and_bad_output_never_change_main_result(self):
         async def handler(task):
             self.calls.append(task)

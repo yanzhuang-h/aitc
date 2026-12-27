@@ -217,6 +217,8 @@ def handle_conversation(harness, body, store, scope):
                              planning=planning, approval=approval) as session:
                 turn = QueryTurn(confirmed=session.confirmed, pending_plan=session.pending,
                                  approved_until=session.approved_until)
+                if session.confirmed is not None:
+                    turn.approval_ref = _link(f"{scope}/{cid}/{approval['plan_id']}/{approval['version']}")
                 if approval and approval["action"] == "cancel":
                     result = _notice("cancelled", "已取消计划，未执行查询。")
                 else:

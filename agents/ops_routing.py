@@ -26,6 +26,9 @@ class QueryTurn:
     route: dict = field(default_factory=dict)
     tool: str | None = None
     tool_call_id: str | None = None
+    # 由会话宿主在认领后绑定。只在当前请求内核对，不接受工具、模型或 HTTP 输入。
+    approval_ref: str | None = None
+    review_receipt: tuple | None = None
     arguments: dict = field(default_factory=dict)
     resume: dict | None = None
     confirmed: dict | None = None
