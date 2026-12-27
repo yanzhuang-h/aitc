@@ -43,6 +43,11 @@ server.log.*
 
 # Local model weights
 infra/model/**/Qwen[0-9]*/
+/qwen/**/Qwen[0-9]*/
+/qwen/**/.cache/
+/infra/model/qwen/**/.cache/
+/qwen/**/models--*/
+/infra/model/qwen/**/models--*/
 *.safetensors
 
 # 真实回放数据（运维提供，体积大，不入库）
