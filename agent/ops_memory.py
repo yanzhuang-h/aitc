@@ -538,7 +538,7 @@ class OpsMemory:
                 if self.compact_once():
                     continue
             except MemoryUnavailable:
-                logging.getLogger(__name__).warning("本地会话整理暂不可用")
+                logging.getLogger("agents.ops_memory").warning("本地会话整理暂不可用")
             with self._condition:
                 # 整理期间可能已有新查询完成并发过唤醒信号。不能错过这次空闲期。
                 if not self._stopping and self._epoch == epoch:

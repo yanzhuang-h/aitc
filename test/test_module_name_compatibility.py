@@ -23,6 +23,8 @@ MODULE_PAIRS = (
     ("agents.endpoint_breaker", "agent.endpoint_breaker"),
     ("agents.ops_trace", "agent.ops_trace"),
     ("agents.ops_projection", "agent.ops_projection"),
+    ("agents.ops_memory", "agent.ops_memory"),
+    ("agents.ops_conversation", "agent.ops_conversation"),
 )
 
 

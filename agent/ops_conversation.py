@@ -3,8 +3,8 @@
 import re
 
 from app.core.models import ToolResponse
-from .ops_routing import SEND, WHY, WAVE, QueryTurn, linked_send_batch, validate_request, verified_round
-from .observation_contract import GENERATED, LATEST, LEARNING, MEMBER, PASSAGES, SENT
+from agents.ops_routing import SEND, WHY, WAVE, QueryTurn, linked_send_batch, validate_request, verified_round
+from agents.observation_contract import GENERATED, LATEST, LEARNING, MEMBER, PASSAGES, SENT
 from .ops_memory import ApprovalExpired, MemoryConflict, MemoryNotFound, MemoryUnavailable
 from .ops_projection import _link
 from .ops_trace import query_trace, step
