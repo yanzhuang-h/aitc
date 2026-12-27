@@ -434,6 +434,7 @@
       "CTL04.02": {"test": "test/integration/test_green_wave_shadow.py:GreenWaveShadowTests.test_dual_strategy_conflict_or_incomplete_feedback_does_not_change_results_or_permits", "kind": "synthetic"},
       "CTL04.03": {"test": "test/integration/test_green_wave_shadow.py:GreenWaveShadowTests.test_unsafe_slow_proposal_does_not_block_publication_or_change_permissions", "kind": "synthetic"},
       "CTL04.04": {"test": "test/test_corridor_device_evidence.py:DeviceEvidenceTests.test_feedback_program_switch_inside_device_green_invalidates_baseline", "kind": "synthetic"},
+      "CTL04.07": {"test": "test/test_green_wave_device_wrap.py:DeviceWrapTests.test_same_clock_wrap_and_unverified_baselines", "kind": "synthetic", "count": 3, "subtests": {"verified_wrap": 1, "missing_execution": 1, "no_common_cycle": 1}},
       "CTL04.05": {"test": "test/test_region_replay_evidence.py:RegionReplayEvidenceTests.test_embedded_booleans_do_not_match_integer_evidence", "kind": "synthetic"},
       "CTL04.06": {"test": "test/test_tongzhou_coordination_input.py:CorridorInputTests.test_only_explicit_tongzhou_roads_can_subscribe", "kind": "synthetic"}
     }

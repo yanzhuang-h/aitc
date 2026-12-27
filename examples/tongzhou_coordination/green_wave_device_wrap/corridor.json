@@ -1,0 +1,29 @@
+{
+  "corridor_id": "wave-device-wrap",
+  "config_version": "wave-device-wrap-v1",
+  "enabled": true,
+  "enabled_periods": [
+    [
+      "15:00",
+      "17:00"
+    ]
+  ],
+  "max_feedback_age_seconds": 30,
+  "arrival_lead_seconds": 16,
+  "roads": [
+    {
+      "road_id": "A",
+      "stage_index": 0,
+      "phase": "LR",
+      "clearance_seconds": 10,
+      "travel_seconds": 0
+    },
+    {
+      "road_id": "B",
+      "stage_index": 1,
+      "phase": "LR",
+      "clearance_seconds": 10,
+      "travel_seconds": 12
+    }
+  ]
+}
