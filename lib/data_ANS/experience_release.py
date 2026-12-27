@@ -523,7 +523,11 @@ def activate_validated_experience_table(
     if active_hash == table_hash and require_manifest and previous_manifest.get("active_sha256") != table_hash:
         raise ExperienceReleaseError("runtime table matches candidate but version manifest is missing or stale")
     # 首次学到真实零时，数值表不变，车道覆盖仍需独立发布、可回滚。
-    if active_hash == table_hash and (
+    new_layout = source_metadata.get("layout_since_ns") if isinstance(source_metadata, dict) else None
+    prior_metadata = previous_manifest.get("source_metadata")
+    layout_changed = new_layout and (not isinstance(prior_metadata, dict)
+                                     or new_layout != prior_metadata.get("layout_since_ns"))
+    if active_hash == table_hash and not layout_changed and (
         seeded_point_lane_masks is None or masks == previous_manifest.get("seeded_point_lane_masks", {})
     ):
         return {
