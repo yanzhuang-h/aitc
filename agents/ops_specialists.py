@@ -156,6 +156,10 @@ def _bind(role, model, turn, reply, deadline, token_budget):
         raise ValueError
     source = None
     facts = result_facts(data)
+    if name == GENERATED and (turn.review_receipt != warehouse_receipt(turn, event)
+                              or turn.scope_ref != turn.confirmed["request"].get("scope_ref")
+                              or event.get("batch_id") != data.get("batch_id")):
+        raise _Stopped("scope")
     if name == GENERATED and data["status"] == "published":
         # 复核只承认结果仓的 plan。混合发送或上报字段时，不猜测事实来源。
         if (not isinstance(data.get("plan"), dict) or "sent" in data or "report" in data
@@ -163,11 +167,9 @@ def _bind(role, model, turn, reply, deadline, token_budget):
             raise _Stopped("scope")
         facts = result_facts({"plan": data["plan"]})
         source = (data.get("sources") or {}).get("plan")
-        if (turn.review_receipt != warehouse_receipt(turn, event)
-                or turn.scope_ref != turn.confirmed["request"].get("scope_ref")
-                or source != "result_warehouse" or event["sources"].get("plan") != source
+        if (source != "result_warehouse" or event["sources"].get("plan") != source
                 or data.get("cross_id") != turn.arguments["cross_id"]
-                or not data.get("batch_id") or event.get("batch_id") != data["batch_id"]
+                or not data.get("batch_id")
                 or event.get("result_facts") != facts
                 or not facts.keys() >= {"program", "greens"}):
             raise _Stopped("scope")

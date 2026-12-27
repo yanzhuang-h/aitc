@@ -72,8 +72,11 @@ class ReviewScopeTests(unittest.TestCase):
             # 核权失败时原结果和工具 Trace 都要撤下。模型故障且仍获授权才可原样降级。
             self.assertEqual(reply["status"], "error")
             self.assertIsNone(reply["data"])
-            for marker in (ROAD, "batch_id", "result_facts", "evidence_ref", SUMMARY):
+            for marker in (ROAD, "result_facts", "evidence_ref", SUMMARY):
                 self.assertNotIn(marker, str(reply))
+            for event in reply["meta"]["trace"]["steps"]:
+                self.assertIsNone(event.get("batch_id"))
+                self.assertIsNone(event.get("decision_trace_id"))
         else:
             self.assertEqual(reply["data"], self.published["data"])
             self.assertEqual(reply["summary"], SUMMARY)

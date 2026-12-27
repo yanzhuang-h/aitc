@@ -187,6 +187,11 @@ class ReviewTests(unittest.IsolatedAsyncioTestCase):
                 else:
                     turn.scope_ref = turn.confirmed["request"][field] = "c" * 64
                 self.assertEqual((await self.review(turn, reply)).meta["error"], "scope")
+        self.publish()
+        turn, reply = self.query()
+        event, = [s for s in reply["meta"]["trace"]["steps"] if s["name"] == "tool"]
+        reply["data"]["batch_id"] = event["batch_id"] = "different"
+        self.assertEqual((await self.review(turn, reply)).meta["error"], "scope")
         self.assertFalse(self.calls)
 
     async def test_deadline_and_bad_output_never_change_main_result(self):
