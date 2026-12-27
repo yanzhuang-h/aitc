@@ -104,7 +104,7 @@ def _scan(path, boot, day, batches, selected):
 
 
 def select_batches(root: Path, manifest: dict, start: float, end: float,
-                   batch_id: str | None = None) -> tuple[list[dict], list[str]]:
+                   batch_id: str | None = None, *, activations=None) -> tuple[list[dict], list[str]]:
     """按锁内聚合前的配置绑定时刻筛选 [start, end)，同刻按原日志顺序。"""
     root = Path(root).absolute()
     day, files, points = manifest["day"], manifest["files"], manifest["timeline"]
@@ -124,17 +124,15 @@ def select_batches(root: Path, manifest: dict, start: float, end: float,
             if name not in files:
                 continue
             paths.append(name)
-            if count := _scan(root / name, boot, day, batches, batch_id):
+            if count := _scan(root / name, boot, day, batches, None if activations is not None else batch_id):
                 gaps.append(f"{name} 有 {count} 条批次记录超限、损坏或日期不符")
         if not paths:
             gaps.append(f"{boot} 缺少当日运行日志")
 
     groups = []
-    last = None
+    last = previous_point = None
     for identity, batch in batches.items():
         stamp = batch.at if batch.at is not None else batch.first
-        if not start <= stamp < end:
-            continue
         issue = None
         index = bisect_right(times, round(stamp * 1_000_000) * 1000) - 1
         point = points[index] if index >= 0 else {}
@@ -152,12 +150,24 @@ def select_batches(root: Path, manifest: dict, start: float, end: float,
         elif context not in ("legacy", "disabled") and (
                 context == "unknown" or f"decision_materials/{context}.json" not in files):
             issue = "核准底数或布局版本缺失，禁止借用当前配置"
-        elif groups and stamp < groups[-1]["decision_times"][-1]:
+        # --batch 或时间筛选只限制要复算的批次。预热仍需看到同启动段更早的首轮生效证据。
+        # Core 在发布生效后写 config_batch，决策缺失不等于当时没有刷新映射。
+        if (activations is not None and not batch.conflict and batch.at is not None
+                and boot == batch.boot and batch.refs and config and batch.refs[0] == config
+                and f"config_versions/{config}/manifest.json" in files):
+            activations[index] = min(stamp, activations.get(index, stamp))
+        if not start <= stamp < end or (batch_id is not None and batch_id != identity):
+            continue
+        if not issue and groups and stamp < groups[-1]["decision_times"][-1]:
             issue = "批次起点逆序，无法按原顺序回放"
         if issue:
             gaps.append(f"{identity} {issue}")
             last = None
             continue
+        # 同一摘要 A → B → A，中间即使没有一轮决策也不能延续上一段的缓存。
+        if previous_point is not None and index != previous_point:
+            last = None
+        previous_point = index
         if (key, context) != last:
             groups.append(dict(zip(_KEYS, key), decision_times=[], batch_ids=[],
                                context_id=context, server_files=logs[boot]))

@@ -95,7 +95,11 @@ def _index(task):
     start, end = task["start"], task["end"]
     groups, gaps = [], []
     if manifest:
-        groups, gaps = select_batches(root, manifest, start, end, task["batch"])
+        activations = {}
+        groups, gaps = select_batches(root, manifest, start, end, task["batch"], activations=activations)
+        for group in groups:
+            group["warmup_versions"] = _warmup_versions(manifest["timeline"], activations, group,
+                                                         manifest.get("config_events", ()))
         gaps.extend(manifest["gaps"])
     else:
         gaps.append("旧目录缺少同期版本清单、配置、控制器时段表、经验与批次绑定，仅复核原始输入")
@@ -131,6 +135,35 @@ def _index(task):
             raise ValueError("取证时段记录数与索引不一致")
     _write(work / "selection.json", dict(root=str(root), groups=groups, gaps=gaps, inputs=inputs,
                                         selected_inputs=count, status=manifest["status"] if sealed else "legacy"))
+
+
+def _warmup_versions(timeline, activations, group, events=()):
+    """按批次切换时刻取预热版本，含窗口左侧生效版本和两次批次之间未产出结果的撤销。"""
+    first = group["decision_times"][0]
+    versions = []
+    # 时间线对同一纳秒只保留最终态。不得丢失夹在两个相同配置间的撤权。
+    revisions = {}
+    for row in events:
+        revisions.setdefault(row["at_ns"], []).append(row["config_id"])
+    for index, point in enumerate(timeline):
+        if point["at_ns"] > round(first * 1_000_000) * 1000:
+            break
+        if point["boot_id"] != group["boot_id"]:
+            versions.clear()
+            continue
+        identity, activated = point["config_id"], activations.get(index)
+        for interim in revisions.get(point["at_ns"], ())[:-1]:
+            if not versions or versions[-1]["config_id"] != interim:
+                versions.append(dict(config_id=interim, at=point["at_ns"] / 1e9, activated=None))
+        if versions and versions[-1]["config_id"] == identity:
+            # 日更或经验切换本身不清理路口输入。
+            if versions[-1]["activated"] is None:
+                versions[-1]["activated"] = activated
+        else:
+            versions.append(dict(config_id=identity, at=point["at_ns"] / 1e9, activated=activated))
+        if activated is not None and activated <= first - 660:
+            versions = versions[-1:]
+    return versions if len(versions) > 1 else []
 
 
 def _worker(task):
@@ -191,6 +224,7 @@ def _run_segment(code, work, data, group, output, road, midnight):
     opts = dict(day_index=str(work / "events.sqlite"), day_sources=data["inputs"]["sources"],
                 approved_context=context,
                 batch_ids=group["batch_ids"], decision_times=group["decision_times"],
+                warmup_versions=group.get("warmup_versions", []),
                 prediction_dir=str(root), start_at=start, interval=interval, output=str(output), road=road)
     _process(code, "_worker", dict(work=str(output), options=opts), output, **flags,
              AITC_DATA_ROOT=str(state), AITC_CONFIG_ROOT=str(config),
@@ -205,6 +239,7 @@ def _run_segment(code, work, data, group, output, road, midnight):
                             "records_before_start": result["records_before_start"], "warmup_start": start}
     _write(path, result)
     return dict(rounds=len(result["rounds"]), published=result["published_traces"],
+                warmup_filter=result["warmup_filter"],
                 registration=result["registration"], warmup_start=start, approved_context=context,
                 **{k: group[k] for k in ("boot_id", "commit", "config_id", "experience_id")})
 
@@ -262,6 +297,8 @@ def _execute(args, work, output, observe_plan=None):
             info["segments"].append(dict(index=index, **result))
             if not result["approved_context"]["comparable"]:
                 info["baseline_notice"] = "旧包没有核准底数启用及版本证据。仅可对照复算输出，不证明历史输入等价。"
+            for message in result["warmup_filter"]["gaps"]:
+                info["gaps"].append(f"第 {index} 段 {message}")
         if info["segments"]:
             from tools.day_batches import compare_history
             success = {item["index"] for item in info["segments"]}

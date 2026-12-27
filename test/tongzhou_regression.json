@@ -1,5 +1,5 @@
 {"schema": 1, "seed_sha256": "8c5f081d392b32ad6eea1e8a264f1d7a804590166f925be49f487a1cf3e3f9c0",
- "review": {"ids": ["OPS02"], "reason": "当批留存核准版本及经验布局，按日期只使用包内核验材料。", "base": "3606e334b1136e14e9adfbd34d809d7d29e8debf"},
+ "review": {"ids": ["OPS02", "REG04"], "reason": "首个激活时点按口隔离重登之前的预热输入，健康口不丢窗口。", "base": "c6142f9fde0e891f7ba39483f973c406ffb39991"},
  "scenarios": {
 
   "REG01": {
@@ -421,6 +421,11 @@
     "expected": "需随批次保存当时生效的实例范围、选择策略、核准底数、经验与车道掩码。日包仍是一条命令，旧包不要求补传。",
     "pending": "同日先后两版核准底数、跨半小时、配置换绑，宿主故意放不同表。回放只读包内快照。明确未启用、未匹配和版本缺失，最后一种不得判可比。",
     "required": {
+      "OPS02.10": {"test": "test/test_day_reheat.py:ReheatReplayTests.test_single_selected_batch_after_regrant_keeps_neighbour_and_only_new_flow", "kind": "synthetic"},
+      "OPS02.11": {"test": "test/test_day_reheat.py:WarmupFilterTests.test_between_batches_and_both_identifiers", "kind": "synthetic"},
+      "OPS02.12": {"test": "test/test_day_reheat.py:WarmupFilterTests.test_same_timestamp_revoke_and_detector_collision", "kind": "synthetic"},
+      "OPS02.13": {"test": "test/test_day_reheat.py:WarmupFilterTests.test_layout_only_and_unknown_version", "kind": "synthetic"},
+      "OPS02.14": {"test": "test/test_day_reheat.py:WarmupFilterTests.test_revision_only_is_not_a_cache_epoch_and_dynamic_scope_is_per_road", "kind": "synthetic"},
       "OPS02.07": {"test": "test/test_approved_baseline_archive.py:ApprovedBaselineArchiveTests.test_fixed_material_inside_batch_changes_on_next_batch_only", "kind": "synthetic"},
       "OPS02.08": {"test": "test/test_approved_baseline_archive.py:ApprovedBaselineArchiveTests.test_unknown_is_not_disabled_or_a_host_fallback", "kind": "synthetic"},
       "OPS02.09": {"test": "test/test_approved_baseline_archive.py:ApprovedBaselineArchiveTests.test_day_command_binds_two_approved_versions_without_host_data", "kind": "synthetic"},

@@ -362,10 +362,13 @@ def run_worker(options, mode):
         app = create_application(settings=settings, logger=logger)
     app.decision_pipeline.worker_count = 1
     rounds, cursor, published, gaps = [], 0, 0, set()
+    warmup, ingested = None, 0
     bounds = PublishedBounds()
     try:
         with ExitStack() as stack:
             if daily:
+                from runtime.day_reheat import WarmupFilter
+                warmup = WarmupFilter(app, options.get("warmup_versions", []), stamps[0])
                 stack.callback(records.close)
                 # 只记录真实匹配调用，不拿底数命中替代最终采用或发送。
                 from lib import platform_timetable
@@ -411,7 +414,9 @@ def run_worker(options, mode):
                 while record is not None and record.received_at <= decision_time:
                     now[0] = record.received_at
                     ingest = app.tcp_server.ingestor.ingest_tcp if record.source == 'tcp' else app.tcp_server.ingestor.ingest_http
-                    ingest(record.payload)
+                    if warmup is None or warmup.accept(record):
+                        ingest(record.payload)
+                        ingested += 1
                     cursor += 1
                     record = next(iterator, None)
                 now[0] = decision_time
@@ -444,7 +449,7 @@ def run_worker(options, mode):
                         gaps.update((trace['intersection_id'], str(trace['final_signal_plan']['program_id']), rule)
                                     for rule in trace['safety_report']['missing_rules'])
                 rounds.append({'round': index + 1, 'decision_time': decision_time,
-                               'ingested_total': cursor, 'result_count': len(result), 'withheld_count': len(withheld_ids),
+                               'ingested_total': ingested, 'result_count': len(result), 'withheld_count': len(withheld_ids),
                                'window_counts': {kind.value: app.datahub.cache.size(kind) for kind in
                                                  (DataKind.FLOW, DataKind.QUEUE, DataKind.RADAR, DataKind.BOYAN)},
                                'routes': dict(Counter(' → '.join(trace['route']) for trace in traced)),
@@ -461,7 +466,7 @@ def run_worker(options, mode):
                   'configuration_files_at_start': configuration_files,
                   'missing_configuration_files_at_start': missing_files,
                   'model_provider': 'disabled',
-                  'sources': sources, 'rounds': rounds, 'ingested_records': cursor,
+                  'sources': sources, 'rounds': rounds, 'ingested_records': ingested,
                   'records_after_last_round': after if daily else len(records) - cursor, 'prediction_dir': options['prediction_dir'],
                   'model_metrics': summarize_model_attempts(()), 'safety_gaps': [{'intersection_id': road, 'program_id': program, 'missing_rule': rule}
                                                          for road, program, rule in sorted(gaps)],
@@ -469,9 +474,10 @@ def run_worker(options, mode):
                   'required_unconfigured_domains': ['pedestrian_min_green', 'conflict_matrix', 'yellow_all_red'],
                   'published_traces': published, 'bounds_coverage': bounds.summary()}
         if daily:
-            if before + cursor + after != sum(source['loaded_records'] for source in sources):
+            if before + ingested + warmup.excluded + after != sum(source['loaded_records'] for source in sources):
                 raise ReplayError('Daily input counts differ from the selected index')
-            report.update(registration=registration, records_before_start=before, warmup_start=options['start_at'],
+            report.update(warmup_filter=warmup.summary(), registration=registration,
+                          records_before_start=before, warmup_start=options['start_at'],
                           actual_send_attempted=False, focus_road=focus, batch_evidence='batch_evidence.jsonl')
         (root / 'summary.json').write_text(json.dumps(report, ensure_ascii=False, indent=2, allow_nan=False), encoding='utf-8')
         return report
