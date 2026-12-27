@@ -112,9 +112,11 @@ def _group_facts(grant, event):
 
 def shadow_task(grant: ShadowGrant, *, subject, event, claim) -> ReviewTask:
     """只取授权组的结构化字段。影子记录不能充当正式发布、设备执行或现场效果的凭据。"""
+    _require(type(grant.deadline) in (float, int) and isfinite(grant.deadline))
     if monotonic() >= grant.deadline:
         raise TimeoutError
     _require(subject and subject == grant.subject and grant.role in (WAVE, REGION)
+             and grant.batch_id and grant.group_id and grant.strategy_version
              and grant.source in (JOINT, "aitc.green_wave_shadow")
              and (grant.role == WAVE or grant.source == JOINT)
              and grant.member_versions and all(road in grant.allowed_roads and version

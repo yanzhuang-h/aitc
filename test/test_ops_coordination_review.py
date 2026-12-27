@@ -74,7 +74,7 @@ class CoordinationReviewTests(TestCase):
     def test_mismatch_is_rejected_without_issuing_any_detail(self):
         for role in (WAVE, REGION):
             grant, event = sample(role)
-            for changed in ({"subject": "other"}, {"batch_id": "expired"}, {"strategy_version": "other"},
+            for changed in ({"subject": "other"}, {"deadline": float("nan")}, {"batch_id": "expired"}, {"strategy_version": "other"},
                             {"evidence_ref": "invented"}, {"allowed_roads": frozenset({"A", "C"})},
                             {"member_versions": grant.member_versions[:-1]},
                             {"member_versions": tuple((road, "other") for road, _ in grant.member_versions)}):
