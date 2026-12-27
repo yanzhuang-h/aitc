@@ -20,6 +20,9 @@ MODULE_PAIRS = (
     ("models.schemas", "agent.models.schemas"),
     ("models.usage", "agent.models.usage"),
     ("models.usage_log", "agent.models.usage_log"),
+    ("agents.endpoint_breaker", "agent.endpoint_breaker"),
+    ("agents.ops_trace", "agent.ops_trace"),
+    ("agents.ops_projection", "agent.ops_projection"),
 )
 
 

@@ -1,3 +1,6 @@
+agent/endpoint_breaker.py
+agent/ops_projection.py
+agent/ops_trace.py
 agent/models/__init__.py
 agent/models/errors.py
 agent/models/gateway.py
