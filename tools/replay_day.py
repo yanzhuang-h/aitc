@@ -47,7 +47,7 @@ def _offline(output):
 def _private_code(target):
     # 避免工程目录中的 .env、历史硬编码相对路径和本地表进入复算。
     target.mkdir()
-    for name in ("app", "agents", "datahub", "runtime", "infra", "control", "models", "lib",
+    for name in ("app", "agents", "contracts", "datahub", "runtime", "infra", "control", "models", "lib",
                  "safety", "time_schedule", "tools", "legacy", "offline_tools"):
         for src in (ROOT / name).rglob("*"):
             if src.suffix not in (".py", ".so"):

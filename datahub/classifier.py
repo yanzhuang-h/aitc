@@ -10,21 +10,8 @@ from dataclasses import dataclass
 from enum import Enum
 from typing import Any, Mapping
 
-
-class DataKind(str, Enum):
-    FLOW = "flow"
-    QUEUE = "queue"
-    STAGE = "stage"
-    HEARTBEAT = "heartbeat"
-    ONLINE = "online"
-    LATEST = "latest"
-    EXTEND = "extend"
-    OVERFLOW_WARNING = "overflow_warning"
-    RADAR = "radar"
-    RADAR_EVENT = "radar_event"
-    BOYAN = "boyan"
-    HISTORY = "history"
-    UNSUPPORTED = "unsupported"
+# 保留所有 DataHub 消费者的旧导入，外部调用方迁完后再评估撤销。
+from contracts.observation import DataKind
 
 
 class DataSource(str, Enum):

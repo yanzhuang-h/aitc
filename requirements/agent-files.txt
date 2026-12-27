@@ -31,9 +31,8 @@ app/core/models/decision_result.py
 app/core/models/tool_response.py
 app/core/tool_registry.py
 app/core/traffic_handlers.py
-datahub/archive_index.py
-datahub/classifier.py
-datahub/flow_index.py
+contracts/__init__.py
+contracts/observation.py
 lib/__init__.py
 lib/_local_json_store.py
 models/__init__.py

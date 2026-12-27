@@ -44,7 +44,7 @@ agent_install=(python3.11 -I requirements/install_agent.py "$root")
 |---|---|
 | `agents/` 25 项 | 入口、桥客户端、Harness、只读契约、规划、确认、记忆、追踪和提示词资源。共享的 `plan_bridge.py` 仅在 Core 创建服务端时导入 MCP Server。 |
 | `app/` 8 项 | ToolRegistry、通用报文、Harness 引用的处理器类型和原包入口。不给处理器注入配时或协调实现。 |
-| `datahub/` 3 项 | `classifier.py` 的报文类型、`flow_index.py` 的观测 ID 及其依赖 `archive_index.py`。沿用原文件，独立目录按 Python 命名空间包加载。 |
+| `contracts/` 2 项 | 报文类型、观测 ID 和六项只读工具的参数契约。新清单无需复制 DataHub。旧版本仍按原收据加载三个 DataHub 模块。 |
 | `lib/` 2 项、`models/` 7 项 | 重复 JSON 键校验、模型网关、请求响应契约、错误及用量。 |
 
 Core 和整包保留完整 DataHub 初始化及原来的安全校验。旧接口仍从 `agents.observation_queries` 导入。本地注册工具时才加载取证实现。独立试点只允许授权单口的 `query_latest_plan`，缺少 Core 返回不可用，不能改读本机文件。工作日计算不属于独立 Agent。MCP 仍可能间接安装 `pydantic-settings`。

@@ -1,5 +1,5 @@
 {"schema": 1, "seed_sha256": "8c5f081d392b32ad6eea1e8a264f1d7a804590166f925be49f487a1cf3e3f9c0",
- "review": {"ids": ["OPS01"], "reason": "依赖 A3。OPS01.06–10 补六个入口、四根模块缺件、同名遮蔽、错误模块名、重复资源和仅源码树可见等反例。逐项核验扩展名和实际导入来源，旧版沿用自己的收据。测试为临时布局和模拟扩展名，未调用正式发布。撤回时同撤清单守卫和相关测试。", "base": "8dda5e99f85f10dcbef0d6f6ab489732f96b08fa"},
+ "review": {"base": "3cf9a06ae4828bfbe46c6f7119bdc238ad025683", "ids": ["CFG01", "CTL05"], "reason": "8B1 只读观测字段及类型唯一化。CFG01.02 的旧客户端隔离夹具只新增 contracts 代码根，预期、配置文件和接口对照不变。CTL05 补双端导入、读权限与交付缺件反例。"},
  "scenarios": {
 
   "QA04": {
@@ -443,6 +443,9 @@
     "expected": "Agent、模型、MCP 故障不阻断控制。登记范围与账号查询权限独立，禁止空缓存冒充运行实况。",
     "counterexample": "新口热增叠加查询超时、在途撤权、切批和代理故障。健康控制帧与关闭 Agent 时一致，未授权用户看不到新增口。",
     "required": {
+      "CTL05.06": {"test": "test/test_observation_wire.py:ObservationWireTests.test_import_order_and_service_boundary", "kind": "synthetic", "count": 2, "subtests": {"old_first": 1, "new_first": 1}},
+      "CTL05.07": {"test": "test/test_observation_wire.py:ObservationWireTests.test_core_and_agent_shape_scope_and_serialization", "kind": "synthetic", "count": 6, "subtests": {"type": 1, "missing": 1, "kind": 1, "scope_field": 1, "other_road": 1, "other_tool": 1}},
+      "CTL05.08": {"test": "test/test_observation_wire.py:ObservationWireTests.test_distribution_contains_the_contract", "kind": "synthetic"},
       "CTL05.01": {"test": "test/test_core_startup_boundary.py:CoreStartupBoundaryTests.test_cold_core_import_and_composition_without_optional_packages", "kind": "synthetic"},
       "CTL05.02": {"test": "test/test_plan_faults.py:IndependentControlTests.test_faults_do_not_gate_receive_decide_or_broadcast", "kind": "synthetic"},
       "CTL05.03": {"test": "test/test_phase5_control.py:ControlIsolationTests.test_stalled_worker_saturation_disconnect_revoke_and_recovery", "kind": "synthetic"},
