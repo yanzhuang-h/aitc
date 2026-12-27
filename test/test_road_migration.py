@@ -1,6 +1,7 @@
 """七阶段逐口判据。保留每次真实批次和广播 ID，跨版只忽略跨口排列及运行生成的标识。"""
 from collections import Counter, defaultdict
 from copy import deepcopy
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -40,6 +41,7 @@ def _install():
 
 def _unique(actual, expected):
     counts = Counter(actual)
+    assert counts and all(type(r) is str and r for r in counts), 'empty or non-text road set'
     required = Counter(expected)
     assert all(n == 1 for n in required.values())
     assert counts == required, (counts - required, required - counts)
@@ -142,14 +144,15 @@ def _align(run, registry):
     channels = set()
     for step, item in enumerate(run):
         batch, rows = item["batch"], item["rows"]
-        assert batch and batch not in batches and item["index"] == step
+        assert type(batch) is str and batch and batch not in batches
+        assert type(item["index"]) is int and item["index"] == step
         batches.add(batch)
         _unique((r["road"] for r in rows), registry)
         published = [r["road"] for r in rows if r["frame"] is not None]
         assert item["receipts"]
         for send in item["receipts"]:
             channel = tuple(send["channel"])
-            assert channel not in channels and send["batch"] == batch
+            assert len(channel) == 2 and all(channel) and channel not in channels and send["batch"] == batch
             channels.add(channel)
             _unique(send["ids"], published)
         assert all(r["batch"] == batch and (r["frame"] is None or _id(r["frame"]) == r["road"]) for r in rows)
@@ -157,24 +160,69 @@ def _align(run, registry):
             r["road"]: {k: v for k, v in r.items() if k != "batch"} for r in rows}
 
 
+def _same(a, b, path):
+    """Python 的普通相等会将 True、1 和 1.0 混为一谈。只报告首个差异位置。"""
+    assert type(a) is type(b), f"{path}: {type(a).__name__} != {type(b).__name__}"
+    if isinstance(a, dict):
+        assert a.keys() == b.keys(), f"{path}: fields differ"
+        for key in sorted(a):
+            _same(a[key], b[key], f"{path}.{key}")
+    elif isinstance(a, (tuple, list)):
+        assert len(a) == len(b), f"{path}: length differs"
+        for i, (x, y) in enumerate(zip(a, b)):
+            _same(x, y, f"{path}[{i}]")
+    else:
+        assert a == b, f"{path}: different value"
+
+
+def verify_fixture(run):
+    """仅用于固定的 d6881b6 隔离输入，不能用被测版本自己减少预期路口。"""
+    assert len(run) == 5, "expected five migration batches"
+    for index, batch in enumerate(run):
+        ids = sorted(row["road"] for row in batch["rows"])
+        assert hashlib.sha256(",".join(ids).encode()).hexdigest() == (
+            "f25495e3ea06128db9170171d371dcc96cc67839f6ebcbce3615e99ef3fb85be"
+        ), f"batch[{index}].registry"
+        _same(batch["now"], 1790728240 + index * 50, f"batch[{index}].time")
+        assert len(batch["receipts"]) == (2 if index == 0 else 1), f"batch[{index}].broadcast"
+        assert all(len(send["ids"]) == (168 if index == 3 else 170) for send in batch["receipts"])
+
+
 def compare(before, after):
-    assert before and len(before) == len(after)
+    assert before and len(before) == len(after), "unexpected batch count"
     registry = [r["road"] for r in before[0]["rows"]]
     for i, ((key, a), (other, b)) in enumerate(zip(_align(before, registry), _align(after, registry))):
-        assert key == other, (i, key, other)
+        _same(key, other, f"batch[{i}].input")
         for r in a:
-            assert a[r] == b[r], (i, r, [k for k in a[r] if a[r][k] != b[r].get(k)])
+            _same(a[r], b[r], f"batch[{i}].road[{r}]")
 
 
 class MigrationTests(TestCase):
     def test_two_groups_and_receipt_order(self):
         run = evidence()
+        self.assertEqual(len(run), 5)
+        verify_fixture(run)
         other = deepcopy(run)
         for item in other:
             item["rows"].reverse()
             for receipt in item["receipts"]:
                 receipt["ids"].reverse()
         compare(run, other)
+
+    def test_same_frame_different_permission_or_type(self):
+        frame = {"additional": {"tlLogic": {"id": ROAD, "phase": [0, 30]}}}
+        row = dict(batch="a", road=ROAD, frame=frame, flow_dispatch={"allowed": True, "expiry": 1})
+        sent = dict(batch="a", channel=["b", "c"], ids=[ROAD])
+        run = [dict(index=0, now=1, batch="a", source="test", rows=[row], receipts=[sent])]
+        for key, value in (("allowed", False), ("allowed", 1), ("expiry", 1.0)):
+            other = deepcopy(run)
+            other[0]["rows"][0]["flow_dispatch"][key] = value
+            with self.subTest(guard="permission"), self.assertRaisesRegex(AssertionError, "flow_dispatch." + key):
+                compare(run, other)
+        with self.assertRaises(AssertionError):
+            verify_fixture(run)
+        with self.assertRaises(AssertionError):
+            compare([], [])
 
     def test_corruption(self):
         rows = [dict(road=r, batch="b", frame={"additional": {"tlLogic": {"id": r, "phase": [0, i, 30]}}})
@@ -207,6 +255,7 @@ class MigrationTests(TestCase):
 
 if __name__ == "__main__":
     report = json.loads(json.dumps(evidence()))
+    verify_fixture(report)
     if len(sys.argv) == 2:
         compare(json.loads(Path(sys.argv[1]).read_bytes()), report)
     print(json.dumps(report, sort_keys=True))

@@ -8,7 +8,10 @@
 
 ## 验证方式与结果
 - [ ] 编译通过：`python -m compileall -q app datahub control agents models safety runtime infra`
-- [ ] 测试通过：`python -m unittest discover -s test -p "test_*.py"`
+- [ ] 执行[统一回归入口](../docs/CONTRIBUTING.md#五ci自动检查)，同一批四套 discover 仅一次
+- [通州场景清单](../test/tongzhou_regression.json)中新增、复用、改名或变更的 ID 及最小反例：
+- 基点与候选、脱敏摘要、跨版首个差异及待验项：
+- 期望、回归器或工作流变化及前后依据（如有）：
 - [ ] CI 通过（PR 页面自动运行：compile-and-test）
 - [ ] 手工验证（回放客户端 / 前端页面 / 服务器环境）：
 - [ ] 验证结果摘要：

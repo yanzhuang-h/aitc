@@ -9,6 +9,10 @@ on:
 jobs:
   compile-and-test:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    env:
+      PR_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
     timeout-minutes: 15
     defaults:
       run:
@@ -16,6 +20,9 @@ jobs:
     steps:
       - name: 检出代码
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
 
       - name: 初始化本次离线评测状态
         id: matrix
@@ -25,6 +32,13 @@ jobs:
           file="$(mktemp -d "$RUNNER_TEMP/ops-ci.XXXXXXXX")/ops-ci.json"
           python3 -m tools.ops_eval_ci "$file"
           echo "file=$file" >> "$GITHUB_OUTPUT"
+
+      - name: 初始化通州回归检查点
+        id: control
+        run: |
+          file="$(mktemp -d "$RUNNER_TEMP/control-ci.XXXXXXXX")/tongzhou.json"
+          echo "file=$file" >> "$GITHUB_OUTPUT"
+          python3 -m tools.tongzhou_ci --init --base "$PR_BASE" --output "$file"
 
       - name: 安装 Python
         uses: actions/setup-python@v5
@@ -41,20 +55,29 @@ jobs:
       - name: 依赖一致性检查
         run: python -m pip check
 
-      - name: 单元测试
+      - name: 四套 unittest discover 和通州回归检查
         env:
           AITC_OPS_CI_FILE: ${{ steps.matrix.outputs.file }}
           AITC_OPS_CI_SHA: ${{ github.sha }}
-        run: python -m unittest discover -s test -p "test_*.py" 2>&1 | python -m tools.ops_eval_ci --console
+          CONTROL_FILE: ${{ steps.control.outputs.file }}
+        run: python -m tools.tongzhou_ci --base "$PR_BASE" --output "$CONTROL_FILE"
 
-      - name: 经验模块回归测试
-        run: python -m unittest discover -s lib/data_ANS/tests -p "test_*.py" 2>&1 | python -m tools.ops_eval_ci --console
+      - name: 核验通州回归提交和执行结果
+        if: always()
+        env:
+          CONTROL_FILE: ${{ steps.control.outputs.file }}
+        run: |
+          test -s "$CONTROL_FILE"
+          python3 -m tools.tongzhou_ci --verify --base "$PR_BASE" --output "$CONTROL_FILE"
 
-      - name: 控制函数回归测试
-        run: python -m unittest discover -s lib/control_functions/tests -p "test_*.py" 2>&1 | python -m tools.ops_eval_ci --console
-
-      - name: 全局处理器回归测试
-        run: python -m unittest discover -s lib/control_functions/global_processors/tests -p "test_*.py" 2>&1 | python -m tools.ops_eval_ci --console
+      - name: 保存本次控制回归的脱敏摘要
+        if: always() && steps.control.outputs.file != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: tongzhou-ci-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ steps.control.outputs.file }}
+          retention-days: 14
+          if-no-files-found: error
 
       - name: 保存本次离线评测的脱敏摘要
         if: always() && steps.matrix.outputs.file != ''
