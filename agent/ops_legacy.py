@@ -7,7 +7,7 @@ import os
 import re
 
 from . import ops_agent as core
-from .observation_queries import GENERATED, LATEST, LEARNING, MEMBER, PASSAGES, SENT, archive_limit
+from agents.observation_queries import GENERATED, LATEST, LEARNING, MEMBER, PASSAGES, SENT, archive_limit
 from .ops_agent import (
     MAX_TOOL_CALLS, LOOP_SECONDS, _TIMING_SECTIONS, _clarify, _link_evidence,
     _summary_action, _tool_failed, endpoint_id, step,
@@ -20,7 +20,7 @@ from .ops_routing import (
     tool_arguments, verified_round,
 )
 from .ops_time import normalize_time
-from .tools import DataQueryTools
+from agents.tools import DataQueryTools
 
 
 @dataclass(frozen=True, slots=True)

@@ -27,6 +27,15 @@ MODULE_PAIRS = (
     ("agents.ops_conversation", "agent.ops_conversation"),
     ("agents.harness", "agent.harness"),
     ("agents.registry", "agent.registry"),
+    ("agents.ops_agent", "agent.ops_agent"),
+    ("agents.ops_runtime", "agent.ops_runtime"),
+    ("agents.ops_plan", "agent.ops_plan"),
+    ("agents.ops_answer", "agent.ops_answer"),
+    ("agents.ops_routing", "agent.ops_routing"),
+    ("agents.ops_prompts", "agent.ops_prompts"),
+    ("agents.ops_specialists", "agent.ops_specialists"),
+    ("agents.ops_coordination_review", "agent.ops_coordination_review"),
+    ("agents.ops_legacy", "agent.ops_legacy"),
 )
 
 

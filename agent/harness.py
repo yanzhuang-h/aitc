@@ -25,7 +25,7 @@ from typing import TYPE_CHECKING, Any, Mapping
 from agent.models.usage import capture_usage
 
 if TYPE_CHECKING:
-    from agents.ops_routing import QueryTurn
+    from .ops_routing import QueryTurn
 
 from app.core.models import ToolResponse
 from app.core.traffic_handlers import TrafficHandlers
@@ -80,7 +80,7 @@ class AgentHarness:
         self.logger = logger
         self.model_usage = model_usage
         self._call_log: deque[dict[str, Any]] = deque(maxlen=self.CALL_LOG_MAX)
-        from agents.ops_agent import OpsAgent, backup_gateway
+        from .ops_agent import OpsAgent, backup_gateway
 
         gateway = ops_gateway if ops_gateway is not None else getattr(qwen_tool_router_agent, "model_gateway", None)
         self.ops_agent = OpsAgent(
@@ -194,7 +194,7 @@ class AgentHarness:
         self, body: Mapping[str, Any], *, previous: Mapping[str, Any] | None = None, turn: QueryTurn | None = None
     ) -> dict[str, Any]:
         """交警只读入口。不能把未知意图转给通用自主路由或写操作处理器。"""
-        from agents.ops_routing import DIAGNOSTICS
+        from .ops_routing import DIAGNOSTICS
 
         intent = body.get("intent", "ops_query")
         if not isinstance(intent, str) or (intent != "ops_query" and intent not in DIAGNOSTICS):

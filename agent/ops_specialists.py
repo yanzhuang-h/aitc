@@ -14,12 +14,12 @@ from typing import Awaitable, Callable, Mapping
 
 from app.core.models import ToolResponse
 from app.core.tool_registry import ToolRegistry
-from models import ModelGateway, ModelTimeoutError
-from models.usage import model_label
+from agent.models import ModelGateway, ModelTimeoutError
+from agent.models.usage import model_label
 from .ops_answer import answer_facts
 from .ops_projection import result_facts
 from .ops_prompts import prompt
-from .observation_contract import GENERATED, LATEST, LEARNING, MEMBER, PASSAGES, SENT
+from agents.observation_contract import GENERATED, LATEST, LEARNING, MEMBER, PASSAGES, SENT
 from .ops_routing import DIAGNOSTICS, SEND, WAVE, WHY, QueryTurn
 from .ops_trace import step
 

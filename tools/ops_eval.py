@@ -15,6 +15,7 @@ import re
 from unittest.mock import patch
 from uuid import uuid4
 
+from agent.ops_prompts import resource_digests
 from agents.ops_routing import DIAGNOSTICS
 from agents.tools import DataQueryTools
 from app.core.tool_registry import ToolRegistry
@@ -237,8 +238,7 @@ def _provenance(suites, live, model, revision):
                                      planning.respects_plan, _matches_answer, _checks, _case)
         ])),
         tools_sha256=_hash(registry.tool_schemas()),
-        prompt_sha256={str(p.relative_to(frozen.ROOT)): sha256(p.read_bytes()).hexdigest()
-                       for p in (frozen.ROOT/"agents/ops_prompts.md", frozen.ROOT/"agents/skills/aitc-timing-evidence/SKILL.md")},
+        prompt_sha256=resource_digests(),
         environment=dict(python=platform.python_version(), os=platform.system(), arch=platform.machine(),
                          packages={k: version(k) for k in ("langchain", "langgraph", "mcp", "pydantic")}),
         inference=dict(model=model, declared_revision=revision, temperature=0, max_tokens=512, retries=0,

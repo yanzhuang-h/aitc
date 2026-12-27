@@ -1,3 +1,10 @@
+agent/ops_agent.py
+agent/ops_answer.py
+agent/ops_plan.py
+agent/ops_prompts.py
+agent/ops_routing.py
+agent/ops_runtime.py
+agent/ops_specialists.py
 agent/harness.py
 agent/registry.py
 agent/ops_conversation.py
@@ -25,7 +32,7 @@ agents/ops_mcp.py
 agents/ops_memory.py
 agents/ops_plan.py
 agents/ops_projection.py
-agents/ops_prompts.md
+agent/ops_prompts.md
 agents/ops_prompts.py
 agents/ops_routing.py
 agents/ops_runtime.py
@@ -37,7 +44,7 @@ agents/plan_cli.py
 agents/plan_service.py
 agents/qwen_agent.py
 agents/registry.py
-agents/skills/aitc-timing-evidence/SKILL.md
+agent/skills/aitc-timing-evidence/SKILL.md
 agents/tools.py
 app/__init__.py
 app/core/__init__.py

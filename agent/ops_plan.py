@@ -10,8 +10,8 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from .ops_backend import current_scope
-from .observation_contract import BJ, GENERATED, KINDS, LATEST, LEARNING, MEMBER, PASSAGES, SENT
+from agents.ops_backend import current_scope
+from agents.observation_contract import BJ, GENERATED, KINDS, LATEST, LEARNING, MEMBER, PASSAGES, SENT
 from .ops_routing import (
     DIAGNOSTICS, SEND, WHY, WAVE, _ARCHIVE, _fields, _unsupported_passage_window,
     missing_fields, tool_arguments, validate_request, verified_round,
@@ -375,7 +375,7 @@ def build(host, request):
     if road and road not in roads:
         raise Ask("路口登记已变化，请重新核对。")
     if args.get("archive_end") and args.get("date"):
-        from .observation_queries import archive_limit
+        from agents.observation_queries import archive_limit
 
         archive_limit(date.fromisoformat(args["date"]), args["archive_end"])
     steps, used = [], set()

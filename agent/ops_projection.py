@@ -119,14 +119,14 @@ def _timing(row):
 
 
 def _names(raw):
-    from agents.ops_routing import DIAGNOSTICS
+    from .ops_routing import DIAGNOSTICS
     if isinstance(raw, list):
         return [s for s in raw if _choice(s, DIAGNOSTICS)]
 
 
 def bound_steps(steps):
     """将主机绑定的计划参数与最终调用实参分开，隐去批次等内部标识。"""
-    from agents.ops_routing import DIAGNOSTICS
+    from .ops_routing import DIAGNOSTICS
     if not isinstance(steps, list):
         return []
     return [dict(tool=s["tool"], arguments=_args(s.get("arguments")),
@@ -159,7 +159,7 @@ def result_facts(data):
 
 
 def _step(item):
-    from agents.ops_routing import DIAGNOSTICS
+    from .ops_routing import DIAGNOSTICS
     from agent.models.usage import safe_response_id
 
     name = _choice(item.get("name") or item.get("stage"), STAGES)

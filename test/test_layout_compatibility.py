@@ -65,10 +65,19 @@ class LayoutCompatibilityTests(unittest.TestCase):
             import sys
             sys.path.insert(0, sys.argv[1])
             from agents.ops_time import normalize_time
-            from agents.ops_prompts import selection, prompt
+            from agents.ops_prompts import selection, prompt, resource_digests
             assert normalize_time('2026 年 11 月 25 日早八点') == '2026-11-25 08:00'
             assert selection(False).strip()
             assert prompt('decision', skill=True).strip()
+            from hashlib import sha256
+            from pathlib import Path
+            root = Path(sys.argv[1])
+            hashes = resource_digests()
+            assert set(hashes) == {'agents/ops_prompts.md', 'agents/skills/aitc-timing-evidence/SKILL.md'}
+            for key, fingerprint in hashes.items():
+                resource = root / "agent" / key.split('/', 1)[1]
+                assert resource.stat().st_size and sha256(resource.read_bytes()).hexdigest() == fingerprint
+                assert not (root / key).exists()
             forbidden = {'app', 'control', 'core', 'runtime', 'datahub', 'Server_AITC',
                          'torch', 'transformers', 'vllm', 'qwen', 'mcp'}
             assert not forbidden.intersection(sys.modules), forbidden.intersection(sys.modules)

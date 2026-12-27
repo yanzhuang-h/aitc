@@ -1,6 +1,7 @@
 """只读总控的提示词资源。索引和文字来自本地固定文件，查询参数不能指定路径。"""
 
 from functools import cache
+from hashlib import sha256
 from pathlib import Path
 import re
 from string import Template
@@ -9,6 +10,14 @@ from string import Template
 _PROMPTS = Path(__file__).with_name("ops_prompts.md")
 TIMING_SKILL = "aitc-timing-evidence"
 _SKILL = _PROMPTS.parent / "skills" / TIMING_SKILL / "SKILL.md"
+
+
+def resource_digests():
+    """保留历史报告键。指纹直接取当前加载器使用的两份文件。"""
+    return {
+        "agents/ops_prompts.md": sha256(_PROMPTS.read_bytes()).hexdigest(),
+        "agents/skills/aitc-timing-evidence/SKILL.md": sha256(_SKILL.read_bytes()).hexdigest(),
+    }
 
 
 class PromptUnavailable(ValueError):

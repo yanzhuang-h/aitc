@@ -1,5 +1,5 @@
 {"schema": 1, "seed_sha256": "8c5f081d392b32ad6eea1e8a264f1d7a804590166f925be49f487a1cf3e3f9c0",
- "review": {"ids": ["QA04"], "reason": "依赖 C3b。QA04.01 覆盖旧 Harness 和注册模块身份。模型、显式工具和只读授权沿用原测试。HTTP、周期回调、ToolRegistry 与混合业务工具不迁，回退本次双模块及清单。", "base": "2cb7104529a00368b8e97c5e1e2fafc4bff09408"},
+ "review": {"ids": ["QA04", "OPS01"], "reason": "依赖 C3a–c。QA04 双向导入及真实摘要核对，OPS01 资源唯一性及漏件。历史键和两份资源字节不变，沿用旧评分、HITL、只读复核和超时证据测试。旧 CLI、平台控制及交通专家保持原位。撤回时同步还原两份资源及清单。", "base": "a4aa74b7089fdbbbe08e55162c2dda3904270ea4"},
  "scenarios": {
 
   "QA04": {
@@ -8,7 +8,7 @@
     "counterexample": "先加载新名再加载旧名造成状态分裂，或切换工作目录后误用当前目录的配置、经验或提示词。",
     "required": {
       "QA04.05": {"test": "test/test_qwen_smoke.py:QwenSmokeTests.test_local_only_entries_and_import_orders", "kind": "synthetic", "count": 5, "subtests": {"old_script": 1, "old_module": 1, "new_module": 1, "old_first": 1, "new_first": 1}},
-      "QA04.01": {"test": "test/test_module_name_compatibility.py:ModuleNameCompatibilityTests.test_both_import_orders_share_a_single_module", "kind": "synthetic", "count": 36, "subtests": {"old_first": 18, "new_first": 18}},
+      "QA04.01": {"test": "test/test_module_name_compatibility.py:ModuleNameCompatibilityTests.test_both_import_orders_share_a_single_module", "kind": "synthetic", "count": 54, "subtests": {"old_first": 27, "new_first": 27}},
       "QA04.02": {"test": "test/test_layout_compatibility.py:LayoutCompatibilityTests.test_public_module_commands", "kind": "synthetic", "count": 5, "subtests": {"plan_core": 1, "plan_cli": 1, "replay": 1, "capture": 1, "safety_audit": 1}},
       "QA04.03": {"test": "test/test_layout_compatibility.py:LayoutCompatibilityTests.test_core_paths_from_foreign_cwd", "kind": "synthetic", "count": 2, "subtests": {"baseline": 1, "shared": 1}},
       "QA04.04": {"test": "test/test_layout_compatibility.py:LayoutCompatibilityTests.test_agent_resources_without_control_or_inference", "kind": "synthetic"}
@@ -459,6 +459,7 @@
     "expected": "shared 与实例隔离，旧版升级保留接口写入、命名空间和已删除配置，异常恢复保持可回退。",
     "counterexample": "预检后平台继续更新、启动中断、迁移后回切、编译包启动。不能重新播种旧平台名单、覆盖用户配置或改运维原命令。",
     "required": {
+      "OPS01.12": {"test": "test/test_release_workflow.py:ReleaseWorkflowTest.test_only_runtime_markdown_is_kept_under_agents", "kind": "synthetic", "count": 2},
       "OPS01.11": {"test": "test/test_qwen_smoke.py:QwenSmokeTests.test_only_compile_smoke_sources", "kind": "synthetic"},
       "OPS01.06": {"test": "test/test_release_workflow.py:DistributionContractTests.test_compile_plan_requires_exact_entries_and_root_modules", "kind": "synthetic", "count": 13, "subtests": {"missing": 10, "wrong_name": 1, "collision": 1, "server": 1}},
       "OPS01.07": {"test": "test/test_release_workflow.py:DistributionContractTests.test_extension_count_cannot_hide_a_different_module", "kind": "synthetic"},

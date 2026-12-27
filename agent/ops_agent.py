@@ -9,21 +9,21 @@ from time import monotonic
 from app.core.models import ToolResponse
 from app.core.tool_registry import ToolRegistry
 from lib._local_json_store import unique_keys
-from models import ModelDisabledError, ModelRequest, as_model_gateway
-from .observation_contract import FLOW_ID, LATEST, SENT, PASSAGES, LEARNING, _moment
+from agent.models import ModelDisabledError, ModelRequest, as_model_gateway
+from agents.observation_contract import FLOW_ID, LATEST, SENT, PASSAGES, LEARNING, _moment
 from .ops_routing import (
     DIAGNOSTICS, MERGED_FIELDS, SEND, WHY, WAVE, QueryTurn, linked_send_batch, missing_fields, tool_arguments, validate_request,
     verified_round,
 )
-from models.usage import model_label, reported_usage, safe_response_id
+from agent.models.usage import model_label, reported_usage, safe_response_id
 from .ops_prompts import TIMING_SKILL, prompt
 from . import ops_plan
-from .ops_backend import bind_scope
+from agents.ops_backend import bind_scope
 from .ops_projection import _args, bound_steps, result_facts
 from .ops_trace import query_trace, step
 from .endpoint_breaker import endpoint_id, shared_breakers
-from .qwen_agent import _parse_json_response
-from .tools import DataQueryTools
+from agents.qwen_agent import _parse_json_response
+from agents.tools import DataQueryTools
 
 _TIMING_SECTIONS = {WHY: "decision", LEARNING: "learning", WAVE: "wave"}
 
@@ -32,7 +32,7 @@ LOOP_SECONDS = 24  # 追加查证共享原先三次模型请求的等待预算
 
 
 def backup_gateway():
-    from models.openai_compatible import OpenAICompatibleLLMClient
+    from agent.models.openai_compatible import OpenAICompatibleLLMClient
 
     name, url = os.getenv("AITC_OPS_FALLBACK_MODEL"), os.getenv("AITC_OPS_FALLBACK_BASE_URL")
     if name and url:
@@ -130,7 +130,7 @@ def _trace_batch(data):
 
 
 def _business_time(value):
-    from .round_diagnosis import _stamp
+    from agents.round_diagnosis import _stamp
 
     # 后续关联会从 ISO 文本中取北京时间日期和秒，拒绝非本地偏移、时间戳及截断时刻。
     stamp = _stamp(value) if isinstance(value, str) else None

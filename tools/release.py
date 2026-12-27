@@ -117,12 +117,21 @@ PRUNE_FILE_SUFFIXES = (".pyc", ".pyo", ".log", ".tmp", ".bak", ".egg-info")
 KEEP_MD_UNDER = {"tools", "legacy"}
 # 只保留总控运行时读取的两份资源，普通开发文档继续裁剪。
 RUNTIME_MARKDOWN = {
-    "agents/ops_prompts.md",
-    "agents/skills/aitc-timing-evidence/SKILL.md",
+    "agent/ops_prompts.md",
+    "agent/skills/aitc-timing-evidence/SKILL.md",
 }
 
 # 冒烟测试：这些模块必须能导入
 CRITICAL_IMPORTS = [
+    "agent.ops_agent",
+    "agent.ops_runtime",
+    "agent.ops_plan",
+    "agent.ops_answer",
+    "agent.ops_routing",
+    "agent.ops_prompts",
+    "agent.ops_specialists",
+    "agent.ops_coordination_review",
+    "agent.ops_legacy",
     "agent.harness",
     "agent.registry",
     "agent.ops_memory",

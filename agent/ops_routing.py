@@ -4,10 +4,10 @@ from dataclasses import dataclass, field
 from datetime import datetime
 import re
 
-from .observation_contract import (
+from agents.observation_contract import (
     BJ, FIELDS, GENERATED, KINDS, LATEST, LEARNING, PASSAGES, SENT, TOOLS,
 )
-from .tools import DataQueryTools
+from agents.tools import DataQueryTools
 
 SEND = "query_round_send"
 WHY = "diagnose_round"
