@@ -7,8 +7,8 @@ from functools import partial
 from anyio.from_thread import BlockingPortal
 from mcp import Client, StdioServerParameters
 
-from .observation_contract import GENERATED
-from .ops_backend import ReadScope
+from agents.observation_contract import GENERATED
+from agents.ops_backend import ReadScope
 
 
 SCOPE_URI = "aitc://core/read-scope"

@@ -15,10 +15,10 @@ from time import perf_counter
 from typing import Mapping
 
 from lib._local_json_store import unique_keys
-from models.usage import capture_usage
+from agent.models.usage import capture_usage
 from .harness import AgentHarness
-from .observation_contract import GENERATED
-from .ops_backend import OpsReadBackend
+from agents.observation_contract import GENERATED
+from agents.ops_backend import OpsReadBackend
 from .ops_conversation import handle_conversation
 from .ops_mcp import plan_scope
 from .ops_memory import OpsMemory
