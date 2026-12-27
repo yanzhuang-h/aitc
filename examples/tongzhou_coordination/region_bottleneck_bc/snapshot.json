@@ -1,0 +1,78 @@
+{
+  "batch_id": "bottleneck-bc",
+  "captured_at_ms": 1800000000000,
+  "roads": {
+    "B": {
+      "candidate_status": "available",
+      "candidate": {
+        "program": "2",
+        "config_version": "bottleneck-bc-b-v1",
+        "mode": "observed_flow",
+        "valid_until_s": 1800000060,
+        "max_total_green_s": null,
+        "stages": [
+          {
+            "stage_no": "1",
+            "phase": "LR",
+            "green_s": 41,
+            "min_green_s": 20,
+            "max_green_s": 60
+          },
+          {
+            "stage_no": "6",
+            "phase": "UD",
+            "green_s": 35,
+            "min_green_s": 20,
+            "max_green_s": 60
+          }
+        ]
+      },
+      "feedback": {
+        "status": "observed",
+        "history": [
+          {
+            "observed_at_ms": 1799999999000,
+            "stage_no": "1",
+            "program": "2"
+          }
+        ]
+      }
+    },
+    "C": {
+      "candidate_status": "available",
+      "candidate": {
+        "program": "2",
+        "config_version": "bottleneck-bc-c-v1",
+        "mode": "observed_flow",
+        "valid_until_s": 1800000060,
+        "max_total_green_s": null,
+        "stages": [
+          {
+            "stage_no": "3",
+            "phase": "UD",
+            "green_s": 35,
+            "min_green_s": 20,
+            "max_green_s": 60
+          },
+          {
+            "stage_no": "7",
+            "phase": "LR",
+            "green_s": 42,
+            "min_green_s": 20,
+            "max_green_s": 60
+          }
+        ]
+      },
+      "feedback": {
+        "status": "observed",
+        "history": [
+          {
+            "observed_at_ms": 1799999999000,
+            "stage_no": "7",
+            "program": "2"
+          }
+        ]
+      }
+    }
+  }
+}
