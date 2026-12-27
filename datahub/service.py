@@ -108,6 +108,9 @@ class TrafficDataHub(LoggingMixin):
 
         current = self.lambdas.location_to_intersection_lambda
         routes, issues = platform_detectors(roads, source or {}, current, self.lambdas.aibi_to_xinkongji)
+        registry = getattr(self.lambdas, "road_registry", None)
+        if registry is not None:
+            registry = registry.with_layout(routes, issues)
         active = {road: source[road] for road in roads - issues.keys()}
         hashes = {road: sensor_layout_digest(config) for road, config in active.items()}
         changed = {road for road in roads if not self.detector_status
@@ -132,6 +135,8 @@ class TrafficDataHub(LoggingMixin):
                 key: object() if key in invalidated else self._detector_revisions.get(key)
                 for key in routes
             }
+            if registry is not None:
+                self.lambdas.road_registry = registry
             self.lambdas.location_to_intersection_lambda = routes
             self.lambdas.platform_cross_info = active
             self._detector_source = source

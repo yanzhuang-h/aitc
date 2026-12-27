@@ -1,7 +1,8 @@
 
 import copy
 
-from lib.intersection_strategy import PLATFORM_ROAD_PROGRAMS
+from lib.intersection_strategy import PLATFORM_PHASE_ROAD_IDS, PLATFORM_ROAD_PROGRAMS
+from lib.platform_registration import build_registry
 
 config_lambda={
 	'flow': [
@@ -2066,33 +2067,36 @@ aibi_to_xinkongji={
     '100002':'1300454'
 }
 
-platform_added_roads = ()
+# 静态模板保留历史口和存量平台口各自的输入契约。登记后一次性生成兼容视图。
+static_intersection_ids = tuple(intersection_list)
+static_detector_routes = location_to_intersection_lambda
+static_inputs = config_lambda
 platform_cross_info = {}
+_platform_program_states = {}
 
 if PLATFORM_ROAD_PROGRAMS:
     import logging
     from app.paths import ROAD_INFO_PATH
     from lib._local_json_store import read_json_object
     from lib.cross_info_functions import CROSS_INFO_PATH
-    from lib.platform_registration import platform_additions
 
     try:
         platform_cross_info = read_json_object(CROSS_INFO_PATH)
-        additions, issues = platform_additions(
-            PLATFORM_ROAD_PROGRAMS, intersection_list, platform_cross_info,
-            read_json_object(ROAD_INFO_PATH), location_to_intersection_lambda, aibi_to_xinkongji,
-        )
+        _platform_program_states = read_json_object(ROAD_INFO_PATH)
     except (OSError, ValueError) as error:
         logging.getLogger(__name__).warning("加载新路口配置失败: %s", error)
-    else:
-        for road, issue in issues.items():
-            logging.getLogger(__name__).warning("暂不接入平台路口 %s: %s", road, issue)
-        platform_added_roads = tuple(additions)
-        intersection_list.extend(platform_added_roads)
-        for roads in config_lambda.values():
-            roads.extend(road for road in platform_added_roads if road not in roads)
-        for mapping in additions.values():
-            location_to_intersection_lambda.update(mapping)
+
+road_registry = build_registry(
+    static_intersection_ids, PLATFORM_PHASE_ROAD_IDS, PLATFORM_ROAD_PROGRAMS,
+    platform_cross_info, _platform_program_states, static_detector_routes,
+    aibi_to_xinkongji, static_inputs, enrolled=PLATFORM_ROAD_PROGRAMS,
+)
+del _platform_program_states
+for _road in PLATFORM_ROAD_PROGRAMS:
+    if _road in road_registry.records and road_registry.records[_road].issue:
+        logging.getLogger(__name__).warning("暂不接入平台路口 %s: %s", _road, road_registry.records[_road].issue)
+platform_added_roads = road_registry.additions
+intersection_list, config_lambda, location_to_intersection_lambda = road_registry.legacy_inputs()
 
 max_lengths_lambda = {
     key:{
