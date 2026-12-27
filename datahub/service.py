@@ -67,6 +67,7 @@ class TrafficDataHub(LoggingMixin):
         self.refresh_platform_detectors = refresh_platform_detectors
         self.detector_status = {}
         self._detector_source = None
+        self._registration = None
         self._active_cross = {}
         self._layout_hashes = {}
         self._detector_revisions = {}
@@ -97,38 +98,63 @@ class TrafficDataHub(LoggingMixin):
                 if resolved is not None and resolved not in ids:
                     ids.append(resolved)
 
-    def apply_detector_layout(self, source, roads):
+    def apply_detector_layout(self, source, roads, *, registration=None):
         """启动与批次开始时由唯一的决策循环调用。接收期间只读当前索引。"""
         from lib.platform_flow_coverage import sensor_layout_digest
         from lib.platform_registration import platform_detectors
         from lib.fine_turn_reference import reference_signature
 
-        if source is self._detector_source and self.detector_status:
+        switching = registration is not None and registration is not self._registration
+        if not switching and source is self._detector_source and self.detector_status:
             return self._active_cross, set()
 
         current = self.lambdas.location_to_intersection_lambda
-        routes, issues = platform_detectors(roads, source or {}, current, self.lambdas.aibi_to_xinkongji)
-        registry = getattr(self.lambdas, "road_registry", None)
-        if registry is not None:
-            registry = registry.with_layout(routes, issues)
+        membership = set()
+        if switching:
+            registry = registration.registry
+            routes = registration.templates["location_to_intersection_lambda"]
+            issues = {r: registry.records[r].detector_issue for r in roads if registry.records[r].detector_issue}
+            membership = set(registry.active_ids) ^ self._known_ids
+            # 两个批次之间撤销又恢复，编号和设备相同也要清掉上一代活动输入。
+            previous = self._registration.epochs if self._registration else {}
+            membership.update(r for r, epoch in registration.epochs.items() if previous.get(r) is not epoch)
+        else:
+            routes, issues = platform_detectors(roads, source or {}, current, self.lambdas.aibi_to_xinkongji)
+            registry = getattr(self.lambdas, "road_registry", None)
+            if registry is not None:
+                registry = registry.with_layout(routes, issues)
+        for road in roads - (source or {}).keys():
+            issues[road] = "invalid_cross_info"
         active = {road: source[road] for road in roads - issues.keys()}
         hashes = {road: sensor_layout_digest(config) for road, config in active.items()}
         changed = {road for road in roads if not self.detector_status
                    or hashes.get(road) != self._layout_hashes.get(road)}
+        changed.update(membership)
         invalidated = {key for mapping in (current, routes) for key, (road, _) in mapping.items()
                        if road in changed}
         # 首次装配发生在开放接收入口之前。后续只重置受影响的活动窗口，保留历史记录。
         with self._ingest_lock, self._lock:
+            if switching:
+                self._registration = registration
+                self.lambdas.__dict__.update(registration.templates)
+                self._known_ids = set(registry.active_ids)
+                if membership:
+                    self.cache.discard_controllers(membership)
             if self.detector_status and changed:
                 self.cache.discard_detectors(invalidated)
                 for road in changed:
                     if self.overflow_warning_map is not None:
-                        self.overflow_warning_map[road] = {}
+                        if road in membership and road not in self._known_ids:
+                            self.overflow_warning_map.pop(road, None)
+                        else:
+                            self.overflow_warning_map[road] = {}
                 # 显式 Cross_id 优先于设备归属，旧设备事件也可能位于其他路口或未解析队列。
                 kinds = (DataKind.FLOW, DataKind.QUEUE, DataKind.OVERFLOW_WARNING)
                 for road, events in self._events.items():
-                    keep = (event for event in events if event.kind not in kinds or
-                            (road not in changed and detector_id(event.payload) not in invalidated))
+                    keep = (event for event in events
+                            if not (road in membership and event.kind in (DataKind.STAGE, DataKind.EXTEND))
+                            and (event.kind not in kinds or
+                                 (road not in changed and detector_id(event.payload) not in invalidated)))
                     self._events[road] = deque(keep, maxlen=self.event_limit)
             # 只为变化的设备换代。即使落盘期间发生 A → B → A，旧记录也不能重入活动窗口。
             self._detector_revisions = {
@@ -149,7 +175,9 @@ class TrafficDataHub(LoggingMixin):
                 "issues": issues if source is not None else {},
                 "unregistered_roads": sorted((source or {}).keys() - self._known_ids
                                               - self.lambdas.aibi_to_xinkongji.keys()),
-                "registration_requires_restart": True,
+                "registration_requires_restart": registration is None,
+                **({"publication_revision": registry.revision,
+                    "registration_issues": dict(registration.issues)} if registration else {}),
             }
         return active, changed
 

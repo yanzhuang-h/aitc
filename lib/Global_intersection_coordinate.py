@@ -1357,8 +1357,16 @@ def coordinate(result_action_map, coordinate_map_set, online_data_map, OverFlow,
     static_by_road = get_intersection_result_config()
     restricted_flow_plans = {}
     observed_adjustments = {}
+    # 动态平台口仅取本批实际候选，保留静态口的类别与协同执行顺序。
+    flow_roads = video_flow_road
+    from lib.intersection_strategy import get_platform_scope
+    scope = get_platform_scope()
+    if scope.platform_ids:
+        flow_roads = [r for r in video_flow_road if str(r) in result_action_map]
+        flow_roads.extend(int(r) for r in result_action_map if r in scope.platform_ids
+                          and int(r) not in video_flow_road)
     for cross_id in (
-        video_flow_road if ROAD_PROCESSOR_FLOW in enabled_processors else ()
+        flow_roads if ROAD_PROCESSOR_FLOW in enabled_processors else ()
     ):
 
         Cross_id = str(cross_id)

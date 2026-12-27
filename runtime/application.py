@@ -357,6 +357,19 @@ def create_application(logger=None, settings: RuntimeSettings | None = None) -> 
         safety_engine=safety_engine,
         green_wave_shadow=attach_green_wave_shadow(settings, datahub),
     )
+    # 实例独享。配置保存只触发预检；没有受托发布时不改变原有控制范围。
+    from .registration import RoadAdmission
+    admission = pipeline.admission = RoadAdmission(datahub.lambdas, warehouse)
+    admission.recheck()
+    config_service.registration_changed = admission.recheck
+    sender.select_frame = admission.select_with(sender.select_frame)
+    sync = ConfigSyncManager()
+    for key in ("controller_timetable", "intersection_result"):
+        task = sync.tasks.get(key)
+        if task is not None:
+            task.registration_changed = admission.recheck
+            if key == "controller_timetable":
+                task.platform_scope = admission.compilation_scope
     prediction_scheduler = PredictionScheduler(flow_job=flow_predictor.daily_prediction_job, queue_job=queue_predictor.daily_queue_prediction, hour=settings.prediction_hour, minute=settings.prediction_minute, logger=logger)
     experience_pool_scheduler = (
         ExperiencePoolScheduler(
@@ -366,4 +379,4 @@ def create_application(logger=None, settings: RuntimeSettings | None = None) -> 
         if settings.enable_experience_pool_scheduler
         else None
     )
-    return AITCApplication(config_sync_manager=ConfigSyncManager(), http_server=http_server, tcp_server=tcp_server, decision_pipeline=pipeline, prediction_scheduler=prediction_scheduler, experience_pool_scheduler=experience_pool_scheduler, decision_interval=settings.decision_interval_seconds, enable_config_sync=settings.enable_config_sync, enable_prediction_scheduler=settings.enable_prediction_scheduler, llm_client=qwen_client, llm_required=required, logger=logger, datahub=datahub, experts=experts, model_gateway=model_gateway)
+    return AITCApplication(config_sync_manager=sync, http_server=http_server, tcp_server=tcp_server, decision_pipeline=pipeline, prediction_scheduler=prediction_scheduler, experience_pool_scheduler=experience_pool_scheduler, decision_interval=settings.decision_interval_seconds, enable_config_sync=settings.enable_config_sync, enable_prediction_scheduler=settings.enable_prediction_scheduler, llm_client=qwen_client, llm_required=required, logger=logger, datahub=datahub, experts=experts, model_gateway=model_gateway)

@@ -58,6 +58,8 @@ _HTTP_RESOURCES = {
 class ConfigService:
     """统一提供配置查询和写入能力。"""
 
+    registration_changed = None
+
     def handle_request(
         self,
         method: str,
@@ -69,6 +71,9 @@ class ConfigService:
         路径不属于配置接口时返回 ``None``，由上层 HTTP 服务继续处理。
         """
         result = handle_config_request(method, path, body)
+        if (self.registration_changed and result is not None and str(method).upper() in ("POST", "DELETE")
+                and result[0] == 200 and result[1].get("saved")):
+            self.registration_changed()
         if result is not None and str(method).upper() == "POST":
             code, payload = result
             request = body if isinstance(body, dict) else {}

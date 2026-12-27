@@ -1,8 +1,9 @@
 from datetime import date
+from random import SystemRandom
 import logging
 from functools import partial
 from Lambdas import platform_added_roads
-from lib.intersection_strategy import uses_platform_phase_timing
+from lib.intersection_strategy import requires_schedule, uses_platform_phase_timing
 
 from chinese_calendar import is_workday
 from lib.AITC_tool import *
@@ -140,8 +141,10 @@ def DQN_select_online(
     coordinate_map_set, cur_flow_pre_map, cur_queue_pre_map,
 ):
     """平台路口共用的方向需求候选。零向量交由协调层按当前方案取基准。"""
+    # 存量路口的特殊加时共用原随机序列，新增口的展示分不能消费这条序列。
+    score_kwargs = {"rng": SystemRandom()} if requires_schedule(cross_id) else {}
     model_map = get_model_map(
-        traffic_vector, queue_map_single_intersection, stage_map_single_intersection,
+        traffic_vector, queue_map_single_intersection, stage_map_single_intersection, **score_kwargs,
     )
     EXP_map = get_exp(traffic_vector, traffic_vector_duration2)
     coordinate_set = {"Start1": 1, "start2": 0}
@@ -169,7 +172,8 @@ def __getattr__(name):
     if road_id == name or not road_id.isdigit() or not uses_platform_phase_timing(road_id):
         raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
     alias = partial(DQN_select_online, road_id)
-    globals()[name] = alias
+    if not requires_schedule(road_id):
+        globals()[name] = alias
     return alias
 
 Cross_Video.update({road: {"Cross_type": "Video"} for road in platform_added_roads})
@@ -198,8 +202,9 @@ def DQN_select(
     coordinate_map = {}  # 空字典
     model_info_list = {}  # 空字典
     EXP_list = {}  # 空字典
-    if cross_id in Cross_Video:
-        if uses_platform_phase_timing(cross_id):
+    platform = uses_platform_phase_timing(cross_id)
+    if cross_id in Cross_Video or platform:
+        if platform:
             context = {}
             if extend_map_single_intersection and (flow_map_single_intersection or queue_map_single_intersection):
                 context["phase_service_inputs"] = {"as_of": current_time, "queue_map": queue_map_single_intersection,

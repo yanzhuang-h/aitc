@@ -61,6 +61,11 @@ class ResultWarehouse:
                         revoked.add(road)
             self._withdraw_locked(revoked)
 
+    def withdraw_platform(self, roads):
+        """明确撤权或授权换代时，纯时段参考及其许可也一并撤回。"""
+        with self._lock:
+            self._withdraw_locked(self._flow_permissions.keys() & roads)
+
     def withdraw_changed_layouts(self, changed):
         """涉及旧观测的许可永久失效，切回原映射也不得复活。纯时段参考仍由原规则校验。"""
         with self._lock:

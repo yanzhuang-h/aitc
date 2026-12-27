@@ -78,6 +78,7 @@ class PeriodicDecisionPipeline(LoggingMixin):
         if datahub is not None and cache is not datahub.cache:
             raise ValueError("pipeline cache must be the DataHub cache")
         self.datahub = datahub
+        self.admission = None
         self.safety_engine = safety_engine
         self.green_wave_shadow = green_wave_shadow
         self.data_processor = data_processor
@@ -117,25 +118,40 @@ class PeriodicDecisionPipeline(LoggingMixin):
             source = None
         if self.datahub is None or not self.datahub.refresh_platform_detectors:
             return source or {}
-        roads = {r for r in self.lambdas.intersection_list if uses_platform_phase_timing(r)}
+        registration = self.admission.active if self.admission else None
+        roads = (registration.registry.active_platform_ids if registration is not None
+                 else {r for r in self.lambdas.intersection_list if uses_platform_phase_timing(r)})
         before = self.datahub.detector_status
-        active, changed = self.datahub.apply_detector_layout(source, roads)
+        active, changed = self.datahub.apply_detector_layout(source, roads, registration=registration)
         if before and changed:
             self.result_warehouse.withdraw_changed_layouts(changed)
         if before != self.datahub.detector_status:
             self._info("platform_detector_layout batch_id=%s status=%s changed_roads=%s",
                        decision_batch_id.get(), self.datahub.detector_status, sorted(changed) if before else [])
         for road in changed:
-            self.last_coordinate_set[road] = {}
+            if registration is not None and road not in roads:
+                self.last_coordinate_set.pop(road, None)
+            else:
+                self.last_coordinate_set[road] = {}
         return active
 
     def run_once(self) -> list[dict[str, Any]]:
         """聚合当前窗口数据，执行路口决策并更新结果仓库。"""
         with self._batch_lock, read_lock():
-            return self._run_locked()
+            if self.admission is None:
+                return self._run_locked()
+            with self.admission.activate():
+                if self.admission.active is not None:
+                    self._refresh_cross_info()
+                return self._run_locked()
 
     def _run_locked(self):
         batch_id = uuid4().hex
+        if self.admission is not None and self.admission.active is not None:
+            registration = self.admission.active
+            self._info("aitc.registration batch_id=%s publication_revision=%s platform_roads=%s issues=%s",
+                       batch_id, registration.registry.revision, len(registration.registry.active_platform_ids),
+                       dict(registration.issues))
         if revision := current_id():
             from app.run_history import experience_id
             self._info("aitc.config_batch batch_id=%s config_snapshot_id=%s experience_id=%s",
