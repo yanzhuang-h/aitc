@@ -38,14 +38,14 @@ def _serve(folder):
     revision = folder / "revision"
     snapshot = service.result_snapshot
 
-    def read():
+    def read(cross_id):
         with (folder / "reads").open("a") as stream:
             stream.write("read\n")
         if revision.read_text() == "fail":
             raise ValueError("private-detail")
         if revision.read_text() == "expire":
             revision.write_text("revoked")
-        return snapshot()
+        return snapshot(cross_id)
 
     def scope():
         return ReadScope("test-core", revision.read_text(), {ROAD: "演示路口"}, {GENERATED})

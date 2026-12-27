@@ -89,7 +89,9 @@ class MemoryQueryLayer:
     def latest_received(self, kind, road, cutoff):
         return self._long_term_memory.latest_received(kind, road, cutoff.isoformat() if cutoff else None)
 
-    def result_snapshot(self):
+    def result_snapshot(self, cross_id: str | None = None):
+        if cross_id is not None:
+            return self._result_warehouse.road_snapshot(cross_id)
         return self._result_warehouse.snapshot_with_batch()
 
     def get_latest_results(self) -> list[dict[str, Any]]:
