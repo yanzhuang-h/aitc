@@ -25,6 +25,8 @@ MODULE_PAIRS = (
     ("agents.ops_projection", "agent.ops_projection"),
     ("agents.ops_memory", "agent.ops_memory"),
     ("agents.ops_conversation", "agent.ops_conversation"),
+    ("agents.harness", "agent.harness"),
+    ("agents.registry", "agent.registry"),
 )
 
 
