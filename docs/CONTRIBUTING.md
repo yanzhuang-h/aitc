@@ -104,10 +104,18 @@ python -m tools.tongzhou_ci --base "$BASE_SHA" --output "$OUT/tongzhou.json"
 
 ### 新增、复用与回退
 
-- [通州场景清单](../test/tongzhou_regression.json)是唯一索引。每组的 expected 为业务预期，pending 为待独立联验的反例。required 下的子项只证明关联方法的既有断言通过。新口仅参考回送不能代替动态正例，隔离回环不证明现场执行。
+- [通州场景清单](../test/tongzhou_regression.json)是唯一索引。每组的 expected 为业务预期，counterexample 保留原反例描述（历史清单的 pending 文本）。required 下的子项只证明关联方法的既有断言通过。新口仅参考回送不能代替动态正例，隔离回环不证明现场执行。
 - 同 PR 在对应组追加稳定子项，例如 `"REG02.08":{"test":"test/test_new.py:New.test_pair","kind":"synthetic","subtests":{"dynamic":1,"reference":1}}`。测试用 `with self.subTest(guard="dynamic"):` 包住实际业务断言。每个必测方法至少调用一次 TestCase.assert*，声明 count 大于 1 时精确核对成功子测总数，subtests 分别核对独立场景。已有 ID 不重排。首次引入的类别独立分配 ID。修复保留最小失败例和合法近邻。
 - 已有用例足够，或修改已保护的方法、清单预期、CI、回归器时，同一清单顶层提供 `"review":{"base":"完整基点提交号","ids":["REG02"],"reason":"说明具体输入、旧新差异和复用依据"}`。改名在原子项加 `renamed_from` 指向旧入口。删减必测项仍会失败。对期望、回归器和工作流差异另行查看 PR diff，审查记录不等于独立审批。
 - 摘要的 audit 列出增删、方法与断言变化。未识别的业务路径需显式说明复用或补用例，纯文档和不涉及控制的既有独立模块除外。声明跨版本等价另须同输入、不同 SHA、逐批逐口证据。完整历史材料不足时按项标未验。提交时写明首个差异和单项回退方式，回退业务代码保留最小反例和已生效的保护。
+
+#### 一个 PR 改动多个测试
+
+在同一清单逐个处理新增、改动的测试方法。按 unittest 的 test 方法前缀检查，修改同文件辅助断言或夹具时还需复核相关已有子项。CI 的 `audit.methods` 列出关联子项 `linked`、复用 `reuse`、非控制项 `non_control`。缺关联的控制方法 `unlinked_control` 和待归类方法 `unclassified` 会列出入口并阻止通过。一个方法新增关联或一段笼统的 PR 说明无法代替其他方法的证据。
+
+- 控制链优先在 `required` 下关联。仅复用时，在已有 `review` 的 `reuse` 对象中，按精确测试入口填入如 `"test/test_x.py:Check.test_alias":{"case":"REG02.08","reason":"复用同一输入、许可和两种实收断言"}`。该子项和证明它的测试在基点和本次都应保持不变。复用不会给新方法虚增必测记录。
+- 归类参考已有子项、发现目录以及测试模块的导入依赖。仅依赖标准库和独立 Agent、模型模块的无关联测试自动列为非控制。共享 HTTP 入口、混合或未知模块中确属无关的用例，在 `review.non_control` 逐条填写入口与具体理由，绑定 `review.base`，无需虚填场景号。控制模块直接依赖、专属控制套件和回归器测试不可用此项豁免。说明只保存在版本化清单，报告保留摘要指纹。
+- 当前待证事项按子项填入组内 `needs`。例如 `"needs":{"REG02.08":{"field":"补同批平台接收和设备回读"}}`。来源用 `isolated`（隔离补例）、`history`（历史补证）或 `field`（现场核对）。同一子项可有多类缺口。完成时保留原反例和方法，单独按基点审查待证变更。报告的 `cases` 记录实际执行，`scenarios.*.pending_evidence` 列出仍待补证的子项及来源。组内 `pending` 只表示清单是否列有额外待证项，不证明历史或现场已经完成验收。
 
 查看方式（PR 页面会自动显示检查状态）：
 

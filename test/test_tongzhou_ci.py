@@ -2,6 +2,7 @@
 from copy import deepcopy
 from io import StringIO
 import json
+from pathlib import Path
 import unittest
 
 from tools import tongzhou_ci as gate
@@ -193,3 +194,133 @@ class GateTests(unittest.TestCase):
                 parts = {"case": other["cases"][KEY], "suite": other["suites"]["test"], "report": other}
                 parts[target].update(fields)
                 self.assertFalse(gate._verify_pass(other, deepcopy(original)))
+
+    def test_one_new_link_cannot_hide_second_control_change(self):
+        old, new = catalog(), catalog()
+        new["review"] = dict(ids=["QA03"], base=BASE, reason="两项改动已写进本轮说明")
+        one, two = TARGET + "_send", TARGET + "_expire"
+        required = new["scenarios"]["QA03"]["required"]
+        required["QA03.02"] = dict(test=one, kind="synthetic")
+        files = ["runtime/sender.py", "lib/platform_flow_coverage.py", FILE]
+        after = {one: ("send", "checks1", False), two: ("expire", "checks2", False)}
+        for guard, before in (("new", {}), ("changed", {two: ("old", "old", False)})):
+            with self.subTest(guard=guard):
+                audit = gate._audit(old, new, BASE, files, before, after)
+                self.assertEqual(audit["methods"]["linked"], {one: ["QA03.02"]})
+                self.assertEqual(audit["methods"]["unlinked_control"], [two])
+                self.assertIn("unlinked_control", audit["violations"])
+        required["QA03.03"] = dict(test=two, kind="synthetic")
+        self.assertFalse(gate._audit(old, new, BASE, files, {}, after)["violations"])
+
+    def test_reuse_requires_unchanged_case_and_method_specific_evidence(self):
+        old, new = catalog(), catalog()
+        method = TARGET + "_alias"
+        files = ["runtime/sender.py", FILE]
+        new["review"] = dict(ids=["QA03"], base=BASE, reason="复用同一输入和最终发送断言",
+                             reuse={method: dict(case=KEY, reason="同样的报文和许可已由旧例核对")})
+        before = definitions("self.assertEqual(42, 42)")
+        after = {**before, method: ("alias", "checks", False)}
+        audit = gate._audit(old, new, BASE, files, before, after)
+        self.assertEqual(audit["methods"]["reuse"], {method: KEY})
+        self.assertFalse(audit["violations"])
+        for guard, change in (("baseline", {"base": HEAD}), ("wrong_case", {"case": "QA03.02"}),
+                              ("no_detail", {"reason": ""}), ("weak_test", {})):
+            with self.subTest(guard=guard):
+                doc, actual = deepcopy(new), after.copy()
+                if guard == "baseline":
+                    doc["review"].update(change)
+                elif guard == "weak_test":
+                    actual.update(definitions("self.assertTrue(True)"))
+                else:
+                    doc["review"]["reuse"][method].update(change)
+                result = gate._audit(old, doc, BASE, files, before, actual)
+                self.assertIn("unlinked_control", result["violations"])
+
+    def test_unclassified_test_needs_a_decision_but_agent_has_no_fake_scope(self):
+        file = "test/test_ops_query.py"
+        target = file + ":Query.test_result"
+        body = "class Query:\n    def test_result(self):\n        self.assertTrue(True)"
+        old = catalog()
+
+        def audit(imports, doc):
+            source = gate._definitions(file, imports + "\n" + body)
+            return gate._audit(old, doc, BASE, [file], {}, source)
+
+        independent = audit("from agents import ops_agent", old)
+        self.assertEqual(independent["methods"]["non_control"], [target])
+        self.assertFalse(independent["violations"])
+        unknown = audit("import new_package", old)
+        self.assertEqual(unknown["methods"]["unclassified"], [target])
+        self.assertIn("unclassified", unknown["violations"])
+        doc = catalog()
+        doc["review"] = dict(base=BASE, non_control={target: SECRET})
+        reviewed = audit("import new_package", doc)
+        self.assertFalse(reviewed["violations"])
+        self.assertNotIn(SECRET, json.dumps(reviewed))
+        self.assertIn("unlinked_control", audit("from safety import guard", doc)["violations"])
+        http = "from runtime.http_server import HttpRuntimeServer"
+        self.assertIn("unclassified", audit(http, old)["violations"])
+        self.assertEqual(audit(http, doc)["methods"]["non_control"], [target])
+        self.assertIn("unlinked_control", audit(http + "\nimport phase_check", doc)["violations"])
+        doc["review"]["base"] = HEAD
+        self.assertIn("unclassified", audit("import new_package", doc)["violations"])
+
+    def test_reg02_isolated_assertions_do_not_close_field_evidence(self):
+        def exercise(t):
+            for guard in ("dynamic", "reference"):
+                with t.subTest(guard=guard):
+                    t.assertTrue(True)
+
+        doc = gate._catalog(Path(__file__).with_name("tongzhou_regression.json").read_bytes())
+        group = doc["scenarios"]["REG02"]
+        key = "REG02.08"
+        case = group["required"][key]
+        self.assertEqual(case["kind"], "isolated_tcp")
+        self.assertEqual(case["subtests"], {"dynamic": 1, "reference": 1})
+        selected = {**group, "required": {key: case}, "needs": {key: group["needs"][key]}}
+        report = gate._initial(BASE, HEAD, {"scenarios": {"REG02": selected}})
+        report.update(catalog_sha256="data", audit={"enrolled": [], "violations": []})
+        measured = trial(exercise, subtests=case["subtests"])
+        for k in ("status", "observed", "assertions", "reached"):
+            report["cases"][key][k] = measured[k]
+        for suite in report["suites"].values():
+            suite.update(status="passed", ran=1)
+        self.assertTrue(gate._finish(report, BASE, HEAD, "data"))
+        self.assertEqual(report["scenarios"]["REG02"]["status"], "passed")
+        self.assertEqual(report["scenarios"]["REG02"]["pending_evidence"][key], ["field"])
+        self.assertFalse(gate._initial(BASE, HEAD, catalog())["scenarios"]["QA03"]["pending"])
+
+    def test_legacy_counterexample_and_evidence_contract(self):
+        old = gate._catalog(json.dumps(catalog()))
+        self.assertEqual(old["scenarios"]["QA03"]["counterexample"], "联验")
+        doc = deepcopy(old)
+        doc["scenarios"]["QA03"]["needs"] = {KEY: {"history": SECRET}}
+        pending = gate._catalog(json.dumps(doc))
+        result = gate._initial(BASE, HEAD, pending)
+        self.assertEqual(result["scenarios"]["QA03"]["pending_evidence"], {KEY: ["history"]})
+        self.assertNotIn(SECRET, json.dumps(result))
+        audit = gate._audit(pending, old, BASE, [gate.CATALOG], {}, {})
+        self.assertIn("review_required", audit["violations"])
+        for needs in ({"QA03.02": {"field": "未知入口"}}, {KEY: {"field": ""}}, {KEY: {"passed": "仅声明"}}):
+            doc["scenarios"]["QA03"]["needs"] = needs
+            with self.assertRaises(ValueError):
+                gate._catalog(json.dumps(doc))
+
+    def test_discovery_prefix_skip_and_fixture_review(self):
+        old = catalog()
+        first = "class Probe:\n    def check(self): self.assertEqual(1, 2)\n    def test_probe(self): self.check()"
+        extra = "\n    def testSecond(self): self.assertEqual(status, 'skipped')"
+        before = gate._definitions(FILE, first)
+        after = gate._definitions(FILE, first + extra)
+        key = FILE + ":Probe.testSecond"
+        audit = gate._audit(old, old, BASE, [FILE], before, after)
+        self.assertEqual(audit["methods"]["unlinked_control"], [key])
+        self.assertFalse(after[key][2])
+        self.assertNotIn("fixture", audit["review"])
+        self.assertTrue(gate._definitions(FILE, first + extra.replace(
+            "def testSecond", "@unittest.skipIf(condition, 'offline')\n    def testSecond"))[key][2])
+        self.assertTrue(definitions("self.skipTest('no data')")[TARGET][2])
+        weaker = gate._definitions(FILE, first.replace("self.assertEqual(1, 2)", "pass"))
+        result = gate._audit(old, old, BASE, [FILE], before, weaker)
+        self.assertIn("fixture", result["review"])
+        self.assertIn("review_required", result["violations"])
