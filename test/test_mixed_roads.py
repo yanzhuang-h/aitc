@@ -58,7 +58,7 @@ def capture(app, client, index):
             status=t["status"], fallback=t["fallback_reason"], candidate=t.get("candidate_legacy"),
             safety=fingerprint(t.get("safety_report")), permission=permission.get("mode"),
             stages=permission.get("platform_schedule", {}).get("stage_numbers"),
-            warehouse=published.get(road), received=road in published,
+            warehouse=deepcopy(published.get(road)), received=road in published,
         )
     # round_trip 已逐帧断言接收端与仓内结果、原始编码、顺序及发送回执一致。
     return dict(index=index, roads=rows, order=order, **{
@@ -86,14 +86,17 @@ def evidence():
                          entry=catalog[r]["selector_entry"], registered=True,
                          platform=uses_platform_phase_timing(r), allocator_enabled=uses_live_flow_allocator(r))
                  for r in registered}
-        batches = [capture(app, client, i) for i in range(3)]
-        assert [str(b["roads"][ROAD]["warehouse"]["programID"]) for b in batches] == ["1", "1", "2"]
+        batches = []
+        for i in range(4):
+            batch = capture(app, client, i)
+            batches.append(batch)
+            # 两种拒发使用不同批次，避免前一次故意改坏的帧参与后一次验证。
+            if i >= 2:
+                current = {"batch_id": app.decision_pipeline.result_warehouse.snapshot_with_batch()[1],
+                           "input_time": batch["input_time"]}
+                _verify_refusal(app, current, withdraw=i == 3)
+        assert [str(b["roads"][ROAD]["warehouse"]["programID"]) for b in batches] == ["1", "1", "2", "2"]
         assert all(b["roads"][ROAD]["permission"] == "reference" for b in batches)
-        # 故意改变测试副本并撤回当前许可，两个拒发探针均要求无帧、无成功回执。
-        current = {"batch_id": app.decision_pipeline.result_warehouse.snapshot_with_batch()[1],
-                   "input_time": batches[-1]["input_time"]}
-        for withdraw in (False, True):
-            _verify_refusal(app, current, withdraw=withdraw)
     return {"registry": roads, "batches": batches}
 
 
