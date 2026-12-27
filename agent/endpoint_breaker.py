@@ -6,8 +6,8 @@ import os
 from threading import Lock
 from time import monotonic
 
-from models.errors import ModelRequestError, ModelTimeoutError, ModelUnavailableError
-from models.usage import endpoint_id
+from agent.models.errors import ModelRequestError, ModelTimeoutError, ModelUnavailableError
+from agent.models.usage import endpoint_id
 
 
 def endpoint_fault(exc):

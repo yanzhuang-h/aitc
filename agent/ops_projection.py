@@ -160,7 +160,7 @@ def result_facts(data):
 
 def _step(item):
     from agents.ops_routing import DIAGNOSTICS
-    from models.usage import safe_response_id
+    from agent.models.usage import safe_response_id
 
     name = _choice(item.get("name") or item.get("stage"), STAGES)
     if not name:

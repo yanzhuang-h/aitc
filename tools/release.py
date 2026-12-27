@@ -123,6 +123,9 @@ RUNTIME_MARKDOWN = {
 
 # 冒烟测试：这些模块必须能导入
 CRITICAL_IMPORTS = [
+    "agent.endpoint_breaker",
+    "agent.ops_trace",
+    "agent.ops_projection",
     "agent.models.errors",
     "agent.models.gateway",
     "agent.models.openai_compatible",
