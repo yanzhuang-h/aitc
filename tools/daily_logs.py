@@ -1,7 +1,7 @@
 """日包中的运行证据。保留输入字节和同秒顺序，绝不启动采集或从当前版本补证。"""
 from collections import Counter, defaultdict
 from datetime import date, datetime, time
-from hashlib import blake2b
+from hashlib import blake2b, sha256
 import json
 import math
 from os import urandom
@@ -21,6 +21,32 @@ COORDINATION = ("input", "snapshot", "corridor", "region", "scope", "region_link
 PREFIX = re.compile(rb"^(\d{4}-\d\d-\d\d) \d\d:\d\d:\d\d(?:[,.]\d+)?")
 CONFIG = re.compile(rb"aitc\.config_batch batch_id=(\S+) config_snapshot_id=([a-f0-9]{64}) experience_id=([a-f0-9]{64})(?:\s|$)")
 PRIVATE = re.compile(rb'(?i)"(?:ycsb_cthphm|plate(?:number|no)?|license_plate|car_plate|id_card|phone|authorization|password|api_key|access_token)"\s*:\s*(?!\s*(?:null|""|"unknown")\s*[,}])')
+
+
+def context_id(line):
+    fields = re.findall(rb"(?:^|\s)context_id=(\S*)", line)
+    if not fields:
+        return "legacy"
+    if len(fields) != 1 or not re.fullmatch(rb"disabled|[a-f0-9]{64}", fields[0]):
+        return "unknown"
+    return fields[0].decode("ascii")
+
+
+def decision_materials(root, identity):
+    """只打开本批内容指纹指定的普通文件，既不接受文件名也不解释绝对路径。"""
+    if not re.fullmatch("[a-f0-9]{64}", identity):
+        raise ValueError("无效决策材料标识")
+    path = root / "decision_materials" / (identity + ".json")
+    if _stamp(path)[2] > 32 * 1024 * 1024:
+        raise ValueError("单份决策材料超限")
+    raw = path.read_bytes()
+    if sha256(raw).hexdigest() != identity:
+        raise ValueError("决策材料散列不匹配")
+    value = json.loads(raw)
+    if (not isinstance(value, dict) or set(value) != {"approved", "learning_layout"}
+            or not isinstance(value["learning_layout"], dict)):
+        raise ValueError("决策材料结构异常")
+    return value
 
 
 def _clock(value):
@@ -89,6 +115,8 @@ def collect(shared: Path, day: str, add, gap) -> dict:
     runs = [r for r in _runs(shared, start * 10**9, end * 10**9, gap) if r["started_ns"] < end * 10**9]
     identifiers, salt = {}, urandom(16)
     files, events, batches, slots = {}, Counter(), defaultdict(set), defaultdict(set)
+
+    contexts = set()
 
     def enabled(name, default=False):
         return any(str(r["flags"].get(name, default)).lower() not in {"false", "off", "0", "no", ""}
@@ -159,6 +187,7 @@ def collect(shared: Path, day: str, add, gap) -> dict:
                         if binding is None:
                             raise ValueError
                         batches["config"].add(binding[1].decode())
+                        contexts.add(context_id(line))
                         events["aitc.config_batch"] += 1
                     elif (b'"aitc.decision' in line or b'"aitc.green_wave_shadow"' in line
                           or b'"aitc.strategy_shadow"' in line or b"flow_control " in line
@@ -244,6 +273,14 @@ def collect(shared: Path, day: str, add, gap) -> dict:
             gap(f"{boot} 缺当日 server.log 分段")
     if not runs:
         gap("缺当日启动段")
+    for identity in sorted(contexts - {"legacy", "disabled"}):
+        name = "decision_materials/" + identity + ".json"
+        try:
+            decision_materials(shared, identity)
+        except (ValueError, OSError, RecursionError):
+            gap("批次决策材料缺失或异常 " + identity)
+            continue
+        add(shared / name, name)
     known = batches["aitc.decision_batch"]
     if not known or known != batches["aitc.decision"] or known != batches["config"]:
         gap("批次输入、配置绑定和决策批号不齐")

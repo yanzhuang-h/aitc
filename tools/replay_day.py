@@ -139,6 +139,27 @@ def _worker(task):
     run_worker(task["options"], "replay")
 
 
+def _bind_materials(root, identity, state):
+    """仅复制日包中的有效字段。旧包可对照复算输出，无法证明核准底数与历史相同。"""
+    from tools.daily_logs import decision_materials
+    context = {"context_id": identity, "status": "disabled", "comparable": identity != "legacy"}
+    if identity in ("legacy", "disabled"):
+        if identity == "legacy":
+            context["status"] = "legacy_unknown"
+        return context, {}
+    data = decision_materials(root, identity)
+    approved = data["approved"]
+    if approved is not None:
+        if (not isinstance(approved, dict) or approved.get("status") != "approved"
+                or not approved.get("version") or not isinstance(approved.get("roads"), dict)):
+            raise ValueError("核准底数缺项")
+        path = state / "approved_fine_turn.json"
+        _write(path, approved)
+        context.update(status="enabled", version=approved["version"],
+                       sha256=hashlib.sha256(path.read_bytes()).hexdigest())
+    return context, data["learning_layout"]
+
+
 def _run_segment(code, work, data, group, output, road, midnight):
     """每次切换配置/池/程序重新绑定，预热不越过本次启动或日界。"""
     root = Path(data["root"])
@@ -160,13 +181,15 @@ def _run_segment(code, work, data, group, output, road, midnight):
     hashes = _read(config.parent / "manifest.json")
     if config_store.PUBLICATION in hashes:
         shutil.copyfile(config / config_store.PUBLICATION, state / config_store.PUBLICATION)
-    _write(versions / "active.json", {"id": group["config_id"], "files": hashes})
+    context, layout = _bind_materials(root, group.get("context_id", "legacy"), state)
+    _write(versions / "active.json", {"id": group["config_id"], "files": hashes, "learning_layout": layout})
     flags = {k: str(v) for k, v in boot["flags"].items() if k in {
         "AITC_FLOW_ALLOCATOR_PILOT_MODE", "AITC_FLOW_ALLOCATOR_PILOT_ROADS",
         "AITC_FLOW_ALLOCATOR_SHADOW_ENABLED", "AITC_FLOW_ALLOCATOR_SHADOW_ROADS",
         "AITC_GREEN_WAVE_SHADOW_ENABLED", "AITC_DECISION_INTERVAL_SECONDS"}}
     interval = float(flags.get("AITC_DECISION_INTERVAL_SECONDS", 50))
     opts = dict(day_index=str(work / "events.sqlite"), day_sources=data["inputs"]["sources"],
+                approved_context=context,
                 batch_ids=group["batch_ids"], decision_times=group["decision_times"],
                 prediction_dir=str(root), start_at=start, interval=interval, output=str(output), road=road)
     _process(code, "_worker", dict(work=str(output), options=opts), output, **flags,
@@ -178,11 +201,11 @@ def _run_segment(code, work, data, group, output, road, midnight):
     # 临时解包路径随运行改变。比较时以校验过的同日日包文件摘要为准。
     result["prediction_dir"] = "verified_day"
     result["day_inputs"] = {**{k: group[k] for k in ("config_id", "experience_id", "boot_id")},
-                            "flags": flags, "predictions": data["predictions"],
+                            "flags": flags, "predictions": data["predictions"], "approved_context": context,
                             "records_before_start": result["records_before_start"], "warmup_start": start}
     _write(path, result)
     return dict(rounds=len(result["rounds"]), published=result["published_traces"],
-                registration=result["registration"], warmup_start=start,
+                registration=result["registration"], warmup_start=start, approved_context=context,
                 **{k: group[k] for k in ("boot_id", "commit", "config_id", "experience_id")})
 
 
@@ -237,6 +260,8 @@ def _execute(args, work, output, observe_plan=None):
                 info["gaps"].append(f"第 {index} 段缺少必要材料或复算失败 ({type(exc).__name__})")
                 continue
             info["segments"].append(dict(index=index, **result))
+            if not result["approved_context"]["comparable"]:
+                info["baseline_notice"] = "旧包没有核准底数启用及版本证据。仅可对照复算输出，不证明历史输入等价。"
         if info["segments"]:
             from tools.day_batches import compare_history
             success = {item["index"] for item in info["segments"]}

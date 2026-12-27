@@ -152,6 +152,8 @@ def _configuration_at_start(settings, *, daily=False):
         'lib/experience_pool/online_experience.json': runtime_experience_path(),
         'datahub/runtime/controller_timetable.json': paths.CONTROLLER_TIMETABLE_PATH,
     }
+    if path := os.getenv("AITC_APPROVED_FINE_TURN_PATH"):
+        files["approved_fine_turn.json"] = Path(path)
     if settings.green_wave_shadow_path is not None:
         files['green_wave_shadow.json'] = settings.green_wave_shadow_path
 
@@ -287,6 +289,17 @@ def run_worker(options, mode):
     daily = 'day_index' in options
     if daily and paths.CONFIG_ROOT is None:
         raise ReplayError('Daily replay needs an isolated configuration root')
+    if daily:
+        context = options.get("approved_context", {"status": "legacy_unknown"})
+        os.environ["AITC_APPROVED_FINE_TURN_PATH"] = ""
+        if context["status"] == "enabled":
+            path = Path(options["output"]) / "state/approved_fine_turn.json"
+            if (path.resolve() != path.absolute() or not path.is_file()
+                    or hashlib.sha256(path.read_bytes()).hexdigest() != context.get("sha256")):
+                raise ReplayError("Missing or invalid archived approved baseline")
+            os.environ["AITC_APPROVED_FINE_TURN_PATH"] = str(path)
+        elif context["status"] not in ("legacy_unknown", "disabled"):
+            raise ReplayError("Unknown archived approved baseline state")
     root = Path(options['output']) / mode
     root.mkdir(parents=True, exist_ok=False)
     os.environ['TZ'] = 'Asia/Shanghai'
@@ -354,6 +367,20 @@ def run_worker(options, mode):
         with ExitStack() as stack:
             if daily:
                 stack.callback(records.close)
+                # 只记录真实匹配调用，不拿底数命中替代最终采用或发送。
+                from lib import platform_timetable
+                lookup = platform_timetable.approved_slot
+                matches = {}
+                def observe(road, slot, minute, signature, lows, highs, period, band):
+                    selected = lookup(road, slot, minute, signature, lows, highs, period, band)
+                    status = context["status"]
+                    if status == "enabled":
+                        status = ("rejected" if selected.get("baseline_issue") else
+                                  "matched" if "baseline_version" in selected else "unmatched")
+                    matches[road] = {"status": status, "minute": minute, "signature": signature,
+                                     "baseline_version": selected.get("baseline_version")}
+                    return selected
+                stack.enter_context(patch.object(platform_timetable, "approved_slot", new=observe))
                 evidence = stack.enter_context((root / 'batch_evidence.jsonl').open('x', encoding='utf-8'))
                 registration = _registration(app, datetime.fromtimestamp(stamps[0], zone).date())
                 if (focus is not None and focus not in app.decision_pipeline.lambdas.intersection_list
@@ -389,6 +416,8 @@ def run_worker(options, mode):
                     record = next(iterator, None)
                 now[0] = decision_time
                 app.datahub.cache.clear_expired()
+                if daily:
+                    matches.clear()
                 result = app.decision_pipeline.run_once()
                 if daily and (shadow := app.decision_pipeline.green_wave_shadow) is not None and shadow.worker:
                     # 等待旁路完成，避免下一轮虚拟时间和本批记录串批。
@@ -421,7 +450,10 @@ def run_worker(options, mode):
                                'routes': dict(Counter(' → '.join(trace['route']) for trace in traced)),
                                'safety': dict(Counter(trace['safety_report']['safety_status'] for trace in traced if trace['safety_report']))})
                 if daily:
+                    selected = matches.copy()
                     item = _batch_evidence(app, result, traced, rounds[-1], options['batch_ids'][index], focus)
+                    for road, row in item["roads"].items():
+                        row["approved_lookup"] = selected.get(road, {"status": "not_queried"})
                     evidence.write(json.dumps(item, ensure_ascii=False, allow_nan=False) + '\n')
         report = {'mode': mode, 'model_enabled': False,
                   'seed': options['seed'], 'round_interval_seconds': options['interval'],
