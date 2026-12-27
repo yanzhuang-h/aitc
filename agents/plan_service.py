@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextvars import ContextVar
 from hashlib import sha256
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
@@ -14,6 +15,7 @@ from time import perf_counter
 from typing import Mapping
 
 from lib._local_json_store import unique_keys
+from models.usage import capture_usage
 from .harness import AgentHarness
 from .observation_queries import GENERATED
 from .ops_backend import OpsReadBackend
@@ -21,6 +23,7 @@ from .ops_conversation import handle_conversation
 from .ops_mcp import plan_scope
 from .ops_memory import OpsMemory
 from .ops_projection import _link
+from .ops_trace import query_trace
 
 
 def _credential(value):
@@ -36,9 +39,17 @@ class _Login:
         self.backend = backend
         self.id = token_hex(32)
         self.revoked = Event()
+        self._pinned = ContextVar("plan_login", default=None)
         self.harness = AgentHarness(ops_backend=self, ops_gateway=gateway, ops_fallback=False)
 
     def scope(self):
+        # 只在同一 HTTP 请求内复用首份授权目录。切换数据源不能改变正在执行的目标。
+        scope = self._pinned.get()
+        if scope is None or self.revoked.is_set():
+            raise PermissionError
+        return scope
+
+    def _authority(self):
         if self.revoked.is_set():
             raise PermissionError
         try:
@@ -54,37 +65,61 @@ class _Login:
     def invoke_scoped(self, name, arguments, *, expected_scope):
         if self.revoked.is_set() or name != GENERATED or set(arguments) != {"cross_id"}:
             raise PermissionError
+        if self.scope().ref != expected_scope or self._authority().ref != expected_scope:
+            raise PermissionError
         result = self.backend.invoke_scoped(name, arguments, expected_scope=expected_scope)
         if self.revoked.is_set():
             raise PermissionError
         return result
 
     def query(self, body, memory):
-        scope = self.scope()
+        scope = self._authority()
+        pinned = self._pinned.set(scope)
+        try:
+            result = self._dispatch(body, memory, scope)
+        finally:
+            self._pinned.reset(pinned)
+        # 覆盖无工具的计划、取消与补问。最终复核失败绝不能交付过期证据。
+        if self._authority().ref != scope.ref:
+            raise PermissionError
+        trace = result["meta"]["trace"]
+        trace.update(login_ref=_link(self.id), authority_ref=_link(scope.ref), source_ref=_link(scope.source),
+                     revision_ref=_link(scope.revision))
+        if result["status"] != "ok" or (result["data"] or {}).get("status") == "unavailable":
+            result["data"] = {"status": "unavailable"}
+            return 503, result
+        return 200, result
+
+    def _dispatch(self, body, memory, scope):
         intent = body.get("intent", "ops_query")
         if intent == GENERATED:
             if set(body) != {"intent", "cross_id"} or not isinstance(body["cross_id"], str):
                 raise ValueError
             if not scope.permits(GENERATED, body):
                 raise PermissionError
-            result = self.harness.handle_query(body)
+            return self.harness.handle_query(body)
         else:
             if intent != "ops_query" or body.keys() - {"intent", "memory", "request_text", "approval", "cross_id"}:
                 raise ValueError
             command = body.setdefault("memory", {"new": True})
             if not isinstance(command, dict) or command.keys() & {"digest", "delete", "recall"}:
                 raise ValueError
-            result = handle_conversation(self.harness, body, memory, self.id + scope.ref)
-        trace = result["meta"]["trace"]
-        trace.update(login_ref=_link(self.id), authority_ref=_link(scope.ref), source_ref=_link(scope.source),
-                     revision_ref=_link(scope.revision))
-        # 后端复核工具读取。这里再核实整次请求，涵盖无工具的计划、取消与补问。
-        if self.scope().ref != scope.ref:
-            raise PermissionError
-        if result["status"] != "ok" or (result["data"] or {}).get("status") == "unavailable":
-            result["data"] = {"status": "unavailable"}
-            return 503, result
-        return 200, result
+            return handle_conversation(self.harness, body, memory, self.id + scope.ref)
+
+
+def _rejection(code, trace=None):
+    unavailable = code == 503
+    reply = {"status": "error", "summary": "独立查询服务暂不可用。" if unavailable else "请求或登录授权无效。",
+             "data": {"status": "unavailable" if unavailable else "rejected"}}
+    if trace is not None:
+        # 失败后授权可能已被撤销。仅交付排障所需时序，不回传路口、工具参数或证据。
+        kept = {"query_trace_id", "started_at", "completed_at", "elapsed_ms", "model_usage"}
+        safe = {k: v for k, v in trace.items() if k in kept}
+        fields = {"step_id", "parent_step_id", "name", "operation", "status", "elapsed_ms"}
+        safe.update(status="failed", steps=[{k: v for k, v in event.items() if k in fields}
+                                           for event in trace["steps"]])
+        reply["meta"] = {"trace": safe}
+    return reply
 
 
 class _Handler(BaseHTTPRequestHandler):
@@ -116,10 +151,7 @@ class _Handler(BaseHTTPRequestHandler):
         self.wfile.write(output)
 
     def _reject(self, code):
-        unavailable = code == 503
-        self._send(code, {"status": "error",
-                          "summary": "独立查询服务暂不可用。" if unavailable else "请求或登录授权无效。",
-                          "data": {"status": "unavailable" if unavailable else "rejected"}})
+        self._send(code, _rejection(code))
 
     def do_GET(self):
         if self.path == "/health":
@@ -150,16 +182,29 @@ class _Handler(BaseHTTPRequestHandler):
             body = json.loads(raw.decode(), object_pairs_hook=unique_keys)
             if not isinstance(body, dict):
                 raise ValueError
-            code, result = login.query(body, self.server.memory)
         except (ValueError, RecursionError):
             return self._reject(400)
+        trace, attempts = None, []
+        try:
+            # 本轮只在内存关联实际模型请求，无请求时不生成模型调用 ID。
+            with capture_usage(attempts, "ops_query"), query_trace(include_nested=True) as trace:
+                code, result = login.query(body, self.server.memory)
+        except (ValueError, RecursionError):
+            code, result = 400, _rejection(400, trace)
         except PermissionError:
-            return self._reject(403)
+            code, result = 403, _rejection(403, trace)
         except Exception:
-            return self._reject(503)
-        if login.revoked.is_set():
-            return self._reject(401)
-        result["meta"]["trace"].update(request_id=token_hex(16), host_ms=round((perf_counter() - start)*1000, 3))
+            code, result = 503, _rejection(503, trace)
+        if trace is None:
+            return self._reject(code)
+        if login.revoked.is_set() and code == 200:
+            code, result = 401, _rejection(401, trace)
+        trace = result["meta"]["trace"]
+        api_ms = {a["call_id"]: a["elapsed_ms"] for a in attempts if a.get("attempt")}
+        for event in trace["steps"]:
+            if event.get("call_id") in api_ms:
+                event["api_ms"] = api_ms[event["call_id"]]
+        trace.update(request_id=token_hex(16), host_ms=round((perf_counter() - start) * 1000, 3))
         self._send(code, result)
 
 

@@ -87,7 +87,12 @@ def _observations(trace):
 
 
 @contextmanager
-def query_trace(case_id=None):
+def query_trace(case_id=None, *, include_nested=False):
+    """独立宿主可将授权前后检查与内部一次查询合为同一 Trace。默认各调用独立。"""
+    active = _current.get()
+    if active and active[2]:
+        yield active[0]
+        return
     value = {"query_trace_id": query_id(), "case_id": case_id, "steps": []}
     client = root = None
     with _observations(value) as stack:
@@ -107,7 +112,7 @@ def query_trace(case_id=None):
             except Exception:
                 client = None
                 value["export_status"] = "unavailable"
-        key = _current.set((value, client))
+        key = _current.set((value, client, include_nested))
         parent = _parent.set(None)
         value["started_at"] = _timestamp()
         started = perf_counter()
@@ -159,7 +164,7 @@ def step(name, **fields):
     if not active:
         yield event
         return
-    trace, client = active
+    trace, client, _ = active
     event.update(step_id=uuid4().hex, parent_step_id=_parent.get(), started_at=_timestamp())
     parent = _parent.set(event["step_id"])
     trace["steps"].append(event)
