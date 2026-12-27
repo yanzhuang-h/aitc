@@ -179,7 +179,7 @@ class ExperienceRuntimeTests(unittest.TestCase):
 
     def _run_raw_feedback_day(self, initial_table, minimum_samples=1, road_id="1",
                               resume_after_skip=None, repeat_completed=False, interrupt_publication=False,
-                              missing_road=None):
+                              missing_road=None, lifecycle=None):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             logs = root / "logs_data"
@@ -266,6 +266,8 @@ class ExperienceRuntimeTests(unittest.TestCase):
                 os.environ,
                 environment,
             ):
+                if lifecycle:
+                    return lifecycle(root, source_date, cross_info, start_time)
                 if resume_after_skip:
                     if resume_after_skip == "missing_source":
                         broken_path = extend_dir / "2026-07-24_extend.txt"
@@ -355,6 +357,186 @@ class ExperienceRuntimeTests(unittest.TestCase):
                 if runtime_path.exists() else None
             )
             return report, updated, (versions_dir / "active_manifest.json").exists()
+
+    @staticmethod
+    def _commit_layout(root, at, crosses, *, revoked=(), dedicated=False, publish=True):
+        from app import config_store
+        config = root / "config"
+        for name in config_store.REQUIRED:
+            path = config / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            if name == "lib/cross_info.json":
+                path.write_text(json.dumps(crosses))
+            else:
+                path.write_text("[]" if name == "lib/floating_value.json" else "{}")
+        os.environ.update(AITC_CONFIG_ROOT=str(config), AITC_EXPERIENCE_CROSS_INFO=str(config/"lib/cross_info.json"))
+        with mock.patch.object(config_store.time, "time_ns", return_value=at * 10**9):
+            version = config_store.snapshot(config, root, "isolated_test")
+            if not publish:
+                return version
+            config_store.save_publication(dict(
+                revision=at, controls=None if dedicated else sorted(crosses), dedicated_source=dedicated,
+                revoked=list(revoked), fingerprints={}, schedule_ids={}, zero_ids=[], expires_at=None,
+            ))
+        return config_store.current_id()
+
+    def test_first_full_list_retires_previously_registered_platform_road(self):
+        from app import paths
+        a, b = "1700458", "1700125"
+        initial = {a: {"U": {"10": [0, 42] + [0] * 8}}}
+
+        def exercise(root, day, crosses, start):
+            old = {**crosses, a: {**crosses[b], "jtll_ddbh": {"20": "U", "21": "D"}}}
+            with mock.patch.object(paths, "DATA_ROOT", root):
+                self._commit_layout(root, start-86400, old, publish=False)
+                self._commit_layout(root, start-1800, crosses)
+                report = run_experience_pool_day(day)
+                self.assertTrue(report["table_updated"], report)
+                self.assertEqual(report["revoked_roads"], [a])
+                self.assertEqual(set(json.loads((root/"wwx.json").read_text())), {b})
+                self.assertEqual(json.loads(Path(report["release"]["rollback_version_path"]).read_text()), initial)
+
+        self._run_raw_feedback_day(initial, road_id=b, lifecycle=exercise)
+
+    def test_missing_or_short_online_pointer_cannot_bypass_revocation(self):
+        from app import paths
+        from lib.data_ANS.experience_reader import load_experience_table
+        road = "1700125"
+        initial = {road: {"U": {"10": [0, 42] + [0] * 8}}}
+
+        def exercise(root, day, crosses, start):
+            with mock.patch.object(paths, "DATA_ROOT", root):
+                self._commit_layout(root, start-86400, crosses, publish=False)
+                version = self._commit_layout(root, start-1800, crosses, revoked=[road])
+                pointer = root / "config_versions/active.json"
+                table = root / "wwx.json"
+                before = table.read_bytes()
+                pointer.write_text(json.dumps({"id": version}))
+                for missing in (False, True):
+                    if missing:
+                        pointer.unlink()
+                    self.assertEqual(load_experience_table(road_id=road), {})
+                    result = run_experience_pool_day(day)
+                    self.assertEqual(result["reason"], "unverified_layout_history")
+                    self.assertFalse(result["pool_committed"] or result["table_updated"])
+                    self.assertEqual(table.read_bytes(), before)
+
+        self._run_raw_feedback_day(initial, road_id=road, lifecycle=exercise)
+
+    def test_dedicated_restore_starts_new_epoch_without_enrolling_discovered_roads(self):
+        from app import paths
+        from lib.data_ANS.experience_reader import load_experience_table
+        a, b, extra = "1700125", "1700458", "9900056"
+        initial = {r: {"U": {"10": [0, 42] + [0] * 8}} for r in (a, b)}
+
+        def exercise(root, day, crosses, start):
+            old = {**crosses, b: {**crosses[a], "jtll_ddbh": {"20": "U", "21": "D"}}}
+            new = {**old, extra: {**crosses[a], "jtll_ddbh": {"30": "U", "31": "D"}}}
+            with mock.patch.object(paths, "DATA_ROOT", root):
+                self._commit_layout(root, start-86400, old, dedicated=True)
+                self._commit_layout(root, start-3600, old, dedicated=True, revoked=[a])
+                self.assertEqual(RUNTIME.learning_layout().revoked, {a})
+                self._commit_layout(root, start-1800, new, dedicated=True)
+                scope = RUNTIME.learning_layout()
+                self.assertEqual(scope.revoked, set())
+                self.assertEqual(scope.since_ns[a], (start-1800) * 10**9)
+                self.assertNotIn(b, scope.since_ns)
+                self.assertEqual(load_experience_table(road_id=a), {})
+                result = run_experience_pool_day(day)
+                self.assertTrue(result["table_updated"], result)
+                self.assertEqual(result["pool_collection_road_ids"], [a])
+                self.assertEqual(result["table_update_road_ids"], [a])
+                table = load_experience_table()
+                self.assertEqual(set(table), {a, b})
+                self.assertEqual(table[b], initial[b])
+                self.assertNotEqual(table[a], initial[a])
+
+        self._run_raw_feedback_day(initial, road_id=a, lifecycle=exercise)
+
+    def test_damaged_history_keeps_active_table_even_after_cache_hit(self):
+        from app import paths
+        road = "1700125"
+        initial = {road: {"U": {"10": [0, 42] + [0] * 8}}}
+
+        def exercise(root, day, crosses, start):
+            with mock.patch.object(paths, "DATA_ROOT", root):
+                self._commit_layout(root, start-86400, crosses, dedicated=True)
+                prior = self._commit_layout(root, start-3600, crosses, dedicated=True, revoked=[road])
+                self._commit_layout(root, start-1800, crosses, dedicated=True)
+                self.assertFalse(RUNTIME.learning_layout().invalid)
+                table = root / "wwx.json"
+                before = table.read_bytes()
+                (root / "config_versions" / prior / "manifest.json").write_text("{}")
+                result = run_experience_pool_day(day)
+                self.assertEqual(result["reason"], "unverified_layout_history")
+                self.assertFalse(result["pool_committed"] or result["table_updated"])
+                self.assertEqual(table.read_bytes(), before)
+                self.assertFalse((root / "pool_state/online_experience_samples.json").exists())
+
+        self._run_raw_feedback_day(initial, road_id=road, lifecycle=exercise)
+
+    def test_revocation_validates_old_row_and_allows_other_road_to_publish(self):
+        from app import paths
+        from lib.data_ANS.experience_reader import load_experience_table
+        a, b = "1700458", "1700125"
+        initial = {a: {"U": {"10": [0, 42] + [0] * 8}}}
+
+        def exercise(root, day, crosses, start):
+            old = {**crosses, a: {**crosses[b], "jtll_ddbh": {"20": "U", "21": "D"}}}
+            with mock.patch.object(paths, "DATA_ROOT", root):
+                self._commit_layout(root, start-86400, old)
+                self._commit_layout(root, start-1800, crosses, revoked=[a])
+                self.assertEqual(load_experience_table(road_id=a), {})
+                result = run_experience_pool_day(day)
+                self.assertTrue(result["table_updated"], result)
+                self.assertEqual(result["isolated_experience_roads"], [a])
+                self.assertEqual(set(json.loads((root/"wwx.json").read_text())), {b})
+                rollback = Path(result["release"]["rollback_version_path"])
+                self.assertEqual(json.loads(rollback.read_text()), initial)
+                self._commit_layout(root, start-900, {**crosses, a: {**old[a], "LaneNo": {"U":{"2":"1B"}}}})
+                # 即使人为切回旧版文件，也不能在重登后把旧经验用于新车道。
+                self.assertEqual(load_experience_table(road_id=a, online_path=rollback), {})
+                self.assertIn(b, load_experience_table(road_id=b))
+
+        self._run_raw_feedback_day(initial, road_id=b, lifecycle=exercise)
+
+    def test_only_post_rebinding_windows_count_toward_threshold(self):
+        from app import paths
+        road = "1700125"
+        initial = {road: {"U": {"10": [0, 42] + [0] * 8}}}
+
+        def exercise(root, day, crosses, start):
+            old = {road: {**crosses[road], "LaneNo": {"U":{"2":"1B"}}}}
+            with mock.patch.object(paths, "DATA_ROOT", root):
+                self._commit_layout(root, start-86400, old)
+                self._commit_layout(root, start-30, crosses)
+                result = run_experience_pool_day(day)
+                self.assertFalse(result["pool_committed"])
+                self.assertEqual(json.loads((root/"wwx.json").read_text()), initial)
+                report = json.loads(Path(result["artifacts"]["normalization_report"]).read_text())
+                counts = report["crosses"][road]["summary"]
+                self.assertGreater(counts["prior_layout"], 0)
+                self.assertGreater(counts["layout_boundary"], 0)
+
+        self._run_raw_feedback_day(initial, road_id=road, lifecycle=exercise)
+
+        def threshold(root, day, crosses, start):
+            old = {road: {**crosses[road], "LaneNo": {"U":{"2":"1B"}}}}
+            with mock.patch.object(paths, "DATA_ROOT", root):
+                self._commit_layout(root, start-86400, old)
+                self._commit_layout(root, start-1800, crosses)
+                pool = root / "pool_state/online_experience_samples.json"
+                pool.parent.mkdir()
+                pool.write_text(json.dumps({"roads": {road: {"U": {"10": {
+                    "1": [{"flow": 88, "window_start": start-86400, "date": "2026-07-23"}]
+                }}}}}))
+                result = run_experience_pool_day(day)
+                self.assertTrue(result["pool_committed"])
+                self.assertFalse(result["table_updated"])
+                self.assertEqual(len(json.loads(pool.read_text())["roads"][road]["U"]["10"]["1"]), 2)
+                self.assertEqual(result["pool_summary"]["days"]["2026-07-24"]["status"],
+                                 "pool_updated_threshold_not_met")
+        self._run_raw_feedback_day(initial, minimum_samples=2, road_id=road, lifecycle=threshold)
 
     def test_daily_job_runs_raw_data_to_versioned_table_update(self):
         initial = {

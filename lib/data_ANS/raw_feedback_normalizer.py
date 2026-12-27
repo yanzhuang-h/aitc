@@ -601,6 +601,7 @@ def normalize_raw_feedback(
     *,
     input_rows=None,
     periods_by_road=None,
+    layout_since_ns=None,
 ):
     """Return conservative feedback observations from one aligned time range."""
     if target_cross_ids is None:
@@ -674,7 +675,7 @@ def normalize_raw_feedback(
             periods = timetable_periods(cross_id) if include_boundary_cycle else ()
         else:
             periods = periods_by_road[cross_id]
-        # 同一天同一路口的车道规则固定，不必逐窗口重复解析。
+        # 只为当前有效布局生成新经验，旧段与跨界窗口保留取证位置。
         movement_lanes = {
             movement: _movement_lane_configuration(cross_config, movement) for movement in DIRECTIONS
         }
@@ -698,6 +699,16 @@ def normalize_raw_feedback(
         else:
             for window_start in report["full_window_starts"]:
                 window_end = window_start + WINDOW_SECONDS - 1
+                cutoff = (layout_since_ns or {}).get(cross_id)
+                if cutoff and centered_observation_bounds(window_start, window_end)[0] * 10**9 < cutoff:
+                    reason = ("prior_layout" if (window_end + 1) * 10**9 <= cutoff
+                              else "layout_boundary")
+                    cross_summary[reason] += 1
+                    cross_report["windows"].append({
+                        "window_start": window_start, "window_end": window_end,
+                        "excluded": reason, "layout_since_ns": cutoff,
+                    })
+                    continue
                 window_patterns = observation_patterns(
                     patterns, cross_config.get("phase", {}), periods,
                     *centered_observation_bounds(window_start, window_end),

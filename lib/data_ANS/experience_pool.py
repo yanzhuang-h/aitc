@@ -595,6 +595,7 @@ class ExperiencePool:
         min_sample_count=DEFAULT_POOL_MIN_SAMPLE_COUNT,
         selection_method=DEFAULT_POOL_SELECTION_METHOD,
         cluster_fraction=DEFAULT_DENSE_CLUSTER_FRACTION,
+        layout_since_ns=None,
     ):
         """Build Table 2 only for lane cells changed by this source day.
 
@@ -632,6 +633,13 @@ class ExperiencePool:
                 .get(green_time, {})
                 .get(str(lane_index), [])
             )
+            since = (layout_since_ns or {}).get(road_id)
+            if since:
+                # 保留旧样本和原始来源 ID，只有新布局下完整可归属的窗口可用于达标。
+                from lib.data_ANS.cycle_quality import WINDOW_SECONDS, centered_observation_bounds
+                records = [r for r in records if r.get("window_start") is not None and
+                           centered_observation_bounds(r["window_start"], r["window_start"] + WINDOW_SECONDS - 1)[0]
+                           * 10**9 >= since]
             values = [int(record["flow"]) for record in records]
             dates = sorted(
                 {
@@ -1209,6 +1217,7 @@ def run_daily_pool_update(
     cluster_fraction=DEFAULT_DENSE_CLUSTER_FRACTION,
     new_point_road_ids=None,
     *, before_commit=None, active_seeded_point_lane_masks=None,
+    layout_since_ns=None, reset_roads=(),
 ):
     candidate_samples = _load_json(candidate_samples_path)
     if not candidate_samples:
@@ -1263,6 +1272,17 @@ def run_daily_pool_update(
 
     lane_masks = full_pool._state.setdefault("seeded_point_lane_masks", {})
     initial_masks = lane_masks.copy()
+    reset = set(reset_roads).intersection(current_table)
+    if recovered_publication:
+        pending = full_pool._state.get("layout_since_ns", {})
+        reset = {r for r in reset if pending.get(r) != (layout_since_ns or {}).get(r)}
+    if reset:
+        current_table = {r: data for r, data in current_table.items() if r not in reset}
+        for key in initial_masks:
+            if key.split("/", 1)[0] in reset:
+                del lane_masks[key]
+    if layout_since_ns:
+        full_pool._state["layout_since_ns"] = layout_since_ns
     daily_reports = {}
     total_accumulation = Counter()
     total_blend = Counter()
@@ -1317,6 +1337,7 @@ def run_daily_pool_update(
         selected_table, eligible_lane_masks, compression_report = (
             full_pool.compress_eligible_lane_updates(
                 updated_lane_keys=updated_lane_keys,
+                layout_since_ns=layout_since_ns,
                 percentile=percentile,
                 min_sample_count=min_sample_count,
                 selection_method=selection_method,
@@ -1370,6 +1391,12 @@ def run_daily_pool_update(
         full_pool.record_daily_run(data_day, daily_report)
         processed_source_dates.add(data_day)
 
+    if reset and not current_table:
+        # 禁止发布空表。唯一存量口被撤回时，读取端仍隔离旧行，等待新点达标。
+        current_table = initial_active_table
+        lane_masks = full_pool._state["seeded_point_lane_masks"] = initial_masks
+        reset.clear()
+        recovered_publication = False
     full_pool.set_rolling_table(
         current_table,
         last_update_dates=sorted(candidates_by_date),
@@ -1403,7 +1430,7 @@ def run_daily_pool_update(
             None if update_road_ids is None else sorted(update_road_ids)
         ),
         "authoritative_old_table": bool(authoritative_old_table),
-        "publication_recovery_required": bool(recovered_publication),
+        "publication_recovery_required": bool(recovered_publication or reset),
         "seeded_point_lane_masks": lane_masks,
         "lane_masks_changed": lane_masks != initial_masks,
         "accumulation": dict(total_accumulation),

@@ -48,14 +48,11 @@ def _optional_table(path, *, missing_ok=True):
         return {}
 
 
-def published_lane_masks(path, online):
+def _matching_manifest(path, online):
     """表和清单可能先后替换。只接受与本次取到的表一致的发布记录。"""
     try:
         manifest = load_json_cached(ExperienceReleaseSettings().active_manifest_path)
     except (OSError, ValueError, TypeError):
-        return {}
-    masks = manifest.get("seeded_point_lane_masks")
-    if not masks or not isinstance(masks, dict):
         return {}
     with _CACHE_LOCK:
         entry = _JSON_CACHE.get(Path(path).resolve())
@@ -65,7 +62,12 @@ def published_lane_masks(path, online):
             entry["sha256"] = _canonical_hash(online)
         if entry["sha256"] != manifest.get("active_sha256"):
             return {}
-    return masks
+    return manifest
+
+
+def published_lane_masks(path, online):
+    masks = _matching_manifest(path, online).get("seeded_point_lane_masks")
+    return masks if isinstance(masks, dict) else {}
 
 
 def load_experience_table(*, offline_path=None, online_path=None, road_id=None,
@@ -82,9 +84,19 @@ def load_experience_table(*, offline_path=None, online_path=None, road_id=None,
         online_path,
         missing_ok=offline_path is not None or (road_id is not None and uses_platform_phase_timing(road_id)),
     ) if include_online else {})
+    # 撤销或同号换绑在 T+1 发布前同样生效，禁止借旧车道的经验。
+    hidden = set()
+    if online and os.getenv("AITC_CONFIG_ROOT"):
+        from lib.data_ANS.experience_layout import learning_layout
+        layout = learning_layout()
+        if layout.invalid:
+            hidden = online.keys()
+        elif layout.since_ns and (road_id is None or road_id in layout.since_ns):
+            manifest = _matching_manifest(online_path, online)
+            hidden = layout.stale(manifest, manifest.get("active_sha256"))
     if lane_masks_out is not None:
         lane_masks_out.clear()
-        if uses_lane_coverage(road_id) and road_id in online:
+        if uses_lane_coverage(road_id) and road_id in online and road_id not in hidden:
             masks = published_lane_masks(online_path, online)
             for direction, points in online[road_id].items():
                 for seconds in points:
@@ -101,8 +113,8 @@ def load_experience_table(*, offline_path=None, online_path=None, road_id=None,
     result = {}
     for road in roads:
         base = {} if uses_platform_phase_timing(road) else offline.get(road, {})
-        live = online.get(road, {})
-        if road not in online and not base:
+        live = {} if road in hidden else online.get(road, {})
+        if (road not in online or road in hidden) and not base:
             continue
         result[road] = {}
         for direction in base.keys() | live.keys():

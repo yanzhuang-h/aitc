@@ -23,6 +23,7 @@ from lib.platform_flow_coverage import sensor_layout_digest
 from lib.platform_timetable import leading_zero, timetable_periods
 from lib.data_ANS.cycle_quality import WINDOW_SECONDS
 from lib.data_ANS.lane_policy import LANE_POLICY_VERSION
+from lib.data_ANS.experience_layout import Layout, learning_layout
 from lib.data_ANS.experience_inputs import daily_inputs, changed_archives, source_day_signature
 
 from lib.data_ANS.experience_pool import (
@@ -250,6 +251,7 @@ class _LearningInputs:
     crosses: dict
     periods: dict
     digests: dict
+    layout: Layout
 
 
 def _observation_signature(period):
@@ -261,13 +263,14 @@ def _observation_signature(period):
     return original
 
 
-def _learning_inputs(roads):
+def _learning_inputs(roads, *, verify=False):
     """固定该日采样使用的配置。绿时上下限不参与灯态识别，不因它们变化重算。"""
     path = _configured_path("AITC_EXPERIENCE_CROSS_INFO", CROSS_INFO_PATH)
     crosses = _load_json(str(path), default={})
     periods, digests = {}, {}
+    layout = learning_layout(verify=verify)
     for road in roads:
-        if road not in crosses:
+        if road not in crosses or road in layout.revoked:
             continue
         platform = supports_online_experience_growth(road)
         periods[road] = timetable_periods(road) if platform else ()
@@ -275,7 +278,9 @@ def _learning_inputs(roads):
             LANE_POLICY_VERSION, sensor_layout_digest(crosses[road]), platform,
             [_observation_signature(p) for p in periods[road]],
         ])
-    return _LearningInputs(path, crosses, periods, digests)
+        if road in layout.since_ns:
+            digests[road] = _canonical_hash([digests[road], layout.since_ns[road]])
+    return _LearningInputs(path, crosses, periods, digests, layout)
 
 
 def _learning_coverage(normalized, candidates):
@@ -309,6 +314,7 @@ def _learning_coverage(normalized, candidates):
             status = "no_qualified_samples"
         coverage[road] = {
             "status": status, "missing_lane_directions": missing,
+            **{k: tallies[k] for k in ("prior_layout", "layout_boundary") if k in tallies},
             "stable_windows": stable, "observations": observed, "candidate_count": count,
             "accepted_flow": flow.get("accepted", 0), "invalid_lane": flow.get("invalid_lane", 0),
         }
@@ -339,8 +345,10 @@ def _existing_terminal_manifest(paths, *, target_road_ids=(), inputs=None):
         if not saved or saved != source_day_signature(paths):
             return None
         inputs = inputs or _learning_inputs(target_road_ids)
+        if not inputs.layout.matches(inputs.crosses):
+            return None
         configured = set(inputs.digests)
-        missing = set(target_road_ids) - configured
+        missing = set(target_road_ids) - configured - inputs.layout.revoked
         if (not checked_roads.issuperset(configured)
                 or missing != set(target_road_ids).intersection(manifest.get("missing_crosses", []))):
             return None
@@ -365,7 +373,7 @@ def _run_experience_pool_day_unlocked(
 ):
     """按来源日积累经验，更新达到发布条件的运行表。"""
     requested_roads = _configured_roads()
-    inputs = _learning_inputs(requested_roads)
+    inputs = _learning_inputs(requested_roads, verify=True)
     if not recheck:
         terminal = _existing_terminal_manifest(paths, target_road_ids=requested_roads, inputs=inputs)
         if terminal is not None:
@@ -396,7 +404,11 @@ def _run_experience_pool_day_unlocked(
         if queue["bytes"] < old_queue["bytes"]:
             return {**waiting, "incomplete": ["queue"]}
     cross_info_path, cross_info = inputs.path, inputs.crosses
-    missing_crosses = sorted(set(requested_roads) - cross_info.keys())
+    layout = inputs.layout
+    if not layout.matches(cross_info):
+        return {**waiting, "status": "waiting_stable_learning_configuration",
+                "reason": "unverified_layout_history"}
+    missing_crosses = sorted(set(requested_roads) - cross_info.keys() - layout.revoked)
     target_roads = list(inputs.digests)
 
     rebuild_required_roads = []
@@ -419,6 +431,10 @@ def _run_experience_pool_day_unlocked(
         "learning_input_sha256": inputs.digests,
         "source_day_input": signature,
     }
+    if layout.revoked:
+        base_report["revoked_roads"] = sorted(layout.revoked)
+    if layout.since_ns:
+        base_report["layout_since_ns"] = layout.since_ns
     if previous_source and previous_source != signature:
         base_report["source_day_changed"] = [k for k, v in signature.items() if previous_source.get(k) != v]
     if missing_crosses:
@@ -440,9 +456,11 @@ def _run_experience_pool_day_unlocked(
 
     active_table = _load_json(str(runtime_path), default={})
     update_roads = _configured_update_roads().intersection(target_roads)
+    # 缺配置本身不能证明撤销。旧表只允许已正式撤销的旧行使用可校验的历史布局。
+    archived = {r: layout.historical[r] for r in layout.revoked if r in layout.historical}
     active_validation = validate_experience_table(
         active_table,
-        cross_info,
+        {**archived, **cross_info},
         allow_legacy_records=True,
     )
     # 首次启动允许空字典进入原始数据积累；非空损坏表仍拒绝处理。
@@ -486,6 +504,7 @@ def _run_experience_pool_day_unlocked(
             target_cross_ids=target_roads,
             input_rows=input_rows,
             periods_by_road=inputs.periods,
+            layout_since_ns=layout.since_ns,
         )
     except OSError:
         if any(entry["status"] == "unreadable" for entry in next_day_report.values()):
@@ -512,7 +531,12 @@ def _run_experience_pool_day_unlocked(
         for road in affected:
             processed_sources.pop(road, None)
     # 扫描大文件期间若映射或有效阶段链被替换，留待下次按一致配置处理。
-    if _learning_inputs(requested_roads).digests != inputs.digests:
+    def stable_layout():
+        current = _learning_inputs(requested_roads)
+        return (current.digests == inputs.digests and current.layout == layout
+                and current.layout.matches(current.crosses))
+
+    if not stable_layout():
         return {**waiting, "status": "waiting_stable_learning_configuration"}
     for kind, item in next_day_report.items():
         old = previous_inputs.get(kind, {})
@@ -612,7 +636,7 @@ def _run_experience_pool_day_unlocked(
     def verify_inputs():
         if source_day_signature(paths) != signature:
             raise _LearningInputChanged("waiting_complete_source_pair")
-        if _learning_inputs(requested_roads).digests != inputs.digests:
+        if not stable_layout():
             raise _LearningInputChanged("waiting_stable_learning_configuration")
 
     # 池和滚动表以 replace 写入。锁内保留旧文件硬链接，复核失败时恢复，
@@ -628,9 +652,14 @@ def _run_experience_pool_day_unlocked(
         try:
             release_settings = release_settings or ExperienceReleaseSettings()
             manifest = _load_json(str(release_settings.active_manifest_path), default={})
+            table_hash = _canonical_hash(active_table)
             active_masks = (manifest.get("seeded_point_lane_masks")
-                            if manifest.get("active_sha256") == _canonical_hash(active_table) else None)
+                            if manifest.get("active_sha256") == table_hash else None)
+            stale = layout.stale(manifest, table_hash)
+            if stale.intersection(active_table):
+                base_report["isolated_experience_roads"] = sorted(stale.intersection(active_table))
             updated_table, pool_report = run_daily_pool_update(
+                layout_since_ns=layout.since_ns, reset_roads=stale,
                 before_commit=verify_inputs,
                 active_seeded_point_lane_masks=active_masks,
                 candidate_samples_path=str(paths["candidates"]),
@@ -667,6 +696,7 @@ def _run_experience_pool_day_unlocked(
                     allow_legacy_records=True,
                     require_manifest=True,
                     source_metadata={
+                        **({"layout_since_ns": layout.since_ns} if layout.since_ns else {}),
                         "source_date": source_date_text,
                         "candidate_count": candidate_count,
                         "minimum_sample_count": minimum_samples,

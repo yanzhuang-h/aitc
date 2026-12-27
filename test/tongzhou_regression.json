@@ -1,5 +1,5 @@
 {"schema": 1, "seed_sha256": "8c5f081d392b32ad6eea1e8a264f1d7a804590166f925be49f487a1cf3e3f9c0",
- "review": {"ids": ["QA01", "REG05"], "reason": "离线比较不导入本机运行配置。独立平台标识、同号路口与北京静态分组分开，覆盖无宿主数据根目录。", "base": "22afe549a1fb8f7ed6778979d3fac2a14010a646"},
+ "review": {"ids": ["LRN03"], "reason": "正式撤销口与现役口分开验证，重登不复用变更前的经验。", "base": "8c421199956d707d33d9f5016ab4ad58d88289b8"},
  "scenarios": {
 
   "REG01": {
@@ -314,6 +314,12 @@
     "expected": "活动配置与旧数据有独立生命周期。撤销 A 不应让健康 B 永久失去学习。保留活动表校验、可恢复历史和变更前证据。",
     "pending": "A 有历史经验后正式撤销并移出配置，B 仍有合格样本。A 同号换布局重登，旧经验不得静默套用。跨变更学习按有效区间处理，无法证明的窗口排除并说明。",
     "required": {
+      "LRN03.06": {"test": "lib/data_ANS/tests/test_experience_runtime.py:ExperienceRuntimeTests.test_revocation_validates_old_row_and_allows_other_road_to_publish", "kind": "synthetic"},
+      "LRN03.07": {"test": "lib/data_ANS/tests/test_experience_runtime.py:ExperienceRuntimeTests.test_only_post_rebinding_windows_count_toward_threshold", "kind": "synthetic"},
+      "LRN03.08": {"test": "lib/data_ANS/tests/test_experience_runtime.py:ExperienceRuntimeTests.test_dedicated_restore_starts_new_epoch_without_enrolling_discovered_roads", "kind": "synthetic"},
+      "LRN03.09": {"test": "lib/data_ANS/tests/test_experience_runtime.py:ExperienceRuntimeTests.test_damaged_history_keeps_active_table_even_after_cache_hit", "kind": "synthetic"},
+      "LRN03.10": {"test": "lib/data_ANS/tests/test_experience_runtime.py:ExperienceRuntimeTests.test_first_full_list_retires_previously_registered_platform_road", "kind": "synthetic"},
+      "LRN03.11": {"test": "lib/data_ANS/tests/test_experience_runtime.py:ExperienceRuntimeTests.test_missing_or_short_online_pointer_cannot_bypass_revocation", "kind": "synthetic"},
       "LRN03.01": {"test": "lib/data_ANS/tests/test_experience_runtime.py:ExperienceRuntimeTests.test_invalid_nonempty_or_wrong_type_table_still_blocks_learning", "kind": "synthetic"},
       "LRN03.02": {"test": "lib/data_ANS/tests/test_experience_runtime.py:ExperienceRuntimeTests.test_daily_job_runs_raw_data_to_versioned_table_update", "kind": "synthetic"},
       "LRN03.03": {"test": "lib/data_ANS/tests/test_experience_release.py:ExperienceReleaseTests.test_runtime_compatibility_keeps_legacy_records_as_warnings", "kind": "synthetic"},
