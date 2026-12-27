@@ -107,28 +107,23 @@ def _old_files(src):
 
 
 def install(root, src, sha, wheels, *, previous=False):
-    src = src.resolve()
-    dst = root / "versions" / sha
-    dst.mkdir(parents=True)
-    manifest = src / "requirements/agent-files.txt"
-    legacy = previous and not manifest.exists()
-    files = list(_old_files(src)) if legacy else manifest.read_text().splitlines()
-    assert files and len(files) == len(set(files))
-    size = 0
-    for rel in files:
-        source = src / rel
-        if (not rel or Path(rel).is_absolute() or ".." in Path(rel).parts
-                or source.resolve() != source or not source.is_file()):
-            raise ValueError("安装文件必须是源码导出内的普通文件")
-        (dst / rel).parent.mkdir(exist_ok=True, parents=True)
-        shutil.copyfile(source, dst / rel)
-        size += source.stat().st_size
-    print(json.dumps(dict(version=sha[:8], legacy=legacy, source_files=len(files), source_bytes=size)), flush=True)
-    subprocess.run([sys.executable, "-m", "venv", dst / ".venv"], check=True)
-    pip = [dst / ".venv/bin/python", "-I", "-m", "pip", "--isolated", "--disable-pip-version-check"]
-    subprocess.run(pip + ["install", "-q", "--no-index", "--find-links", wheels, "--only-binary=:all:",
-                          "-r", src / "requirements/agent.txt"], check=True)
-    subprocess.run(pip + ["check"], check=True)
+    from requirements import install_agent
+
+    src = Path(src).resolve()
+    legacy = previous and not (src / "requirements/agent-files.txt").exists()
+    if legacy:
+        # 只有旧版验收需要清单出现之前的文件范围。入口不提供宽松安装开关。
+        dst = install_agent._prepare(root, src, sha, wheels, _old_files(src))
+    else:
+        dst = install_agent.install(root, src, sha, wheels)
+    _inspect(root, dst, legacy)
+    return dst
+
+
+def _inspect(root, dst, legacy):
+    files = json.loads((dst / ".agent-install.json").read_text())["files"]
+    size = sum((dst / name).stat().st_size for name in files)
+    print(json.dumps(dict(version=dst.name[:8], legacy=legacy, source_files=len(files), source_bytes=size)), flush=True)
     if not legacy:
         # 只从独立安装目录导入，禁止源码、用户 site 或同名第三方包兜底。
         probe = """
@@ -150,32 +145,46 @@ for name in ("intersection_result_config.json", "phase_check.py", "Lambdas.py", 
 """
         subprocess.run([dst / ".venv/bin/python", "-B", "-s", "-E", "-c", probe],
                        cwd=dst, env=dict(PATH=os.defpath, HOME=str(root)), check=True, timeout=30)
-    return dst
 
 
 def agent(root, sha, base, previous, wheels):
-    for name in ("private", "sessions", "logs"):
-        (root / name).mkdir(mode=0o700, parents=True)
+    def select(*args, fails=False):
+        cmd = [sys.executable, "-B", "-I", "requirements/install_agent.py", root, *args]
+        run = subprocess.run(cmd, env=dict(PATH=os.defpath, HOME=str(root)), timeout=180,
+                             stderr=subprocess.PIPE if fails else None)
+        if fails:
+            # pip 各版本对空离线目录的错误文案不同。核对失败、旧链接和随后的同版本重试。
+            assert run.returncode > 0
+        else:
+            run.check_returncode()
+
     current = root / "current"
     before = install(root, Path(base), previous, wheels, previous=True)
-    after = install(root, Path.cwd(), sha, wheels)
-    current.symlink_to(before)
-    config = root / "private/ports.json"
-    config.write_text(json.dumps(dict(port=18096, bridge=18095)))
-    ports = json.loads(config.read_text())
+    select("--activate", previous)
+    with TemporaryDirectory() as empty:
+        select("--install", sha, "--wheels", empty, fails=True)
+        assert current.resolve() == before and not (root / "versions" / sha).exists()
+    select("--install", sha, "--wheels", wheels)
+    after = root / "versions" / sha
+    assert current.resolve() == after
+    _inspect(root, after, False)
     secret = token_hex(32)
-    with live_core(secret, ports["bridge"]) as (core, port, _):
+    with live_core(secret, 18095) as (core, port, _):
         for index, dst in enumerate((after, before)):
-            link = root / "next"
-            link.symlink_to(dst)
-            link.replace(current)
+            if index:
+                select("--activate", previous)
             assert current.resolve() == dst
+            config = root / "private" / (dst.name + ".json")
+            with config.open("x") as file:
+                json.dump(dict(port=18096, bridge=port), file)
+            ports = json.loads(config.read_text())
             token = token_hex(32)
             env = dict(HOME=str(root), PATH=os.defpath, AITC_AGENT_SESSION_KEY=token, AITC_CORE_READ_KEY=secret)
             memory = root / "sessions" / (dst.name + ".db")
-            cmd = [current / ".venv/bin/python", "-B", "-s", "-E", "-m", "agents.plan_cli", "--core-port", str(port),
+            cmd = [current / ".venv/bin/python", "-B", "-s", "-E", "-m", "agents.plan_cli", "--core-port", str(ports["bridge"]),
                    "--port", str(ports["port"]), "--memory", memory]
-            with (root / "logs" / (dst.name + ".log")).open("w") as log:
+            logfile = root / "logs" / (dst.name + ".log")
+            with logfile.open("a") as log:
                 process = subprocess.Popen(cmd, cwd=current, env=env, stdout=log, stderr=log)
                 try:
                     def ready():
@@ -217,6 +226,11 @@ def agent(root, sha, base, previous, wheels):
             assert core(2 * index + 1)["batch_id"] != row["batch_id"]
             core("rotate")
             print(json.dumps(dict(version=dst.name[:8], stopped=True, next_core_cycle_received=True)))
+            if index == 0:
+                keep = {path: path.read_bytes() for path in (config, memory, logfile)}
+                select("--install", sha, "--wheels", wheels)
+                assert current.resolve() == after and all(path.read_bytes() == raw for path, raw in keep.items())
+                print(json.dumps(dict(install_failed_kept_old=True, repeat_preserved_private=True)))
 
 
 if __name__ == "__main__":

@@ -106,10 +106,10 @@ class PlanCliTests(unittest.TestCase):
         return server
 
     @contextmanager
-    def cli(self, target=None, *, schema=False):
+    def cli(self, target=None, *, schema=False, memory=None):
         with TemporaryDirectory() as root:
             args = [sys.executable, "-B", "-m", "agents.plan_cli", "--core-port", str(self.bridge.port),
-                    "--port", "0", "--memory", str(Path(root) / "memory.db")]
+                    "--port", "0", "--memory", str(memory or Path(root) / "memory.db")]
             env = dict(HOME=root, PATH=os.defpath, LANG="C.UTF-8", AITC_AGENT_SESSION_KEY=self.login,
                        AITC_CORE_READ_KEY=self.core, http_proxy=self.b.base, OPENBLAS_NUM_THREADS="1")
             if target:
@@ -206,6 +206,21 @@ class PlanCliTests(unittest.TestCase):
                 self.assertEqual(answer["meta"]["trace"]["model_usage"]["calls"], 0)
                 self.read.assert_called_once_with(ROAD)
                 self.assertEqual(len(target.rows), 1)
+
+    def test_restart_keeps_session_db_but_invalidates_unconfirmed_access(self):
+        with TemporaryDirectory() as root:
+            path = Path(root) / "private.db"
+            with self.cli(self.a, memory=path):
+                plan, _ = self.check_call(self.a, "normal")
+            self.assertTrue(path.is_file())
+            # 相同 CLI、登录令牌、Core、SQLite。重启后旧计划仍须失效。
+            with self.cli(self.a, memory=path):
+                stale = self.post(_decision(plan))
+                self.assertEqual(stale["meta"]["memory"]["state"], "not_found")
+                self.assertEqual(len(self.a.rows), 1)
+                self.read.assert_not_called()
+                self.assertEqual(self.post(DIRECT)["data"], PUBLISHED)
+                self.read.assert_called_once_with(ROAD)
 
     def test_lost_core_returns_unavailable_instead_of_cached_plan(self):
         with self.cli():

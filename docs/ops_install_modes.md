@@ -14,7 +14,7 @@
 ```bash
 umask 077
 lab=$(mktemp -d)
-for mode in core core-mcp agent full; do
+for mode in core core-mcp full; do
   req="requirements/$mode.txt"
   if [ "$mode" = full ]; then req=requirements.txt; fi
   python3.11 -m venv "$lab/$mode" || break
@@ -29,13 +29,16 @@ done
 
 旧入口 `agents.plan_cli` 经 `plan_bridge`、`plan_service` 和 Harness 导入 `observation_queries` 和 `round_diagnosis` 以复用参数和答复。这也加载本地归档与结果仓。`datahub/__init__.py` 会加载 `datahub.config`，接着加载 `phase_check`、`Lambdas` 和路口安全基准。因此旧演练复制了大批业务文件。
 
-新安装逐项读取 [源码清单](../requirements/agent-files.txt)。请在没有用户包或业务源码的独立环境中运行，避免同名包覆盖。仅隔离演练使用下列命令，从核对过提交的干净导出创建新目录。
+新安装逐项读取 [源码清单](../requirements/agent-files.txt)。在非特权、只有回环网卡的临时环境，从干净 Git 导出目录执行。先在外部核对导出版本的 40 位 `sha`，准备匹配的本机离线轮子目录 `wheels`。下面只操作独立临时根，模拟 `/srv/aitc-agent/`。
 
 ```bash
-mapfile -t agent_files < requirements/agent-files.txt
-mkdir "$lab/agent-src" &&
-  cp --parents --target-directory="$lab/agent-src" -- "${agent_files[@]}"
+umask 077
+root="${lab:?}/srv/aitc-agent"
+agent_install=(python3.11 -I requirements/install_agent.py "$root")
+"${agent_install[@]}" --install "$sha" --wheels "$wheels"
 ```
+
+安装器在 `versions/$sha/` 建立专属 `.venv`，校验源码指纹、依赖和入口后原子切换 `current`，不启动进程。环境安装失败保留原链接。重复安装同版时复核原目录，文件或依赖清单冲突会拒绝替换。断电等留下未完成目录时请保留原件，换干净临时根重试。版本凭据由宿主注入，安装器只建立私有目录，不读写宿主的 `private/$sha.json`、`sessions/$sha.db` 或 `logs/$sha.log`。
 
 | 保留文件 | 用途 |
 |---|---|
@@ -73,10 +76,15 @@ session_key=$(python3.11 -c 'import secrets;print(secrets.token_hex(32))')
 AITC_CORE_READ_KEY="$read_key" env "${core_env[@]}" "$lab/core-mcp/bin/python" \
   -m runtime.plan_core --port 18095 --road 1700452 --name 演示路口 &
 core_pid=$!
-(cd "$lab/agent-src" && AITC_CORE_READ_KEY="$read_key" AITC_AGENT_SESSION_KEY="$session_key" \
-  exec "$lab/agent/bin/python" -s -E -m agents.plan_cli --core-port 18095 --port 18096 \
-  --memory "$lab/sessions.db") &
-agent_pid=$!
+start_readonly_agent() {
+  v=$(readlink -e "$root/current") || return
+  tag=$(basename "$v")
+  (cd "$v" && AITC_CORE_READ_KEY="$read_key" AITC_AGENT_SESSION_KEY="$session_key" \
+    exec .venv/bin/python -B -s -E -m agents.plan_cli --core-port 18095 --port 18096 \
+    --memory "$root/sessions/$tag.db") >>"$root/logs/$tag.log" 2>&1 &
+  agent_pid=$!
+}
+start_readonly_agent
 # 两个进程就绪后
 kill -0 "$core_pid" && kill -0 "$agent_pid"
 curl --noproxy '*' -fsS http://127.0.0.1:8088/health
@@ -110,14 +118,22 @@ python -B -m test.test_plan_cli_model
 python -B -m test.test_plan_bridge LivePlanTests.test_only_the_confirming_login_reads_the_batch_current_at_confirmation
 ```
 
-## 撤回适配器并回到原整包模式
+## 停用与回退
 
-先从受信后端撤去试点访问并拒绝新请求。嵌入式宿主可用 `PlanBridge.revoke` 撤销指定授权。CLI 不开外部管理接口，不能靠修改环境变量即时撤销已运行进程的授权。只停止本次 Agent，检查 Core 继续收数及下一批回送。以下最后一段切换 Core **仅用于临时隔离实例**，实际 Core 变更需另约维护窗口，不能与停 Agent 绑定。
+在受信后端撤销试点登录并停止新请求。宿主持有桥时可用 `PlanBridge.revoke` 撤销指定授权。CLI 不开放网络管理接口，修改环境变量不能即时撤权。只停本次启动的 Agent，并对 Core 另核实下一批收数、入仓、许可与隔离端收帧。
 
 ```bash
-kill -TERM "$agent_pid" && wait "$agent_pid"
+test "$(readlink -e "/proc/$agent_pid/cwd")" = "$v" && kill -TERM "$agent_pid" && wait "$agent_pid"
 curl --noproxy '*' -fsS http://127.0.0.1:8088/health
 ```
+
+回退只选择已有完整安装记录的版本。使用原来的 shell，在关闭旧进程、重新获得独立授权后执行。复用对应版本的私有会话库，重启前的确认无效，需重新提问。随后重做健康与授权直查。早期手工复制的目录无安装记录，仅在演练夹具中用对应版本干净导出重建，不能仅改目录名切换。
+
+```bash
+"${agent_install[@]}" --activate "$old_sha" && start_readonly_agent
+```
+
+`tools/release.py` 保留 `agents.plan_cli` 的入口包装及两份运行时 Markdown，动态导入的 Agent 模块随 `agents/` 收集。独立安装器和清单随 `requirements/` 裁剪，原整包仍使用 `requirements.txt`。`test/test_release_workflow.py` 只核验清单，未验证正式编译包。
 
 以下仅适用于单独批准的隔离 Core 退出试验。
 

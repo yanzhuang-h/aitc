@@ -1,0 +1,151 @@
+"""从已核对 SHA 的源码导出离线安装独立 Agent。仅用于隔离演练，不启停服务。"""
+import argparse
+from hashlib import sha256
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import socket
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+
+
+_RECEIPT = ".agent-install.json"
+
+
+def _destination(root, version):
+    if (not os.getuid() or sys.version_info[:2] != (3, 11)
+            or {name for _, name in socket.if_nameindex()} != {"lo"}):
+        raise ValueError("仅用于非特权 Python 3.11 私有回环环境")
+    if not re.fullmatch("[0-9a-f]{40}", version):
+        raise ValueError("请提供完整的 Git SHA")
+    root = Path(root).absolute()
+    if root.resolve() != root:
+        raise ValueError("安装根路径不能包含链接或父目录跳转")
+    for path in (root, root / "versions", root / "private", root / "sessions", root / "logs"):
+        path.mkdir(mode=0o700, parents=True, exist_ok=True)
+        info = path.stat()
+        if path.resolve() != path or info.st_uid != os.getuid() or info.st_mode & 0o077:
+            raise ValueError("请使用当前账户专属的独立私有目录")
+    dst = root / "versions" / version
+    if dst.is_symlink():
+        raise ValueError("版本目录不能是链接")
+    return dst
+
+
+def _fingerprints(base, files):
+    result = {}
+    for rel in files:
+        path = base / rel
+        if (not rel or rel in result or Path(rel).is_absolute() or ".." in Path(rel).parts
+                or path.resolve() != path or not path.is_file()):
+            raise ValueError("需要清单中的全部普通文件，禁止重复或越界")
+        result[rel] = sha256(path.read_bytes()).hexdigest()
+    if "agents/plan_cli.py" not in result:
+        raise ValueError("清单缺少独立 Agent 入口")
+    return result
+
+
+def _verify(dst, receipt):
+    if receipt["sha"] != dst.name or _fingerprints(dst, receipt["files"]) != receipt["files"]:
+        raise ValueError("安装文件或版本不一致，保留当前版本")
+    python = dst / ".venv/bin/python"
+    env = dict(PATH=os.defpath, HOME=str(dst))
+    subprocess.run([python, "-I", "-m", "pip", "--isolated", "check"], cwd=dst, env=env, check=True)
+    subprocess.run([python, "-B", "-s", "-E", "-c", """
+from pathlib import Path
+import sys
+import agents.plan_cli, agents.ops_agent, agents.ops_runtime
+root = Path.cwd()
+assert Path(sys.prefix) == root / ".venv" and sys.prefix != sys.base_prefix
+assert Path(agents.plan_cli.__file__).resolve() == root / "agents/plan_cli.py"
+"""], cwd=dst, env=env, check=True, timeout=40)
+
+
+def _prepare(root, src, version, wheels, files):
+    src = Path(src).resolve()
+    if (src / ".git").exists() or (src / ".env").exists() or Path(root).resolve().is_relative_to(src):
+        raise ValueError("需使用干净 Git 导出并另选独立安装根")
+    dst = _destination(root, version)
+    sources = _fingerprints(src, files)
+    receipt = dict(sha=version, files=sources, dependencies={
+        name: sha256((src / name).read_bytes()).hexdigest()
+        for name in ("requirements.txt", "requirements/agent.txt")
+    })
+    if dst.exists():
+        if receipt != json.loads((dst / _RECEIPT).read_text()):
+            raise ValueError("该版本已安装且来源不一致，请核对导出版本")
+        _verify(dst, receipt)
+        return dst
+    wheels = Path(wheels).resolve(strict=True)
+    if not wheels.is_dir():
+        raise ValueError("需要本机离线轮子目录")
+    # venv 脚本绑定绝对路径。在最终目录构建，校验通过前不改 current。
+    dst.mkdir(mode=0o700)
+    try:
+        for rel in sources:
+            (dst / rel).parent.mkdir(exist_ok=True, parents=True)
+            shutil.copyfile(src / rel, dst / rel)
+        env = dict(PATH=os.defpath, HOME=str(dst))
+        subprocess.run([sys.executable, "-I", "-m", "venv", dst / ".venv"], env=env, check=True)
+        subprocess.run([dst / ".venv/bin/python", "-I", "-m", "pip", "--isolated", "--disable-pip-version-check",
+                        "install", "-q", "--no-cache-dir", "--no-index", "--find-links", wheels, "--only-binary=:all:",
+                        "-r", src / "requirements/agent.txt"], env=env, check=True)
+        _verify(dst, receipt)
+        (dst / _RECEIPT).write_text(json.dumps(receipt))
+    except BaseException:
+        # 仅清理由上面 mkdir 独占新建的目录，私有配置、会话、日志都在版本目录外。
+        shutil.rmtree(dst)
+        raise
+    return dst
+
+
+def install(root, src, version, wheels):
+    files = (Path(src) / "requirements/agent-files.txt").read_text().splitlines()
+    for name in files:
+        if (not name.startswith(("agents/", "app/", "datahub/", "lib/", "models/"))
+                or not name.endswith((".py", ".md")) or name == "datahub/__init__.py"):
+            raise ValueError("独立清单只允许 Agent 源码和资源")
+    return _prepare(root, src, version, wheels, files)
+
+
+def _select(dst):
+    root = dst.parents[1]
+    current = root / "current"
+    if current.exists() and not current.is_symlink():
+        raise ValueError("current 已有非链接文件，拒绝替换")
+    with TemporaryDirectory(dir=root) as work:
+        link = Path(work) / "current"
+        link.symlink_to(dst)
+        link.replace(current)
+
+
+def activate(root, version):
+    dst = _destination(root, version)
+    _verify(dst, json.loads((dst / _RECEIPT).read_text()))
+    _select(dst)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("root", type=Path)
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--install", metavar="SHA", help="准备版本，检查通过后原子切换链接")
+    mode.add_argument("--activate", metavar="SHA", help="复核并选用已安装版本")
+    parser.add_argument("--wheels", type=Path)
+    args = parser.parse_args()
+    if bool(args.install) != bool(args.wheels):
+        parser.error("仅安装时需要 --wheels")
+    os.umask(0o077)
+    if args.install:
+        dst = install(args.root, Path(__file__).resolve().parents[1], args.install, args.wheels)
+        _select(dst)
+    else:
+        activate(args.root, args.activate)
+    print("current", args.install or args.activate)
+
+
+if __name__ == "__main__":
+    main()
