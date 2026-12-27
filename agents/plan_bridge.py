@@ -11,7 +11,7 @@ import socket
 from threading import BoundedSemaphore, Lock, Thread
 import time
 
-from .observation_queries import GENERATED, plan_reply
+from .observation_contract import GENERATED, plan_reply
 from .ops_backend import authorized_diagnostics
 from .ops_mcp import SCOPE_META, SCOPE_URI, parse_scope, plan_scope
 from .ops_projection import _link

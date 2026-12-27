@@ -1,8 +1,6 @@
-# 单口查询仍复用 DataHub 的报文定义及其工作日依赖。
+# 只读 Agent。源码和报文定义的精确清单见 agent-files.txt。
 -c ../requirements.txt
-chinesecalendar
 pydantic
-pydantic-settings
 mcp
 jsonschema
 langchain

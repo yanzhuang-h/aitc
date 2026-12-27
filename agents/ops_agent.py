@@ -8,11 +8,9 @@ from time import monotonic
 
 from app.core.models import ToolResponse
 from app.core.tool_registry import ToolRegistry
-from datahub.flow_index import FLOW_ID
 from lib._local_json_store import unique_keys
 from models import ModelDisabledError, ModelRequest, as_model_gateway
-from .observation_queries import LATEST, SENT, PASSAGES, LEARNING, _moment
-from .round_diagnosis import _stamp
+from .observation_contract import FLOW_ID, LATEST, SENT, PASSAGES, LEARNING, _moment
 from .ops_routing import (
     DIAGNOSTICS, MERGED_FIELDS, SEND, WHY, WAVE, QueryTurn, linked_send_batch, missing_fields, tool_arguments, validate_request,
     verified_round,
@@ -132,6 +130,8 @@ def _trace_batch(data):
 
 
 def _business_time(value):
+    from .round_diagnosis import _stamp
+
     # 后续关联会从 ISO 文本中取北京时间日期和秒，拒绝非本地偏移、时间戳及截断时刻。
     stamp = _stamp(value) if isinstance(value, str) else None
     return stamp if stamp and value[:19] == stamp.isoformat()[:19] else None

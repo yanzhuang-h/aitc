@@ -25,6 +25,27 @@ done
 
 有配套轮子时，在 `pip install` 后加 `--no-index --find-links "$WHEELS" --only-binary=:all:`。三份源码清单通过 `-c` 复用整包版本约束。正式交付仍走原 `requirements.txt` 和部署脚本，裁剪时排除源码清单。新入口按现有 `python -m` 包装方式登记，编译清单测试不等于正式出包验证。
 
+### 独立 Agent 的源码范围
+
+旧入口 `agents.plan_cli` 经 `plan_bridge`、`plan_service` 和 Harness 导入 `observation_queries` 和 `round_diagnosis` 以复用参数和答复。这也加载本地归档与结果仓。`datahub/__init__.py` 会加载 `datahub.config`，接着加载 `phase_check`、`Lambdas` 和路口安全基准。因此旧演练复制了大批业务文件。
+
+新安装逐项读取 [源码清单](../requirements/agent-files.txt)。请在没有用户包或业务源码的独立环境中运行，避免同名包覆盖。仅隔离演练使用下列命令，从核对过提交的干净导出创建新目录。
+
+```bash
+mapfile -t agent_files < requirements/agent-files.txt
+mkdir "$lab/agent-src" &&
+  cp --parents --target-directory="$lab/agent-src" -- "${agent_files[@]}"
+```
+
+| 保留文件 | 用途 |
+|---|---|
+| `agents/` 25 项 | 入口、桥客户端、Harness、只读契约、规划、确认、记忆、追踪和提示词资源。共享的 `plan_bridge.py` 仅在 Core 创建服务端时导入 MCP Server。 |
+| `app/` 8 项 | ToolRegistry、通用报文、Harness 引用的处理器类型和原包入口。不给处理器注入配时或协调实现。 |
+| `datahub/` 3 项 | `classifier.py` 的报文类型、`flow_index.py` 的观测 ID 及其依赖 `archive_index.py`。沿用原文件，独立目录按 Python 命名空间包加载。 |
+| `lib/` 2 项、`models/` 7 项 | 重复 JSON 键校验、模型网关、请求响应契约、错误及用量。 |
+
+Core 和整包保留完整 DataHub 初始化及原来的安全校验。旧接口仍从 `agents.observation_queries` 导入。本地注册工具时才加载取证实现。独立试点只允许授权单口的 `query_latest_plan`，缺少 Core 返回不可用，不能改读本机文件。工作日计算不属于独立 Agent。MCP 仍可能间接安装 `pydantic-settings`。
+
 ## 隔离启动与检查
 
 使用相同源码同时只启动一种 Core。下面沿用仓库基准配置和独立数据根，关闭外部同步、模型、预测和日更。设置 `AITC_CONFIG_ROOT` 时只允许指向另备的有效测试配置副本。不要复用现场配置或写入共享目录。
@@ -52,9 +73,9 @@ session_key=$(python3.11 -c 'import secrets;print(secrets.token_hex(32))')
 AITC_CORE_READ_KEY="$read_key" env "${core_env[@]}" "$lab/core-mcp/bin/python" \
   -m runtime.plan_core --port 18095 --road 1700452 --name 演示路口 &
 core_pid=$!
-AITC_CORE_READ_KEY="$read_key" AITC_AGENT_SESSION_KEY="$session_key" \
-  "$lab/agent/bin/python" -m agents.plan_cli --core-port 18095 --port 18096 \
-  --memory "$lab/sessions.db" &
+(cd "$lab/agent-src" && AITC_CORE_READ_KEY="$read_key" AITC_AGENT_SESSION_KEY="$session_key" \
+  exec "$lab/agent/bin/python" -s -E -m agents.plan_cli --core-port 18095 --port 18096 \
+  --memory "$lab/sessions.db") &
 agent_pid=$!
 # 两个进程就绪后
 kill -0 "$core_pid" && kill -0 "$agent_pid"
@@ -78,9 +99,9 @@ AITC_PLAN_BRIDGE_ENABLED=1 AITC_PLAN_BRIDGE_PORT=18095 AITC_PLAN_BRIDGE_ROAD=170
 
 可选 `AITC_PLAN_BRIDGE_NAME` 是该口的可信展示名。仅精确的 `1` 启用桥，其他值沿用原启动。授权固定为单口当前结果仓。独立源码入口沿用上文 `--port`、`--road`。桥故障只记不可用，不抢占业务监听。检查 Core 健康后，用本人授权做一次直查。空仓与服务不可用分别处理。确认前后换批以实际读取时刻为准。
 
-独立 Agent 用自己的版本、虚拟环境、配置、SQLite 和日志。仅从干净 Git 导出安装，保留该提交自带的 `intersection_result_config.json` 供旧的 `phase_check` 导入，不挂载业务配置、经验或日志。受信后端维护登录。模型密钥只注入 Agent，三类凭据必须分别生成。仅显式 `--qwen` 时读取 `AITC_MODEL_BASE_URL`（默认 `http://127.0.0.1:18093/v1`，仅同格式回环地址）、`AITC_MODEL_NAME`（默认 `Qwen3-8B`）、`AITC_LLM_TIMEOUT_SECONDS`（默认 20 秒，单次仍受 8 秒和整轮余量限制）。禁止代理、重定向、重试和备用，不接受压缩回复，单次上限 64 KiB。未配置推理可直查。
+独立 Agent 用自己的版本、虚拟环境、配置、SQLite 和日志。仅从干净 Git 导出的独立清单安装，不挂载业务配置、经验或日志。受信后端维护登录。模型密钥只注入 Agent，三类凭据必须分别生成。仅显式 `--qwen` 时读取 `AITC_MODEL_BASE_URL`（默认 `http://127.0.0.1:18093/v1`，仅同格式回环地址）、`AITC_MODEL_NAME`（默认 `Qwen3-8B`）、`AITC_LLM_TIMEOUT_SECONDS`（默认 20 秒，单次仍受 8 秒和整轮余量限制）。禁止代理、重定向、重试和备用，不接受压缩回复，单次上限 64 KiB。未配置推理可直查。
 
-在非特权私有回环、临时数据根、全依赖环境及干净 Git 导出中，`sha`、`old_sha` 为已核对的提交，`base` 为旧代码导出，`wheels` 为隔离离线依赖目录。以下模拟启动预检和两套独立安装，使用临时标记复用 Core 解释器，不编译发布包。
+在非特权私有回环、临时数据根、全依赖环境及干净 Git 导出中，`sha`、`old_sha` 为已核对的提交，`base` 为旧代码导出，`wheels` 为隔离离线依赖目录。以下模拟启动预检和两套独立安装，使用临时标记复用 Core 解释器，不编译发布包。Agent 每版单建虚拟环境并检查依赖。仅上版没有清单时按旧版方式复制。对比输出的 `source_files` 和 `source_bytes`，它们不含虚拟环境。
 
 ```bash
 python -B -m test.fixtures.pilot_install delivery "$sha"

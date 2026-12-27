@@ -7,7 +7,7 @@ from functools import partial
 from anyio.from_thread import BlockingPortal
 from mcp import Client, StdioServerParameters
 
-from .observation_queries import GENERATED
+from .observation_contract import GENERATED
 from .ops_backend import ReadScope
 
 
