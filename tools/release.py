@@ -48,6 +48,7 @@ PROTECT_DIRS = [
     "control",
     "datahub",
     "models",
+    "agent",
     "agents",
     "safety",
     "runtime",
@@ -122,6 +123,7 @@ RUNTIME_MARKDOWN = {
 
 # 冒烟测试：这些模块必须能导入
 CRITICAL_IMPORTS = [
+    "agent.ops_time",
     "Server_AITC",
     "runtime",
     "runtime.application",
@@ -145,6 +147,7 @@ CRITICAL_IMPORTS = [
     "datahub",
     "datahub.traffic_schemas",
     "models",
+    "agent",
     "agents",
     "agents.qwen_agent",
     "agents.control_agent",

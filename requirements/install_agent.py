@@ -127,7 +127,7 @@ def install(root, src, version, wheels):
     else:
         shared = {"datahub/archive_index.py", "datahub/classifier.py", "datahub/flow_index.py"}
     for name in files:
-        if ((name not in shared and not name.startswith(("agents/", "app/", "lib/", "models/")))
+        if ((name not in shared and not name.startswith(("agent/", "agents/", "app/", "lib/", "models/")))
                 or not name.endswith((".py", ".md"))):
             raise ValueError("独立清单只允许 Agent 源码和资源")
     # 只校验新安装清单的资源位置。已安装旧版本仍按自己的收据复核和回切。

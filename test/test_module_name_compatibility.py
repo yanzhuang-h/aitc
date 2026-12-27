@@ -12,6 +12,7 @@ MODULE_PAIRS = (
     ("lib.cha", "lib.cycle_experience_timing"),
     ("lib.cha1", "lib.movement_experience_timing"),
     ("lib.lvbotest", "lib.green_wave_coordination"),
+    ("agents.ops_time", "agent.ops_time"),
 )
 
 

@@ -103,7 +103,7 @@ def delivery(parent, sha, *, prepare=None, exercise=None):
 
 def _old_files(src):
     # 仅为回退演练复现没有独立清单的上一版。
-    for package in ("agents", "app", "models", "datahub", "lib", "safety", "infra", "offline_tools", "time_schedule", "tools"):
+    for package in ("agent", "agents", "app", "models", "datahub", "lib", "safety", "infra", "offline_tools", "time_schedule", "tools"):
         for path in (src / package).rglob("*.py"):
             yield path.relative_to(src).as_posix()
     yield from ("Lambdas.py", "phase_check.py", "intersection_result_config.json", "agents/ops_prompts.md",
@@ -144,7 +144,7 @@ else:
     import datahub
     assert list(datahub.__path__) == [str(root / "datahub")]
 for name, module in tuple(sys.modules.items()):
-    if name.partition(".")[0] in {"agents", "contracts", "datahub", "models", "app", "lib"} and getattr(module, "__file__", None):
+    if name.partition(".")[0] in {"agent", "agents", "contracts", "datahub", "models", "app", "lib"} and getattr(module, "__file__", None):
         assert Path(module.__file__).resolve().is_relative_to(root / name.partition(".")[0]), name
 for name in ("phase_check", "Lambdas", "datahub.config", "agents.observation_queries", "app.paths"):
     assert name not in sys.modules, name
