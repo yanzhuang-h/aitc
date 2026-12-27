@@ -118,6 +118,16 @@ class OpsMemoryStoreTests(unittest.TestCase):
         self.assertEqual(self.store.digest(SCOPE, cid, 2)["topics"], [])
 
     def test_independent_sessions_can_query_concurrently_and_commit_separately(self):
+        # 此例检查四个工具同时等待时无连接占锁，不以宿主盘的 fsync 延迟判并发。
+        # 保留真实 SQLite 文件、独立连接和原始锁超时。另有两个明确的慢写降级反例。
+        if sys.platform.startswith("linux") and Path("/dev/shm").is_dir():
+            try:
+                tmp = TemporaryDirectory(dir="/dev/shm")
+            except OSError:
+                pass  # 只读沙箱仍用 setUp 创建的专用临时目录
+            else:
+                self.addCleanup(tmp.cleanup)
+                self.store.path = Path(tmp.name) / "separate" / "ops.db"
         barrier = Barrier(4, timeout=3)
 
         def session(owner):
@@ -134,6 +144,21 @@ class OpsMemoryStoreTests(unittest.TestCase):
         with ThreadPoolExecutor(4) as pool:
             ids = list(pool.map(session, ("1", "2", "3", "4")))
         self.assertEqual(len(set(ids)), 4)
+        for owner, cid in zip(("1", "2", "3", "4"), ids, strict=True):
+            with self.store.query(owner, cid, 6) as query:
+                self.assertEqual(query.previous["cross_id"], owner)
+
+    def test_slow_writer_does_not_commit_a_partial_conversation(self):
+        cid = self.append()
+        with self.store.query(SCOPE, cid, 1) as current:
+            # 模拟另一事务尚占用进程锁。直接触发线上超时，避免依赖磁盘抖动。
+            with self.store._db_lock, self.assertRaises(MemoryUnavailable):
+                current.append(TURN | {"cross_id": "1700125"})
+        with self.store.query(SCOPE, cid, 1) as retry:
+            self.assertEqual(retry.previous["cross_id"], TURN["cross_id"])
+            retry.append(TURN | {"cross_id": "1700125"})
+        with self.store.query(SCOPE, cid, 2) as saved:
+            self.assertEqual(saved.previous["cross_id"], "1700125")
 
     def test_expiry_and_erase_do_not_resurrect_inflight_turns(self):
         cid = self.append()
