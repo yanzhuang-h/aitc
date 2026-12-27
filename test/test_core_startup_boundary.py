@@ -47,7 +47,10 @@ class CoreStartupBoundaryTests(TestCase):
 
             class BlockOptional:
                 def find_spec(self, fullname, path=None, target=None):
-                    if fullname.split('.')[0] in {'models', 'agents', 'mcp', 'langchain', 'langgraph'}:
+                    if fullname.split('.')[0] in {
+                        'models', 'agents', 'agent', 'mcp', 'langchain', 'langchain_core', 'langgraph',
+                        'langfuse', 'qwen', 'torch', 'transformers', 'vllm', 'evaluation',
+                    } or fullname == 'core.mcp':
                         attempted.append(fullname)
                         raise ModuleNotFoundError(fullname)
 
