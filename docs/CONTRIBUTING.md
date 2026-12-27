@@ -8,7 +8,7 @@
 
 | 分支 | 用途 | 生命周期 |
 | --- | --- | --- |
-| `main` | 稳定主线，任何时候可运行 | 常驻，受保护 |
+| `main` | 稳定主线，任何时候可运行 | 常驻，按团队约定走 PR |
 | `feature/<名称>` | 新功能 | 1~3 天，合入即删 |
 | `fix/<名称>` | 缺陷修复 | 尽量短 |
 | `docs/<名称>`、`chore/<名称>` | 文档、配置、依赖等杂务 | 尽量短 |
@@ -85,7 +85,7 @@ test "$(git rev-parse HEAD)" = "$(git ls-remote origin refs/heads/main | cut -f1
 - 标题与提交信息同格式（`feat: ...`）
 - 描述自动套用 `.github/pull_request_template.md`（背景 / 改动 / 验证 / 自查 / 影响面）
 - 合并方式统一 **Squash**（仓库配置为仅允许 Squash），合入后自动删除源分支
-- 每个 PR 自动运行 CI（编译 + 单元测试），**通过后才能合入**
+- 每个 PR 自动运行 CI，团队约定通过后合入。远端强制限制见第六节
 - 单人阶段无需批准即可合入；引入评审后可在仓库设置中要求批准数
 
 ## 五、CI（自动检查）
@@ -94,10 +94,20 @@ test "$(git rev-parse HEAD)" = "$(git ls-remote origin refs/heads/main | cut -f1
 
 1. 编译检查：`python -m compileall -q app datahub control agents models safety runtime infra`
 2. 依赖一致性检查：`python -m pip check`
-3. 主测试套件：`python -m unittest discover -s test -p "test_*.py"`
-4. 经验模块回归测试：`python -m unittest discover -s lib/data_ANS/tests -p "test_*.py"`
-5. 控制函数回归测试：`python -m unittest discover -s lib/control_functions/tests -p "test_*.py"`
-6. 全局处理器回归测试：`python -m unittest discover -s lib/control_functions/global_processors/tests -p "test_*.py"`
+3. 通州控制回归统一入口。先在测试机的同 SHA 隔离目录执行，下列命令要求可读取 HEAD 与 PR 基点 Git 对象，输出目录放在仓库外。CI 使用 PR 的 base.sha 或 main 推送前的 before。
+
+```bash
+python -m tools.tongzhou_ci --base "$BASE_SHA" --output "$OUT/tongzhou.json"
+```
+
+该命令依次在独立进程运行 `test`、`lib/data_ANS/tests`、`lib/control_functions/tests`、`lib/control_functions/global_processors/tests` 四套 unittest discover，每套匹配 `test_*.py`，复用实际 TestResult。主套件仍包含原 Agent 离线矩阵。CI 始终核对执行结果，分别上传控制与 Agent 脱敏摘要。上游中断、必测缺项、未运行或版本不符时不可采信。用同一命令加 `--verify` 只核报告，不再跑题。
+
+### 新增、复用与回退
+
+- [通州场景清单](../test/tongzhou_regression.json)是唯一索引。每组的 expected 为业务预期，pending 为待独立联验的反例。required 下的子项只证明关联方法的既有断言通过。新口仅参考回送不能代替动态正例，隔离回环不证明现场执行。
+- 同 PR 在对应组追加稳定子项，例如 `"REG02.08":{"test":"test/test_new.py:New.test_pair","kind":"synthetic","subtests":{"dynamic":1,"reference":1}}`。测试用 `with self.subTest(guard="dynamic"):` 包住实际业务断言。每个必测方法至少调用一次 TestCase.assert*，声明 count 大于 1 时精确核对成功子测总数，subtests 分别核对独立场景。已有 ID 不重排。首次引入的类别独立分配 ID。修复保留最小失败例和合法近邻。
+- 已有用例足够，或修改已保护的方法、清单预期、CI、回归器时，同一清单顶层提供 `"review":{"base":"完整基点提交号","ids":["REG02"],"reason":"说明具体输入、旧新差异和复用依据"}`。改名在原子项加 `renamed_from` 指向旧入口。删减必测项仍会失败。对期望、回归器和工作流差异另行查看 PR diff，审查记录不等于独立审批。
+- 摘要的 audit 列出增删、方法与断言变化。未识别的业务路径需显式说明复用或补用例，纯文档和不涉及控制的既有独立模块除外。声明跨版本等价另须同输入、不同 SHA、逐批逐口证据。完整历史材料不足时按项标未验。提交时写明首个差异和单项回退方式，回退业务代码保留最小反例和已生效的保护。
 
 查看方式（PR 页面会自动显示检查状态）：
 
@@ -107,10 +117,10 @@ gh run list -L 10          # 最近的工作流运行
 gh run view --log-failed   # 失败时查看日志
 ```
 
-## 六、main 分支保护（已启用）
+## 六、main 分支保护（核对时未启用）
 
-- 必须通过 PR 合入，禁止直接 push（管理员同样受限）
-- 禁止 force push 与删除分支
+- GitHub 检查会自动运行。最近一次核对 main 未启用保护和适用规则，当前没有远端强制合入限制。
+- 团队仍要求通过 PR 合入，禁止直接推送、强推或删除 main。管理员绕过与必需检查需由获授权的仓库管理者另行设置和验证。
 - 修改入口：GitHub 仓库 Settings -> Branches / Rulesets
 
 ## 七、常用命令速查

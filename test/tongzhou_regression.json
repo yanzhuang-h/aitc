@@ -1,0 +1,486 @@
+{"schema": 1, "seed_sha256": "8c5f081d392b32ad6eea1e8a264f1d7a804590166f925be49f487a1cf3e3f9c0",
+ "review": {"base": "daffa57b160f8b075a9d2d5dc78c505f002b9d8d", "ids": ["QA01","QA02","QA03"], "reason": "首次登记已有场景及反例，固定输入批次与身份摘要。四套 discover 只运行一次，同时产出控制与 Agent 两份摘要。"},
+ "scenarios": {
+
+  "REG01": {
+    "title": "存量、别名与基础登记",
+    "expected": "北京原 67+32 个通州口同批各进一次平台入口，168 个海淀工程分组入口、特例和回退不变。原编号别名、合法默认 0、2702794 的方向底数资格继续生效。",
+    "pending": "给同一口叠加静态和动态记录，再删掉一条有效映射。断言没有双算、双发或落入海淀。267/99 只约束存量场景，34 个旧默认号差异逐口解析。",
+    "required": {
+      "REG01.01": {"test": "test/test_road_registry.py:RoadRegistryTests.test_startup_projection_matches_old_inputs_and_legacy_owners", "kind": "synthetic"},
+      "REG01.02": {"test": "test/test_road_registry.py:RoadRegistryTests.test_repository_default_gaps_do_not_override_synthetic_timetable", "kind": "synthetic"},
+      "REG01.03": {"test": "test/test_mixed_roads.py:MixedRoadTests.test_full_registration_selection_and_receipts", "kind": "isolated_tcp"},
+      "REG01.04": {"test": "test/test_fine_turn_pilot.py:FineTurnPilotTests.test_all_tongzhou_roads_use_fine_turn", "kind": "synthetic"},
+      "REG01.05": {"test": "test/test_platform_entry.py:PlatformEntryTests.test_legacy_aliases_preserve_their_names_signatures_and_calls", "kind": "synthetic"}
+    }
+  },
+  "REG02": {
+    "title": "实例内自动登记与真实动态资格",
+    "expected": "范围内配置分批到齐且预检通过，下一完整批次自动登记。无逐口本地号、白名单或重启要求。显式限制继续优先。",
+    "pending": "真实启动链引入两个清单外口。同流量同阶段，有动态资格者绿秒须区别于基准且隔离端实收，参考限定者只能给合法参考。禁止改静态集合、直接塞目标或把仅登记当动态授权。",
+    "required": {
+      "REG02.01": {"test": "test/test_platform_effective_schedule.py:EffectiveScheduleTests.test_switch_in_one_process_rechecks_old_batch_and_receives_both_real_frames", "kind": "isolated_tcp"},
+      "REG02.02": {"test": "test/test_platform_effective_schedule.py:EffectiveScheduleTests.test_gap_direction_conflict_missing_flow_and_bad_sync_are_distinct", "kind": "synthetic"},
+      "REG02.03": {"test": "test/test_platform_workday_schedule.py:PlatformWorkdayScheduleTests.test_same_program_changes_with_evidence_and_repeats_identically", "kind": "synthetic"},
+      "REG02.04": {"test": "lib/data_ANS/tests/test_flow_allocator_shadow.py:FlowAllocatorShadowTests.test_newly_registered_road_uses_quality_gate_without_batch_membership", "kind": "synthetic"},
+      "REG02.05": {"test": "test/test_platform_entry.py:PlatformEntryTests.test_explicit_pilot_and_learning_scopes_remain_authoritative", "kind": "synthetic"},
+      "REG02.06": {"test": "test/test_dynamic_admission.py:DynamicAdmissionTests.test_discovery_then_partial_publication_and_automatic_recheck", "kind": "synthetic"},
+      "REG02.07": {"test": "test/test_dynamic_admission.py:DynamicAdmissionTests.test_authority_is_distinct_from_data_and_publication_cannot_bypass_limit", "kind": "synthetic"}
+    }
+  },
+  "REG03": {
+    "title": "范围、撤销与在途旧帧",
+    "expected": "范围只变而文件内容不变也要生效。未通知、暂时同步失败与明确撤销是三件事。确认撤销后，未发送的参考、动态、人工、微调及已选回退帧全部失效。",
+    "pending": "两客户端慢广播，取帧后、复核中、换批前撤销，再同号重登。不能靠删平台身份放行，旧尝试不得复活。已写入的帧单独记录。连续验证恢复首批及重启。",
+    "required": {
+      "REG03.01": {"test": "test/test_detector_rebinding.py:DetectorRebindingTests.test_pending_publication_cannot_restore_permission_after_rebind", "kind": "synthetic"},
+      "REG03.02": {"test": "test/test_platform_flow_coverage.py:PlatformFlowCoverageTests.test_resend_checks_updated_bounds_and_withdrawal_during_validation", "kind": "synthetic"},
+      "REG03.03": {"test": "test/test_platform_flow_coverage.py:PlatformFlowCoverageTests.test_sender_revokes_old_batch_and_reference_must_still_match", "kind": "synthetic"},
+      "REG03.04": {"test": "test/test_live_result_read.py:LiveResultRead.test_query_copies_only_target_and_does_not_revive_withdrawn_frame", "kind": "synthetic"},
+      "REG03.05": {"test": "test/test_result_sender.py:ResultSenderTest.test_slow_broadcast_rechecks_each_client_and_holds_expired_frame", "kind": "synthetic"},
+      "REG03.06": {"test": "test/test_dynamic_admission.py:DynamicAdmissionTests.test_authority_is_distinct_from_data_and_publication_cannot_bypass_limit", "kind": "synthetic"},
+      "REG03.07": {"test": "test/test_dynamic_admission.py:DynamicAdmissionTests.test_dedicated_source_no_per_road_confirmation_and_same_id_epoch", "kind": "synthetic"},
+      "REG03.08": {"test": "test/test_dynamic_admission.py:DynamicAdmissionTests.test_missing_all_inputs_is_not_revocation_and_scope_still_guards_malformed_frames", "kind": "synthetic"}
+    }
+  },
+  "REG04": {
+    "title": "检测器冲突、换绑与缓存",
+    "expected": "检测器归属唯一，保留原有合法路由。候选冲突不能由编号顺序裁决。换绑清旧车流、排队、溢出、最近经验和过期许可，保留邻口。",
+    "pending": "两个新口争同一设备，交换编号、冷启动、热增与重启都得出相同归属结论。仅换实例范围且沿用同一 cross_info 对象再验。新口不抢已确认的老口设备。",
+    "required": {
+      "REG04.01": {"test": "test/test_detector_rebinding.py:DetectorRebindingTests.test_active_detector_swap_quarantines_old_inputs_and_keeps_neighbor", "kind": "synthetic"},
+      "REG04.02": {"test": "test/test_detector_rebinding.py:DetectorRebindingTests.test_inflight_message_cannot_follow_moved_detector_or_return_to_old_revision", "kind": "synthetic"},
+      "REG04.03": {"test": "test/test_detector_rebinding.py:DetectorRebindingTests.test_neighbor_claim_voids_old_permission_even_when_local_config_unchanged", "kind": "synthetic"},
+      "REG04.04": {"test": "test/test_detector_rebinding.py:DetectorRebindingTests.test_conflict_registration_and_read_error_do_not_grant_routes", "kind": "synthetic"},
+      "REG04.05": {"test": "test/test_road_registry.py:RoadRegistryTests.test_instance_refresh_does_not_mutate_other_instances_or_registration", "kind": "synthetic"}
+    }
+  },
+  "REG05": {
+    "title": "独立城市与多线程实例隔离",
+    "expected": "显式纯平台部署与北京兼容部署分离。实例范围、调度、别名、底数和数据版本到达同步、收数、并发决策、广播、日更、回放。",
+    "pending": "同一编号在北京和齐齐哈尔使用不同配置。空实例→6 口→撤销恢复，坏配置不得启动北京默认组。验证无跨实例输入、2702736 别名、1700269 例外、经验或许可。200 口仅核登记。",
+    "required": {
+      "REG05.01": {"test": "test/test_road_registry.py:RoadRegistryTests.test_instance_refresh_does_not_mutate_other_instances_or_registration", "kind": "synthetic"},
+      "REG05.02": {"test": "test/test_platform_effective_schedule.py:EffectiveScheduleTests.test_implicit_schedule_requires_evidence_and_does_not_leak_between_scopes", "kind": "synthetic"},
+      "REG05.03": {"test": "test/integration/test_decision_tracing.py:DecisionTracingIntegrationTest.test_concurrent_workers_keep_road_identity_and_candidate_isolation", "kind": "synthetic"},
+      "REG05.04": {"test": "test/test_timing_test_dispatch.py:TestLiveTimingRoutes.test_only_the_assigned_version_can_send_a_final_frame", "kind": "synthetic"},
+      "REG05.05": {"test": "test/test_config_upgrade.py:UpgradeTests.test_foreign_owner_refused_before_state_directory_is_created", "kind": "synthetic"}
+    }
+  },
+  "CFG01": {
+    "title": "Nacos 双表与接口热更新",
+    "expected": "cross_info、road_info 接口继续兼容。双表与路口配置在完整批次使用同一可用快照。内容不变但选表、范围或首零资格改变须重编。",
+    "pending": "重复、乱序、半更新、进程重启、同名覆盖和旧发布迟到。复读方案只能证明这次两次读取相同。无共同版本不得伪造原子性，不能混搭新旧配置。",
+    "required": {
+      "CFG01.01": {"test": "test/test_config_api_full.py:ConfigApiTestCase.test_cross_info_validate_update_and_code_config", "kind": "synthetic"},
+      "CFG01.02": {"test": "test/test_config_http_compat.py:ConfigHttpCompatibility.test_old_clients_and_shared_layout", "kind": "synthetic"},
+      "CFG01.03": {"test": "test/test_config_sync_integrity.py:ConfigSyncIntegrityTests.test_controller_keeps_snapshot_for_invalid_or_torn_pair", "kind": "synthetic"},
+      "CFG01.04": {"test": "test/test_config_sync_integrity.py:ConfigSyncIntegrityTests.test_handover_preserves_old_http_write_and_preflight_deletion", "kind": "synthetic"},
+      "CFG01.05": {"test": "test/test_platform_timetable.py:PlatformTimetableTests.test_pair_is_atomic_and_only_selected_sync_task_starts_in_test_mode", "kind": "synthetic"},
+      "CFG01.06": {"test": "test/test_platform_effective_schedule.py:EffectiveScheduleTests.test_selection_and_zero_policy_recompile_identical_documents", "kind": "synthetic"},
+      "CFG01.07": {"test": "test/test_dynamic_admission.py:DynamicAdmissionTests.test_nacos_new_source_before_cross_and_schedule_change_on_same_inputs", "kind": "synthetic"}
+    }
+  },
+  "CFG02": {
+    "title": "工作日调度、缺口与时效",
+    "expected": "按北京时间左闭右开，每天取约定工作日调度，1700269 保留调度 2。不可按数组顺序猜，不影响海淀、人工日历和学习日历。",
+    "pending": "唯一调度变为多套且缺选择依据，分别构造单独坏口和含健康邻口。检查同步报错至下次成功之前的决策和旧帧。区分暂时读失败、已知失配、正式撤销，补恢复与跨午夜。",
+    "required": {
+      "CFG02.01": {"test": "test/test_platform_workday_schedule.py:PlatformWorkdayScheduleTests.test_workday_weekend_and_national_day_keep_road_specific_workday_selection", "kind": "synthetic"},
+      "CFG02.02": {"test": "test/test_platform_timetable.py:PlatformTimetableTests.test_registered_schedule_two_drives_decision_and_rejects_a_stale_schedule_one", "kind": "synthetic"},
+      "CFG02.03": {"test": "test/test_platform_timetable.py:PlatformTimetableTests.test_schedule_one_sorts_sequence_and_keeps_boundaries_of_invalid_slots", "kind": "synthetic"},
+      "CFG02.04": {"test": "test/test_platform_effective_schedule.py:EffectiveScheduleTests.test_selection_and_zero_policy_recompile_identical_documents", "kind": "synthetic"},
+      "CFG02.05": {"test": "test/test_platform_effective_schedule.py:EffectiveScheduleTests.test_implicit_schedule_requires_evidence_and_does_not_leak_between_scopes", "kind": "synthetic"},
+      "CFG02.06": {"test": "test/test_dynamic_admission.py:DynamicAdmissionTests.test_nacos_new_source_before_cross_and_schedule_change_on_same_inputs", "kind": "synthetic"}
+    }
+  },
+  "CFG03": {
+    "title": "基准号、边界来源和最终号",
+    "expected": "无默认号不妨碍解析。仅在物理链一致且资格明确时复用边界，最终编号按已核准结果，合法 0 不丢。无合法依据不借旧小时表、其他路口或最小键。",
+    "pending": "重编号、缺本口方案、同链多来源、仅部分边界、切换点和旧许可逐项比对。补全时段不可借用另一方案的已核准底数或自适应权。",
+    "required": {
+      "CFG03.01": {"test": "test/test_platform_timetable.py:PlatformTimetableTests.test_complete_the_real_program_with_matching_physical_stage_bounds", "kind": "synthetic"},
+      "CFG03.02": {"test": "test/test_platform_timetable.py:PlatformTimetableTests.test_synthesized_slot_never_uses_an_approved_fine_turn_base", "kind": "synthetic"},
+      "CFG03.03": {"test": "test/test_platform_timetable.py:PlatformTimetableTests.test_partial_flow_keeps_the_scheduled_number_until_an_adjustment_is_justified", "kind": "synthetic"},
+      "CFG03.04": {"test": "test/test_platform_entry.py:PlatformEntryTests.test_renumbered_program_requires_valid_manual_selection_and_flow_permission", "kind": "synthetic"},
+      "CFG03.05": {"test": "test/test_platform_effective_schedule.py:EffectiveScheduleTests.test_audit_and_safety_do_not_invent_hourly_fallback", "kind": "synthetic"},
+      "CFG03.06": {"test": "lib/control_functions/tests/test_control_functions.py:ControlFunctionTests.test_runtime_timetable_has_priority", "kind": "synthetic"},
+      "CFG03.07": {"test": "lib/control_functions/tests/test_control_functions.py:ControlFunctionTests.test_missing_timetable_returns_failure_result", "kind": "synthetic"}
+    }
+  },
+  "CFG04": {
+    "title": "相位别名与物理阶段身份",
+    "expected": "2702736 的 RL、LL 只在该口做容量方向归一。原物理阶段、顺序、阶段边界及许可仍须独立核对。预检与运行须在同输入同口径下解释一致。",
+    "pending": "对已知原链 1/5/10/9/11，交换 10、11 或末段换 10，不得仅凭归一相同继承原资格。另测有权威映射的合法重复。无可信物理映射时明确缺证，不擅改现场表。",
+    "required": {
+      "CFG04.01": {"test": "test/test_platform_phase_semantics.py:PlatformPhaseSemanticsTests.test_resolve_timetable_returns_canonical_2702736_program", "kind": "synthetic"},
+      "CFG04.02": {"test": "test/test_platform_phase_semantics.py:PlatformPhaseSemanticsTests.test_feedback_and_allocator_read_canonical_phase_map", "kind": "synthetic"},
+      "CFG04.03": {"test": "test/test_platform_phase_semantics.py:PlatformPhaseSemanticsTests.test_canonicalization_does_not_mutate_the_source_config", "kind": "synthetic"},
+      "CFG04.04": {"test": "test/test_plan_consistency_check.py:NoFlowPreflightTests.test_repeated_stage_number_requires_review_without_collapsing_order", "kind": "synthetic"},
+      "CFG04.05": {"test": "test/test_platform_timetable.py:PlatformTimetableTests.test_local_phase_identity_forced_program_and_green_limits", "kind": "synthetic"}
+    }
+  },
+  "CFG05": {
+    "title": "首段零秒与尾部填充",
+    "expected": "已核实的首零保留在报文中，观测和撤帧按真实放行阶段；区分全零、内零、布尔值、尾部填充和合法 0 号方案。",
+    "pending": "短链灯态、阶段编号错位、时段切换、同号首零资格撤销以及完整重发。配置、Safety、格式化、结果仓与接收端需一致。",
+    "required": {
+      "CFG05.01": {"test": "test/test_skipped_controller_stage.py:SkippedStageTests.test_sender_keeps_zero_and_other_stages", "kind": "synthetic", "count": 6},
+      "CFG05.02": {"test": "test/test_skipped_controller_stage.py:SkippedStageTests.test_skipped_movement_needs_no_flow_but_its_stage_must_still_match", "kind": "synthetic"},
+      "CFG05.03": {"test": "test/test_skipped_controller_stage.py:SkippedStageTests.test_warehouse_requires_a_verified_zero_at_both_ends", "kind": "synthetic"},
+      "CFG05.04": {"test": "test/test_result_formatter.py:ResultFormatterTest.test_batch_zero_survives_formatting_but_changed_schedule_blocks_publication", "kind": "synthetic"},
+      "CFG05.05": {"test": "test/test_result_formatter.py:ResultFormatterTest.test_unconfirmed_zero_keeps_terminator_semantics", "kind": "synthetic"},
+      "CFG05.06": {"test": "test/unit/test_bounds_coverage.py:BoundsCoverageTests.test_leading_placeholder_and_trailing_padding_are_not_active_stages", "kind": "synthetic"}
+    }
+  },
+  "CFG06": {
+    "title": "人工指定与浮动秒数",
+    "expected": "road_state 与 floating_value 保持不同语义。人工方案覆盖、浮动秒数、边界裁剪分别留证。业务时刻与发送时刻分开。",
+    "pending": "使用真实隔离配置，测试 UTC 与北京时间宿主、结束分钟、跨午夜、跨浮动槽、同一时段内规则修改撤销。在途旧帧重验，不能仅检测方案号。保留历史日历。",
+    "required": {
+      "CFG06.01": {"test": "test/test_platform_effective_schedule.py:EffectiveScheduleTests.test_new_manual_rule_invalidates_a_previous_frame_without_manual_metadata", "kind": "synthetic"},
+      "CFG06.02": {"test": "test/test_platform_effective_schedule.py:EffectiveScheduleTests.test_manual_cross_midnight_inclusive_end_minute_and_expiry", "kind": "synthetic"},
+      "CFG06.03": {"test": "test/test_floating_value_rules.py:FloatingValueRulesTest.test_round_normalizes_each_rule_once_and_preserves_last_matching_range", "kind": "synthetic"},
+      "CFG06.04": {"test": "test/test_floating_value_rules.py:FloatingValueRulesTest.test_final_phase_bounds_still_limit_adjusted_green", "kind": "synthetic"},
+      "CFG06.05": {"test": "test/test_platform_flow_coverage.py:PlatformFlowCoverageTests.test_floating_override_publishes_configured_timing", "kind": "synthetic"},
+      "CFG06.06": {"test": "test/test_production_diagnostics.py:ProductionDiagnosticsTests.test_final_log_distinguishes_manual_offset_from_bound_clipping", "kind": "synthetic"}
+    }
+  },
+  "IN01": {
+    "title": "过车、接收和反馈时间",
+    "expected": "实时窗口按实际过车与阶段观测时钟，回放按到达时间推进。保留真实接收时刻和推断标记。",
+    "pending": "迟到、批量到达、边界秒、乱序、重复、未来和非法时间。两窗数据归属一致，不能把无证据解释为空窗。",
+    "required": {
+      "IN01.01": {"test": "test/test_input_timebase_diagnostics.py:InputTimebaseDiagnosticsTests.test_frozen_windows_preserve_passage_and_receipt_boundaries", "kind": "synthetic"},
+      "IN01.02": {"test": "test/test_input_timebase_diagnostics.py:InputTimebaseDiagnosticsTests.test_arrival_between_flow_windows_waits_for_next_batch", "kind": "synthetic"},
+      "IN01.03": {"test": "lib/data_ANS/tests/test_flow_time_allocator.py:FlowTimeAllocatorTests.test_source_window_excludes_unusable_times_without_mixing_clocks", "kind": "synthetic"},
+      "IN01.04": {"test": "lib/data_ANS/tests/test_cold_start_timing.py:ColdStartTimingTests.test_tongzhou_uses_stage_observation_time_when_packets_arrive_in_batches", "kind": "synthetic"},
+      "IN01.05": {"test": "test/unit/test_replay.py:CaptureReplayTest.test_receive_time_has_priority_and_sensor_timestamp_is_preserved", "kind": "synthetic"}
+    }
+  },
+  "IN02": {
+    "title": "扩展车道与预测器兼容",
+    "expected": "按当前进口配置接收高位车道 FLOW/QUEUE，旧预测器输入形状不变。坏记录只隔离局部。",
+    "pending": "车道 7–9、错进口、无映射、坏队列和新旧绑定交替。不得把无效排队当清空信号，不影响其他路口后续数据。",
+    "required": {
+      "IN02.01": {"test": "test/test_detector_rebinding.py:DetectorRebindingTests.test_high_lane_reaches_both_windows_and_expires_on_layout_change", "kind": "synthetic"},
+      "IN02.02": {"test": "test/test_detector_rebinding.py:DetectorRebindingTests.test_high_queue_lane_retains_reports_and_seven_slot_prediction_input", "kind": "synthetic"},
+      "IN02.03": {"test": "test/test_detector_rebinding.py:DetectorRebindingTests.test_bad_queue_row_cannot_prove_clearance_or_hide_a_good_neighbor", "kind": "synthetic"},
+      "IN02.04": {"test": "test/test_detector_rebinding.py:DetectorRebindingTests.test_extra_lane_requires_matching_approach_and_valid_config", "kind": "synthetic"},
+      "IN02.05": {"test": "test/test_cache_processor.py:CacheProcessorTest.test_bad_stage_record_preserves_prior_and_later_intersections", "kind": "synthetic"}
+    }
+  },
+  "IN03": {
+    "title": "缺测、零流量、心跳",
+    "expected": "进口覆盖、受控车道需求、设备在线和平台选用分开。受控零需求不能借长经验，无观测不能填零。",
+    "pending": "同进口多摄像机分时过期，只有非受控车有流，只有心跳，只有阶段灯态。逐一断言缺测方向、有效期和允许动作。",
+    "required": {
+      "IN03.01": {"test": "test/test_platform_flow_coverage.py:PlatformFlowCoverageTests.test_camera_reporting_on_another_mapped_lane_distinguishes_zero_from_missing", "kind": "synthetic"},
+      "IN03.02": {"test": "test/test_platform_flow_coverage.py:PlatformFlowCoverageTests.test_reported_approach_without_a_lane_for_the_selected_phase", "kind": "synthetic"},
+      "IN03.03": {"test": "test/test_platform_flow_coverage.py:PlatformFlowCoverageTests.test_observed_zero_through_demand_keeps_the_healthy_candidate", "kind": "synthetic"},
+      "IN03.04": {"test": "test/test_controller_heartbeat.py:ControllerHeartbeatTests.test_only_identified_live_heartbeats_refresh_their_road", "kind": "synthetic"},
+      "IN03.05": {"test": "lib/data_ANS/tests/test_zero_demand_fallback.py:ZeroDemandFallbackTests.test_zero_demand_does_not_borrow_related_or_road_long_experience", "kind": "synthetic"},
+      "IN03.06": {"test": "lib/data_ANS/tests/test_zero_demand_fallback.py:ZeroDemandFallbackTests.test_uncontrolled_flow_does_not_count_as_controlled_demand", "kind": "synthetic"}
+    }
+  },
+  "IN04": {
+    "title": "阶段反馈质量与冷启动预算",
+    "expected": "稳定周期按选中方案和实际阶段对齐，拒绝卡灯、冲突、长缺口和未知阶段。保留合格本批证据。",
+    "pending": "两轮错序、切方案、第一轮不足、分母含坏记录。冷启动阶段预算不得被后续通用转换抹去，也不能跨方案错误借用。",
+    "required": {
+      "IN04.01": {"test": "lib/data_ANS/tests/test_flow_allocator_shadow.py:FlowAllocatorShadowTests.test_tongzhou_rejects_incomplete_or_sparse_input_but_accepts_qualified_window", "kind": "synthetic"},
+      "IN04.02": {"test": "lib/data_ANS/tests/test_flow_allocator_shadow.py:FlowAllocatorShadowTests.test_mature_window_uses_cycle_evidence_for_online_intersections", "kind": "synthetic"},
+      "IN04.03": {"test": "lib/data_ANS/tests/test_flow_time_allocator.py:FlowTimeAllocatorTests.test_unconfigured_stage_cannot_pass_full_window_quality", "kind": "synthetic"},
+      "IN04.04": {"test": "lib/data_ANS/tests/test_stage_unknown_boundaries.py:StageUnknownBoundaryTests.test_conflict_cannot_be_erased_by_duplicate_valid_records", "kind": "synthetic"},
+      "IN04.05": {"test": "lib/data_ANS/tests/test_cold_start_timing.py:ColdStartTimingTests.test_bad_stage_or_fewer_than_two_stable_cycles_cannot_activate", "kind": "synthetic"},
+      "IN04.06": {"test": "test/test_platform_entry.py:PlatformEntryTests.test_other_program_keeps_only_traceable_stage_durations", "kind": "synthetic"}
+    }
+  },
+  "TIM01": {
+    "title": "独放、共放与分段",
+    "expected": "保持实际阶段顺序，方向底数累计有效阶段。独放兼顾直左、共放按有效目标，重复方向保留原分段，不重复计时或借无依据余量。",
+    "pending": "重复阶段、对向非对称、专左、只报单进口。核对方向底数、最小绿以上秒数、有效目标和每阶段判据。",
+    "required": {
+      "TIM01.01": {"test": "lib/control_functions/global_processors/tests/test_tongzhou_flow.py:TongzhouFlowTests.test_single_release_and_shared_phase_do_not_duplicate_demand", "kind": "synthetic"},
+      "TIM01.02": {"test": "lib/control_functions/global_processors/tests/test_tongzhou_flow.py:TongzhouFlowTests.test_repeated_phases_share_total_demand", "kind": "synthetic"},
+      "TIM01.03": {"test": "test/test_platform_entry.py:PlatformEntryTests.test_shared_green_is_counted_once_on_both_axes_and_in_both_directions", "kind": "synthetic"},
+      "TIM01.04": {"test": "test/test_platform_entry.py:PlatformEntryTests.test_shared_green_respects_measurements_program_and_effective_bounds", "kind": "synthetic"},
+      "TIM01.05": {"test": "test/test_fine_turn_pilot.py:FineTurnPilotTests.test_budget_varies_and_no_evidence_keeps_asymmetric_split", "kind": "synthetic"}
+    }
+  },
+  "TIM02": {
+    "title": "局部缺测与证据过期",
+    "expected": "缺测独放守底数，合放一侧缺测不能减时，其他有依据阶段照常调整。整口缺测优先合法参考。",
+    "pending": "LR 缺 R、U 有效时 50/35 → 50/49，过期且同批参考仍有效再回 50/35。全口缺测、缺参考、超总绿以及恢复各验一次，检查实际允许发送的秒数。",
+    "required": {
+      "TIM02.01": {"test": "test/test_fine_turn_pilot.py:FineTurnPilotTests.test_missing_peer_protected_and_expiry_revalidates_original_table", "kind": "synthetic"},
+      "TIM02.02": {"test": "test/test_fine_turn_pilot.py:FineTurnPilotTests.test_partial_over_capacity_still_requires_current_observations", "kind": "synthetic"},
+      "TIM02.03": {"test": "test/test_fine_turn_pilot.py:FineTurnPilotTests.test_missing_repeated_zero_fixed_and_cap", "kind": "synthetic"},
+      "TIM02.04": {"test": "test/test_phase_demand.py:PhaseDemandTests.test_partial_coverage_reference_plan_uses_observed_stage_feedback", "kind": "synthetic"},
+      "TIM02.05": {"test": "test/test_phase_demand.py:PhaseDemandTests.test_slow_send_uses_only_the_still_valid_baseline_from_this_batch", "kind": "synthetic"},
+      "TIM02.06": {"test": "test/test_platform_workday_schedule.py:PlatformWorkdayScheduleTests.test_missing_flow_uses_valid_reference_and_blocks_infeasible_cycle_only", "kind": "synthetic"}
+    }
+  },
+  "TIM03": {
+    "title": "1700269 冷启动不抹去已验证目标",
+    "expected": "灯态稳定周期不足只限制依赖它的微调，不得清空质量合格的同批方向目标。超容量只加不减，不冒充阈值命中。",
+    "pending": "固定历史切片对应的脱敏输入，调度 2 方案 10 期望 50/38/72/47，禁止整口退回 20/38/25/47。再去掉经验版本或让输入质量失败，禁止盲目加秒。",
+    "required": {
+      "TIM03.01": {"test": "test/test_fine_turn_pilot.py:FineTurnPilotTests.test_evening_partial_observation_keeps_over_capacity_targets_across_sparse_round", "kind": "synthetic"},
+      "TIM03.02": {"test": "test/test_fine_turn_pilot.py:FineTurnPilotTests.test_insufficient_feedback_keeps_current_experience_only", "kind": "synthetic"},
+      "TIM03.03": {"test": "test/test_fine_turn_pilot.py:FineTurnPilotTests.test_cold_feedback_and_experience_each_apply_once", "kind": "synthetic"},
+      "TIM03.04": {"test": "test/test_fine_turn_pilot.py:FineTurnPilotTests.test_capacity_limit_is_not_a_threshold_hit_or_missing_table", "kind": "synthetic"}
+    }
+  },
+  "TIM04": {
+    "title": "高峰排队、平峰空放及短时断流",
+    "expected": "高峰核实排队与下游接收，平峰核实服务下限、空放和完整观测。阶段反馈微调保留原 3 秒约束，独立于经验重算。",
+    "pending": "排队矛盾、下游未知、失效、重复观测、断流后无当期放行证据。不得累计加秒或随机改变，旧反馈不得跨时段延用。",
+    "required": {
+      "TIM04.01": {"test": "lib/data_ANS/tests/test_phase_service.py:PhaseServiceTest.test_queue_only_discharge_requires_two_observed_releases_and_current_downstream_clear", "kind": "synthetic"},
+      "TIM04.02": {"test": "lib/data_ANS/tests/test_phase_service.py:PhaseServiceTest.test_repeated_real_queue_and_sustained_flow_still_need_downstream_confirmation", "kind": "synthetic"},
+      "TIM04.03": {"test": "lib/data_ANS/tests/test_phase_service.py:PhaseServiceTest.test_blocked_opposite_or_unknown_stale_or_cleared_witness_veto_extension", "kind": "synthetic"},
+      "TIM04.04": {"test": "lib/data_ANS/tests/test_phase_service.py:PhaseServiceTest.test_silent_required_lane_missing_camera_and_unrelated_lane_do_not_support_shrinking", "kind": "synthetic"},
+      "TIM04.05": {"test": "test/test_phase_demand.py:PhaseDemandTests.test_off_peak_shortens_only_observed_stages_and_respects_total_and_stage_floors", "kind": "synthetic"},
+      "TIM04.06": {"test": "test/test_platform_timetable.py:PlatformTimetableTests.test_recent_interruption_uses_matched_experience_and_expires_back_to_the_same_reference", "kind": "synthetic"}
+    }
+  },
+  "TIM05": {
+    "title": "半小时核准底数与候选学习",
+    "expected": "平台为默认。仅匹配版本、路口、签名、半小时与边界的已核准表可覆盖。反馈不足、缺测、超容量与普通候选不能自动变成长期依据。",
+    "pending": "核准 55/36 命中，15:00 或换车道回平台 50/35。无文件、未核准、越界、高峰低于参考、配置只改一项均验。新口无需预制底数。",
+    "required": {
+      "TIM05.01": {"test": "test/test_fine_turn_pilot.py:FineTurnPilotTests.test_candidate_counts_dates_and_only_approved_matching_window_is_consumed", "kind": "synthetic"},
+      "TIM05.02": {"test": "test/test_fine_turn_pilot.py:FineTurnPilotTests.test_published_baseline_matches_stage_layout_and_expires_at_half_hour", "kind": "synthetic"},
+      "TIM05.03": {"test": "test/test_fine_turn_pilot.py:FineTurnPilotTests.test_over_capacity_is_not_learned_as_a_matched_baseline", "kind": "synthetic"},
+      "TIM05.04": {"test": "test/test_platform_timetable.py:PlatformTimetableTests.test_synthesized_slot_never_uses_an_approved_fine_turn_base", "kind": "synthetic"}
+    }
+  },
+  "TIM06": {
+    "title": "车道容量与相关方向借时",
+    "expected": "有需求的受控车道需有覆盖依据。无记录的零槽不同于已实测零。直行、1A 专左各用自身车道，非容量车道排除。",
+    "pending": "静态口、原追加口及获动态资格的新口同输入。仅部分覆盖时不能命中、走超容量或借时；补足实测覆盖后允许。只换掩码不换表时旧命中失效。",
+    "required": {
+      "TIM06.01": {"test": "lib/data_ANS/tests/test_flow_time_allocator.py:FlowTimeAllocatorTests.test_partial_points_cannot_supply_threshold_or_over_capacity_time", "kind": "synthetic"},
+      "TIM06.02": {"test": "lib/data_ANS/tests/test_flow_time_allocator.py:FlowTimeAllocatorTests.test_explicitly_sampled_zero_lane_can_supply_direction_capacity", "kind": "synthetic"},
+      "TIM06.03": {"test": "lib/data_ANS/tests/test_flow_time_allocator.py:FlowTimeAllocatorTests.test_partial_point_cannot_be_borrowed_by_related_or_other_direction", "kind": "synthetic"},
+      "TIM06.04": {"test": "lib/data_ANS/tests/test_flow_time_allocator.py:FlowTimeAllocatorTests.test_moved_lanes_cannot_supply_own_related_or_road_fallback", "kind": "synthetic"},
+      "TIM06.05": {"test": "test/test_experience_reader.py:ExperienceReaderTests.test_only_published_coverage_for_the_current_table_reaches_both_allocators", "kind": "synthetic"},
+      "TIM06.06": {"test": "test/test_experience_reader.py:ExperienceReaderTests.test_recent_hit_expires_on_coverage_change_even_with_the_same_table", "kind": "synthetic"}
+    }
+  },
+  "LRN01": {
+    "title": "采集、日更与生效范围",
+    "expected": "采集、入池、达阈值、发布、运行读取、本轮命中分别核验。无表冷启动可积累，不发布空表，不放松显式白名单。",
+    "pending": "新口无历史→未达阈值→达标发布→读回命中。另设只采不更新口，验证未激活版本和隔离补训不会进入在线决策。",
+    "required": {
+      "LRN01.01": {"test": "lib/data_ANS/tests/test_experience_runtime.py:ExperienceRuntimeTests.test_default_collection_and_update_scopes_are_independent", "kind": "synthetic"},
+      "LRN01.02": {"test": "lib/data_ANS/tests/test_experience_runtime.py:ExperienceRuntimeTests.test_first_start_can_learn_from_empty_or_missing_table", "kind": "synthetic"},
+      "LRN01.03": {"test": "lib/data_ANS/tests/test_experience_runtime.py:ExperienceRuntimeTests.test_bootstrap_preserves_sample_threshold_and_does_not_publish_empty_table", "kind": "synthetic"},
+      "LRN01.04": {"test": "lib/data_ANS/tests/test_experience_runtime.py:ExperienceRuntimeTests.test_19_and_49_new_points_still_require_sample_threshold", "kind": "synthetic"},
+      "LRN01.05": {"test": "lib/data_ANS/tests/test_experience_pool.py:ExperiencePoolTests.test_collection_only_road_is_stored_but_cannot_change_table", "kind": "synthetic"},
+      "LRN01.06": {"test": "test/test_platform_entry.py:PlatformEntryTests.test_explicit_pilot_and_learning_scopes_remain_authoritative", "kind": "synthetic"}
+    }
+  },
+  "LRN02": {
+    "title": "事件日、长周期与迟到补录",
+    "expected": "来源日按事件时间，保留跨十分钟稳定周期和长周期判定。日更、补录、迟到重扫、幂等和重建顺序保持原约束。",
+    "pending": "跨日 FLOW/EXTEND/QUEUE，晚到更正、已完成日重复、次日上下文变化。不能遗漏、重复计数或把复用写成新发布。",
+    "required": {
+      "LRN02.01": {"test": "lib/data_ANS/tests/test_cycle_quality.py:CycleQualityTests.test_two_hundred_second_cycles_expand_when_three_do_not_fit", "kind": "synthetic"},
+      "LRN02.02": {"test": "lib/data_ANS/tests/test_raw_feedback_normalizer.py:RawFeedbackNormalizerTests.test_online_feedback_can_verify_two_in_window_cycles_with_a_crossing_third", "kind": "synthetic"},
+      "LRN02.03": {"test": "lib/data_ANS/tests/test_raw_feedback_normalizer.py:RawFeedbackNormalizerTests.test_crossing_cycle_must_be_observed_consecutive_and_stable", "kind": "synthetic"},
+      "LRN02.04": {"test": "lib/data_ANS/tests/test_experience_runtime.py:ExperienceRuntimeTests.test_scheduler_latest_source_is_yesterday", "kind": "synthetic"},
+      "LRN02.05": {"test": "test/test_backfill_auto.py:AutoBackfillTests.test_auto_reuses_multiple_days_and_requires_rebuild_for_late_history", "kind": "synthetic"},
+      "LRN02.06": {"test": "test/test_experience_tools.py:ExperienceToolsTests.test_added_next_day_context_and_queue_recheck_completed_day", "kind": "synthetic"}
+    }
+  },
+  "LRN03": {
+    "title": "撤销、重登与日内换绑",
+    "expected": "活动配置与旧数据有独立生命周期。撤销 A 不应让健康 B 永久失去学习。保留活动表校验、可恢复历史和变更前证据。",
+    "pending": "A 有历史经验后正式撤销并移出配置，B 仍有合格样本。A 同号换布局重登，旧经验不得静默套用。跨变更学习按有效区间处理，无法证明的窗口排除并说明。",
+    "required": {
+      "LRN03.01": {"test": "lib/data_ANS/tests/test_experience_runtime.py:ExperienceRuntimeTests.test_invalid_nonempty_or_wrong_type_table_still_blocks_learning", "kind": "synthetic"},
+      "LRN03.02": {"test": "lib/data_ANS/tests/test_experience_runtime.py:ExperienceRuntimeTests.test_daily_job_runs_raw_data_to_versioned_table_update", "kind": "synthetic"},
+      "LRN03.03": {"test": "lib/data_ANS/tests/test_experience_release.py:ExperienceReleaseTests.test_runtime_compatibility_keeps_legacy_records_as_warnings", "kind": "synthetic"},
+      "LRN03.04": {"test": "test/test_experience_tools.py:ExperienceToolsTests.test_configuration_replaced_mid_scan_does_not_commit_or_mark_complete", "kind": "synthetic"},
+      "LRN03.05": {"test": "test/test_detector_rebinding.py:DetectorRebindingTests.test_inflight_message_cannot_follow_moved_detector_or_return_to_old_revision", "kind": "synthetic"}
+    }
+  },
+  "LRN04": {
+    "title": "发布一致性与回滚",
+    "expected": "只读当前生效版本，表、掩码和元数据一致。采样、候选、发布和回滚分离。",
+    "pending": "原子替换、发布中断、旧哈希、回滚恢复、同表换掩码。确认候选不生效，邻口不丢，恢复一次且不重复混入。",
+    "required": {
+      "LRN04.01": {"test": "lib/data_ANS/tests/test_experience_publication_consistency.py:ExperiencePublicationConsistencyTests.test_manifest_interruption_is_recovered_with_original_rollback_snapshot", "kind": "synthetic"},
+      "LRN04.02": {"test": "lib/data_ANS/tests/test_experience_publication_consistency.py:ExperiencePublicationConsistencyTests.test_new_measured_zero_publishes_and_rolls_back_masks_with_same_table", "kind": "synthetic"},
+      "LRN04.03": {"test": "lib/data_ANS/tests/test_experience_publication_consistency.py:ExperiencePublicationConsistencyTests.test_rollback_rejects_bad_digest_stale_manifest_or_missing_config_before_writing", "kind": "synthetic"},
+      "LRN04.04": {"test": "lib/data_ANS/tests/test_experience_publication_consistency.py:ExperiencePublicationConsistencyTests.test_interrupted_rollback_recovers_once_without_reactivating_withdrawn_table", "kind": "synthetic"},
+      "LRN04.05": {"test": "test/test_experience_reader.py:ExperienceReaderTests.test_atomic_publish_and_rollback_refresh_without_restart", "kind": "synthetic"},
+      "LRN04.06": {"test": "test/test_experience_review.py:ExperienceReviewTest.test_backfill_only_stages_and_export_reads_active_until_launch", "kind": "synthetic"}
+    }
+  },
+  "CTL01": {
+    "title": "单口异常与整批故障分级",
+    "expected": "已证明局限于单口的异常须保留诊断和原有合法处置，健康口继续协调、复核、回送。涉及全局快照或安全完整性失败保留原整批保护。",
+    "pending": "海淀、通州两组及新增口同批，在构建请求前和计算中分别制造局部失败。检查坏口撤帧、健康口实收、协调未被长度判断跳过。保留全局失败反例和恢复首批。",
+    "required": {
+      "CTL01.01": {"test": "test/integration/test_decision_tracing.py:DecisionTracingIntegrationTest.test_worker_failure_before_request_build_is_not_missing_from_trace", "kind": "synthetic"},
+      "CTL01.02": {"test": "test/integration/test_decision_tracing.py:DecisionTracingIntegrationTest.test_concurrent_workers_keep_road_identity_and_candidate_isolation", "kind": "synthetic"},
+      "CTL01.03": {"test": "test/test_fixed_control_integration.py:FixedControlIntegrationTest.test_fixed_control_preserves_selector_failure_default_result_without_retry", "kind": "synthetic"},
+      "CTL01.04": {"test": "test/test_decision_pipeline.py:PeriodicDecisionPipelineTest.test_failed_finalization_leaves_previous_warehouse_batch", "kind": "synthetic"},
+      "CTL01.05": {"test": "test/integration/test_safety_gate.py:SafetyGateIntegrationTest.test_unexpected_safety_error_does_not_publish_a_new_batch", "kind": "synthetic"}
+    }
+  },
+  "CTL02": {
+    "title": "协调后复检与独立安全证据",
+    "expected": "协调后再核上下限、周期、阶段及最终编号。独立配置覆盖、路口配置回退、部分覆盖和无依据分开，不能把部分验证记作完整。",
+    "pending": "冲突、缺独立规则、时段最小绿、超总绿、全零与当前最低总绿不可满足。只接受原有合法回退，不能自动编造现场规则。",
+    "required": {
+      "CTL02.01": {"test": "test/integration/test_safety_gate.py:SafetyGateIntegrationTest.test_global_coordination_corruption_restores_captured_baseline_candidate", "kind": "synthetic"},
+      "CTL02.02": {"test": "test/integration/test_safety_gate.py:SafetyGateIntegrationTest.test_post_coordinate_bounds_are_clamped_before_publication", "kind": "synthetic"},
+      "CTL02.03": {"test": "test/integration/test_safety_gate.py:SafetyGateIntegrationTest.test_payload_uses_the_program_and_timings_checked_by_the_gate", "kind": "synthetic"},
+      "CTL02.04": {"test": "test/unit/test_bounds_coverage.py:BoundsCoverageTests.test_road_fallback_repairs_duration_but_does_not_upgrade_independent_safety", "kind": "synthetic"},
+      "CTL02.05": {"test": "test/unit/test_bounds_coverage.py:BoundsCoverageTests.test_platform_partial_uses_both_sources_and_retains_independent_minimum", "kind": "synthetic"},
+      "CTL02.06": {"test": "test/unit/test_bounds_coverage.py:BoundsCoverageTests.test_synthesized_platform_program_is_not_a_registered_road_info_plan", "kind": "synthetic"}
+    }
+  },
+  "CTL03": {
+    "title": "批次、TCP 实收与故障",
+    "expected": "逐帧按当前有效性复核，区分候选、入仓、验证、重复广播、多连接、写入、接收与现场执行。",
+    "pending": "慢客户端、日志盘故障、断连、同秒同方案不同批次。检查实际字节和连接关联，不能串批、双算或将写入当作设备执行。",
+    "required": {
+      "CTL03.01": {"test": "test/test_result_sender.py:ResultSenderTest.test_slow_broadcast_rechecks_each_client_and_holds_expired_frame", "kind": "synthetic"},
+      "CTL03.02": {"test": "test/test_result_sender.py:ResultSenderTest.test_guard_io_error_skips_only_unverified_frame", "kind": "synthetic"},
+      "CTL03.03": {"test": "test/test_tcp_runtime_server.py:TcpRuntimeServerTest.test_audit_disk_failure_keeps_live_subscription_and_subsequent_frames", "kind": "synthetic"},
+      "CTL03.04": {"test": "test/test_tcp_runtime_server.py:TcpRuntimeServerTest.test_real_disconnect_only_removes_broken_client_and_never_logs_failed_send", "kind": "synthetic"},
+      "CTL03.05": {"test": "test/test_online_evidence_export.py:OnlineEvidenceExportTest.test_joins_latest_send_by_batch_when_different_decisions_share_the_same_plan", "kind": "synthetic"},
+      "CTL03.06": {"test": "test/test_online_evidence_export.py:ConnectionEvidenceTest.test_same_second_multiple_connections_or_repeated_log_is_not_rebroadcast", "kind": "synthetic"}
+    }
+  },
+  "CTL04": {
+    "title": "同门协调与显式走廊范围",
+    "expected": "既有协调仍在入仓前，新增影子建议保持只读，动态登记不自动入廊。严核阶段、执行证据、路段、时间和批次类型。",
+    "pending": "同一批关闭、开启、超时、冲突及缺证对比帧与许可。时间戳同值异类型不得证明实况。接口按唯一交接文档维护，不改同门算法。",
+    "required": {
+      "CTL04.01": {"test": "test/integration/test_green_wave_shadow.py:GreenWaveShadowTests.test_one_recommendation_after_publication_never_replaces_frames_or_permits", "kind": "synthetic"},
+      "CTL04.02": {"test": "test/integration/test_green_wave_shadow.py:GreenWaveShadowTests.test_dual_strategy_conflict_or_incomplete_feedback_does_not_change_results_or_permits", "kind": "synthetic"},
+      "CTL04.03": {"test": "test/integration/test_green_wave_shadow.py:GreenWaveShadowTests.test_unsafe_slow_proposal_does_not_block_publication_or_change_permissions", "kind": "synthetic"},
+      "CTL04.04": {"test": "test/test_corridor_device_evidence.py:DeviceEvidenceTests.test_feedback_program_switch_inside_device_green_invalidates_baseline", "kind": "synthetic"},
+      "CTL04.05": {"test": "test/test_region_replay_evidence.py:RegionReplayEvidenceTests.test_embedded_booleans_do_not_match_integer_evidence", "kind": "synthetic"},
+      "CTL04.06": {"test": "test/test_tongzhou_coordination_input.py:CorridorInputTests.test_only_explicit_tongzhou_roads_can_subscribe", "kind": "synthetic"}
+    }
+  },
+  "CTL05": {
+    "title": "Core 独立与查询权限",
+    "expected": "Agent、模型、MCP 故障不阻断控制。登记范围与账号查询权限独立，禁止空缓存冒充运行实况。",
+    "pending": "新口热增叠加查询超时、在途撤权、切批和代理故障。健康控制帧与关闭 Agent 时一致，未授权用户看不到新增口。",
+    "required": {
+      "CTL05.01": {"test": "test/test_core_startup_boundary.py:CoreStartupBoundaryTests.test_cold_core_import_and_composition_without_optional_packages", "kind": "synthetic"},
+      "CTL05.02": {"test": "test/test_plan_faults.py:IndependentControlTests.test_faults_do_not_gate_receive_decide_or_broadcast", "kind": "synthetic"},
+      "CTL05.03": {"test": "test/test_phase5_control.py:ControlIsolationTests.test_stalled_worker_saturation_disconnect_revoke_and_recovery", "kind": "synthetic"},
+      "CTL05.04": {"test": "test/test_ops_backend_scope.py:BackendScopeTests.test_core_rechecks_scope_during_dispatch_and_drops_stale_result", "kind": "synthetic"},
+      "CTL05.05": {"test": "test/test_live_result_read.py:LiveResultRead.test_switch_never_mixes_frame_and_batch", "kind": "synthetic"}
+    }
+  },
+  "OPS01": {
+    "title": "配置外置、升级与回切",
+    "expected": "shared 与实例隔离，旧版升级保留接口写入、命名空间和已删除配置，异常恢复保持可回退。",
+    "pending": "预检后平台继续更新、启动中断、迁移后回切、编译包启动。不能重新播种旧平台名单、覆盖用户配置或改运维原命令。",
+    "required": {
+      "OPS01.01": {"test": "test/test_config_store.py:ConfigTransactions.test_multi_file_rollback_and_atomic_commit", "kind": "synthetic"},
+      "OPS01.02": {"test": "test/test_config_sync_integrity.py:ConfigSyncIntegrityTests.test_handover_preserves_old_http_write_and_preflight_deletion", "kind": "synthetic"},
+      "OPS01.03": {"test": "test/test_config_upgrade.py:UpgradeTests.test_controller_scope_cannot_disappear_at_deploy_or_start", "kind": "synthetic"},
+      "OPS01.04": {"test": "test/test_config_upgrade.py:UpgradeTests.test_install_restart_preserves_shared_and_never_reseeds_deletions", "kind": "synthetic"},
+      "OPS01.05": {"test": "test/test_config_upgrade.py:ShellUpgradeTest.test_original_deploy_and_start_with_post_preflight_changes", "kind": "synthetic"}
+    }
+  },
+  "OPS02": {
+    "title": "核准底数、实例快照及日包",
+    "expected": "需随批次保存当时生效的实例范围、选择策略、核准底数、经验与车道掩码。日包仍是一条命令，旧包不要求补传。",
+    "pending": "同日先后两版核准底数、跨半小时、配置换绑，宿主故意放不同表。回放只读包内快照。明确未启用、未匹配和版本缺失，最后一种不得判可比。",
+    "required": {
+      "OPS02.01": {"test": "test/test_fine_turn_pilot.py:FineTurnPilotTests.test_published_baseline_matches_stage_layout_and_expires_at_half_hour", "kind": "synthetic"},
+      "OPS02.02": {"test": "test/test_replay_config_sources.py:ReplaySourcesTest.test_same_table_different_published_lane_coverage_is_not_the_same_input", "kind": "synthetic"},
+      "OPS02.03": {"test": "test/test_daily_sources.py:DailySourcesTests.test_boot_change_pool_switch_and_midnight_boundary", "kind": "synthetic"},
+      "OPS02.04": {"test": "test/test_daily_package.py:DailyPackageTests.test_partial_can_have_null_references_without_host_fallback", "kind": "synthetic"},
+      "OPS02.05": {"test": "test/test_replay_day.py:ReplayDay.test_old_raw_input_cannot_borrow_configuration", "kind": "synthetic"}
+    }
+  },
+  "OPS03": {
+    "title": "日包归档及历史证据边界",
+    "expected": "业务日 D 日志、D−1 来源日经验报告和 D 实际在用经验分开。保留旧包、当日预热、启动及切换边界。",
+    "pending": "缺前一日报告、历史材料少一段、跨零点、切池与重启。缺报告不得强制补包；无法复现段注明局限，不能借当日宿主配置或跨段预热。",
+    "required": {
+      "OPS03.01": {"test": "test/test_daily_export.py:DailyExport.test_one_command_retry_and_missing_core_log", "kind": "synthetic"},
+      "OPS03.02": {"test": "test/test_daily_export.py:DailyExport.test_missing_previous_learning_is_advisory_only", "kind": "synthetic"},
+      "OPS03.03": {"test": "test/test_daily_sources.py:DailySourcesTests.test_ignore_same_day_report_and_next_day_pool", "kind": "synthetic"},
+      "OPS03.04": {"test": "test/test_day_batches.py:DayBatchTests.test_compare_separates_replay_permission_from_send_and_log_clock", "kind": "synthetic"},
+      "OPS03.05": {"test": "test/test_day_worker.py:DayWorkerTests.test_warmup_same_timestamp_and_permission_are_batch_scoped", "kind": "synthetic"},
+      "OPS03.06": {"test": "test/test_corridor_day.py:CorridorDayTests.test_legacy_and_package_use_the_same_passages_without_disclosing_identifiers", "kind": "synthetic"}
+    }
+  },
+  "OPS04": {
+    "title": "新口诊断、批次和真实采用",
+    "expected": "新口可按路口、批次和真实时间定位输入、经验版本、目标、人工改动、边界、最终帧及回送。缺证记未知。",
+    "pending": "对新口让经验命中后被复核裁剪或撤销，报告不能称完整采用。未知组不能默归海淀。同批相同内容不同连接不能当多次决策。",
+    "required": {
+      "OPS04.01": {"test": "test/test_production_diagnostics.py:ProductionDiagnosticsTests.test_shadow_keeps_real_lane_vectors_config_and_experience_profile", "kind": "synthetic"},
+      "OPS04.02": {"test": "test/test_production_diagnostics.py:ProductionDiagnosticsTests.test_registered_platform_road_records_batch_and_experience_in_summary", "kind": "synthetic"},
+      "OPS04.03": {"test": "test/test_production_diagnostics.py:ProductionDiagnosticsTests.test_final_log_distinguishes_manual_offset_from_bound_clipping", "kind": "synthetic"},
+      "OPS04.04": {"test": "test/test_production_diagnostics.py:ProductionDiagnosticsTests.test_send_log_fingerprint_matches_formatted_plan_without_changing_wire", "kind": "synthetic"},
+      "OPS04.05": {"test": "test/test_learning_evidence.py:LearningEvidenceTest.test_unknown_effect_if_only_hit_or_unverified_version", "kind": "synthetic"},
+      "OPS04.06": {"test": "test/test_learning_evidence.py:LearningEvidenceTest.test_batch_is_exact_by_road_day_and_identifier_without_duplicate_guess", "kind": "synthetic"}
+    }
+  },
+  "QA01": {
+    "title": "可信基线与逐口跨版本对照",
+    "expected": "冻结兼容场景和独立基线，按实例、输入时刻和路口对齐，维护每批应出现及应撤销集合。批准的新增变化单列。",
+    "pending": "对照自身副本不能证明版本等价。两边同漏一口、假动态、重复帧、阶段换序、0 变 false、42 变 42.0 均须报错。只忽略跨口排列和重新生成的标识值，仍核对关联。",
+    "required": {
+      "QA01.07": {"test": "test/test_road_migration.py:MigrationTests.test_same_frame_different_permission_or_type", "kind": "synthetic", "subtests": {"permission": 3}},
+      "QA01.01": {"test": "test/test_road_migration.py:MigrationTests.test_two_groups_and_receipt_order", "kind": "isolated_tcp"},
+      "QA01.02": {"test": "test/test_road_migration.py:MigrationTests.test_corruption", "kind": "synthetic", "count": 8},
+      "QA01.03": {"test": "test/test_mixed_roads.py:MixedRoadTests.test_non_target_and_sequence_changes_are_detected", "kind": "synthetic"},
+      "QA01.04": {"test": "test/test_compare_release_replays.py:CompareReleaseReplaysTest.test_numeric_type_changes_are_visible", "kind": "synthetic"},
+      "QA01.05": {"test": "test/test_compare_release_replays.py:CompareReleaseReplaysTest.test_recorded_input_configuration_clock_or_seed_differences_block_comparison", "kind": "synthetic"},
+      "QA01.06": {"test": "test/test_compare_release_replays.py:CompareReleaseReplaysTest.test_no_unobserved_group_gets_a_pass", "kind": "synthetic"}
+    }
+  },
+  "QA02": {
+    "title": "入仓与可发送性分别比较",
+    "expected": "对比同一历史批次的候选、整仓帧、许可、复检选中帧及原因。单口过滤只用于下钻，不代替整仓。",
+    "pending": "保持入仓完全一致，只改为拒发、观测过期回基准或改变许可。比较必须定位到该口该批，模拟可发不得当作真实发送。",
+    "required": {
+      "QA02.01": {"test": "test/test_compare_release_replays.py:CompareReleaseReplaysTest.test_missing_and_new_roads_are_reported_without_allowlisting_whole_groups", "kind": "synthetic"},
+      "QA02.02": {"test": "test/test_day_batches.py:DayBatchTests.test_compare_rejects_conflicting_decisions_and_does_not_infer_send", "kind": "synthetic"},
+      "QA02.03": {"test": "test/test_day_worker.py:DayWorkerTests.test_guard_replacement_and_rejection_use_selected_payload", "kind": "synthetic"},
+      "QA02.04": {"test": "test/test_platform_flow_coverage.py:PlatformFlowCoverageTests.test_resend_checks_updated_bounds_and_withdrawal_during_validation", "kind": "synthetic"},
+      "QA02.05": {"test": "test/test_phase_demand.py:PhaseDemandTests.test_slow_send_uses_only_the_still_valid_baseline_from_this_batch", "kind": "synthetic"}
+    }
+  },
+  "QA03": {
+    "title": "必测项防静默消失",
+    "expected": "复用 CI 四套 discover 的真实执行结果。声明必测项并保存独立期望，记录未发现、跳过、失败、中断和未验证。",
+    "pending": "关键用例移除、改名未映射、跳过、零样本、必达子场景未到、改测试预期掩盖退化，均应暴露。需新增专门的回归清单自检，当前引用仅为数据反例。",
+    "required": {
+      "QA03.01": {"test": "test/test_road_migration.py:MigrationTests.test_corruption", "kind": "synthetic", "count": 8},
+      "QA03.02": {"test": "test/test_compare_release_replays.py:CompareReleaseReplaysTest.test_duplicate_empty_malformed_and_nonfinite_results_fail", "kind": "synthetic"},
+      "QA03.03": {"test": "test/test_tongzhou_ci.py:GateTests.test_real_outcomes_and_redaction", "kind": "synthetic", "count": 7, "subtests": {"passed": 1, "skipped": 2, "failed": 1, "error": 1, "expected_failure": 1, "unexpected_success": 1}},
+      "QA03.04": {"test": "test/test_tongzhou_ci.py:GateTests.test_missing_samples_and_interruption", "kind": "synthetic", "count": 3, "subtests": {"invalid": 3}},
+      "QA03.05": {"test": "test/test_tongzhou_ci.py:GateTests.test_baseline_loss_rename_skip_and_assertion_drift", "kind": "synthetic"},
+      "QA03.06": {"test": "test/test_tongzhou_ci.py:GateTests.test_increment_and_evidence_scope", "kind": "synthetic", "count": 4, "subtests": {"review": 4}},
+      "QA03.07": {"test": "test/test_tongzhou_ci.py:GateTests.test_stale_report_rejected", "kind": "synthetic", "count": 4, "subtests": {"version": 4}},
+      "QA03.08": {"test": "test/test_tongzhou_ci.py:GateTests.test_required_subcases_and_reuse", "kind": "synthetic", "count": 1, "subtests": {"no_dynamic": 1}}
+    }
+  },
+  "REG06": {
+    "title": "平台展示分数与旧控制随机状态",
+    "expected": "新口展示分数位于约定范围且不消费旧控制随机状态。",
+    "pending": "跨版相同随机种子下联验历史组候选。",
+    "required": {
+      "REG06.01": {"test": "test/test_dynamic_admission.py:DynamicAdmissionTests.test_new_display_score_does_not_consume_legacy_control_randomness", "kind": "synthetic"}
+    }
+  }
+ }
+}
