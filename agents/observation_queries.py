@@ -64,6 +64,27 @@ def _reply(road, status, message, **data):
     ).to_dict()
 
 
+def plan_reply(cross_id, status, batch=None, plan=None):
+    if status == "partial":
+        return _reply(cross_id, "partial", "日包不读取当前结果仓，请按批次核对归档决策。")
+    if status == "published":
+        return _reply(
+            cross_id,
+            "published",
+            f"当前结果仓批次 {batch}，方案 {plan['program']}，各阶段 {plan['greens']} 秒。"
+            "仅核实入仓，未查同批发送。请按批次核对发送日志。",
+            batch_id=batch,
+            plan=plan,
+            sources={"plan": "result_warehouse"},
+        )
+    return _reply(
+        cross_id,
+        status,
+        "当前结果仓无可核验方案。",
+        sources={"plan": "result_warehouse" if status == "no_match" else None},
+    )
+
+
 def _moment(day, clock):
     if day is None and clock is None:
         return None
@@ -375,21 +396,8 @@ class ObservationQueries:
             frame = (row.get("additional") or {}).get("tlLogic") or {}
             if str(frame.get("id")) == cross_id:
                 plan = _frame(frame)
-                return _reply(
-                    cross_id,
-                    "published",
-                    f"当前结果仓批次 {batch}，方案 {plan['program']}，各阶段 {plan['greens']} 秒。"
-                    "仅核实入仓，未查同批发送。请按批次核对发送日志。",
-                    batch_id=batch,
-                    plan=plan,
-                    sources={"plan": "result_warehouse"},
-                )
-        return _reply(
-            cross_id,
-            "no_match" if self.service else "unavailable",
-            "当前结果仓无可核验方案。",
-            sources={"plan": "result_warehouse" if self.service else None},
-        )
+                return plan_reply(cross_id, "published", batch, plan)
+        return plan_reply(cross_id, "no_match" if self.service else "unavailable")
 
     def sent(self, cross_id, date=None, time=None):
         verified_day(day=date)

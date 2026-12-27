@@ -21,6 +21,17 @@ def plan_scope(scope):
     return scope
 
 
+def parse_scope(reply):
+    item, = reply.contents
+    if str(item.uri) != SCOPE_URI:
+        raise ValueError("Core 授权目录不匹配")
+    fields = json.loads(item.text)
+    if fields["tools"] != [GENERATED] or fields["all_roads"] is not False:
+        raise PermissionError("Core 只读试点授权无效")
+    fields["tools"] = frozenset(fields["tools"])
+    return plan_scope(ReadScope(**fields))
+
+
 class StdioPlanBackend:
     """宿主在同一个 AnyIO portal 上保持已连接的 MCP Client，退出会话后不重连。"""
 
@@ -33,14 +44,7 @@ class StdioPlanBackend:
 
     def scope(self) -> ReadScope:
         reply = self._portal.call(partial(self._client.read_resource, SCOPE_URI, cache_mode="bypass"))
-        item, = reply.contents
-        if str(item.uri) != SCOPE_URI:
-            raise ValueError("Core 授权目录不匹配")
-        fields = json.loads(item.text)
-        if fields["tools"] != [GENERATED] or fields["all_roads"] is not False:
-            raise PermissionError("Core 只读试点授权无效")
-        fields["tools"] = frozenset(fields["tools"])
-        return plan_scope(ReadScope(**fields))
+        return parse_scope(reply)
 
     def invoke_scoped(self, name, arguments, *, expected_scope):
         if name != GENERATED or set(arguments) != {"cross_id"}:
