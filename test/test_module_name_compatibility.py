@@ -36,6 +36,8 @@ MODULE_PAIRS = (
     ("agents.ops_specialists", "agent.ops_specialists"),
     ("agents.ops_coordination_review", "agent.ops_coordination_review"),
     ("agents.ops_legacy", "agent.ops_legacy"),
+    ("agents.ops_mcp", "agent.ops_mcp"),
+    ("agents.plan_service", "agent.plan_service"),
 )
 
 
