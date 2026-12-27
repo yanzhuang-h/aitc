@@ -49,7 +49,9 @@ def delivery(parent, sha):
     # 复用已校验依赖，模拟安装标记，实际运行预检和原启动脚本。
     env_dir = version / ".venv"
     (env_dir / "bin").mkdir(parents=True)
-    (env_dir / "bin/python").symlink_to(sys.executable)
+    launcher = env_dir / "bin/python"
+    launcher.write_text(f'#!/bin/sh\nexec "{sys.executable}" "$@"\n')
+    launcher.chmod(0o700)
     (env_dir / ".aitc-release").write_text(str(version))
     port, key = 18095, token_hex(32)
     env = dict(PATH=os.defpath, HOME=str(parent), OPENBLAS_NUM_THREADS="1", TZ="Asia/Shanghai",
@@ -98,12 +100,16 @@ def delivery(parent, sha):
 def install(root, src, sha, wheels):
     dst = root / "versions" / sha
     dst.mkdir(parents=True)
-    for package in ("agents", "app", "models", "datahub", "lib", "control", "runtime", "safety", "infra"):
+    for package in ("agents", "app", "models", "datahub", "lib", "safety", "infra", "offline_tools", "time_schedule", "tools"):
         for path in (src / package).rglob("*.py"):
             output = dst / path.relative_to(src)
             output.parent.mkdir(exist_ok=True, parents=True)
             shutil.copyfile(path, output)
-    shutil.copyfile(src / "agents/ops_prompts.md", dst / "agents/ops_prompts.md")
+    # phase_check 导入需要同提交的只读基准。禁止指向运行中 Core 的配置根或挂载共享数据。
+    for rel in ("Lambdas.py", "phase_check.py", "intersection_result_config.json", "agents/ops_prompts.md",
+                "agents/skills/aitc-timing-evidence/SKILL.md"):
+        (dst / rel).parent.mkdir(exist_ok=True, parents=True)
+        shutil.copyfile(src / rel, dst / rel)
     subprocess.run([sys.executable, "-m", "venv", dst / ".venv"], check=True)
     pip = [dst / ".venv/bin/python", "-I", "-m", "pip", "--isolated", "--disable-pip-version-check"]
     subprocess.run(pip + ["install", "-q", "--no-index", "--find-links", wheels, "--only-binary=:all:",
@@ -137,7 +143,11 @@ def agent(root, sha, base, previous, wheels):
             with (root / "logs" / (dst.name + ".log")).open("w") as log:
                 process = subprocess.Popen(cmd, cwd=current, env=env, stdout=log, stderr=log)
                 try:
-                    wait_for(lambda: health(ports["port"]))
+                    def ready():
+                        if process.poll() is not None:
+                            raise RuntimeError("独立入口启动失败")
+                        return health(ports["port"])
+                    wait_for(ready)
                     row = core(2 * index)
                     start = core("counts")
                     for status in (200, 200, 503):
@@ -162,8 +172,9 @@ def agent(root, sha, base, previous, wheels):
                     assert counts["reads"] - start["reads"] == 2
                     assert memory.is_file() and not (memory.stat().st_mode & 0o077)
                 finally:
-                    process.terminate()
-                    assert process.wait(8) == 0
+                    if process.poll() is None:
+                        process.terminate()
+                        assert process.wait(8) == 0
             assert core(2 * index + 1)["batch_id"] != row["batch_id"]
             core("rotate")
             print(json.dumps(dict(version=dst.name[:8], stopped=True, next_core_cycle_received=True)))
