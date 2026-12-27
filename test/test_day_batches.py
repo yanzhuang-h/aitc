@@ -50,6 +50,18 @@ class DayBatchTests(TestCase):
     def select(self, start=0, end=60, batch=None):
         return select_batches(self.root, self.manifest, self.start + start, self.start + end, batch)
 
+    def test_confirmed_activation_before_scorable_batch(self):
+        self.point(10, B)
+        self.batch("earlier", 11, B, skip="input")
+        self.batch("selected", 21, B)
+        activations = {}
+        groups, gaps = select_batches(self.root, self.manifest, self.start + 20, self.start + 22,
+                                      "selected", activations=activations)
+        self.assertEqual(activations, {1: self.start + 11})
+        self.assertFalse(gaps)
+        self.assertEqual(groups[0]["batch_ids"], ["selected"])
+        self.assertTrue(self.select(0, 20, "earlier")[1])
+
     def test_rollback_restart_same_clock_and_parts(self):
         self.point(10, B)
         self.point(20)
