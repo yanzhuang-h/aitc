@@ -41,6 +41,7 @@ WHEELS_DIR = REPO / "dist" / "offline_wheels"
 
 # ---- 需要编译加密的包（递归全部 .py，__init__.py 保持源码）----
 PROTECT_DIRS = [
+    "core",
     "lib",
     "time_schedule",
     "app",
@@ -123,6 +124,7 @@ RUNTIME_MARKDOWN = {
 
 # 冒烟测试：这些模块必须能导入
 CRITICAL_IMPORTS = [
+    "core.queries.plans",
     "agent.ops_mcp",
     "agent.plan_service",
     "agent.ops_agent",

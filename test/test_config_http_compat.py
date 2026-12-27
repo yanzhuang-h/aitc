@@ -256,7 +256,7 @@ def _copy_program(source, release):
     release.mkdir()
     for file in (p for p in source.iterdir() if p.suffix in (".py", ".so")):
         shutil.copyfile(file, release / file.name)
-    for package in ("agent", "agents", "app", "contracts", "control", "datahub", "infra", "legacy", "lib",
+    for package in ("agent", "agents", "app", "contracts", "core", "control", "datahub", "infra", "legacy", "lib",
                     "models", "offline_tools", "runtime", "safety", "time_schedule", "tools"):
         for file in (source / package).rglob("*"):
             if file.suffix not in (".py", ".so"):
