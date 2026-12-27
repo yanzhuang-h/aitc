@@ -206,6 +206,8 @@ async def _judge(policy, run, task):
     call = dict(invoked=False, network_attempted=False)
 
     def invoke():
+        # 计数器可能是模型服务的 /tokenize。没有权限时连计数请求也不能包含证据。
+        _authorize(run)
         used = policy.count_tokens(run.messages(instructions, payload))
         if type(used) is not int or not 0 < used < task.token_budget:
             raise _Stopped("budget")

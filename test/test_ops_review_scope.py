@@ -112,6 +112,16 @@ class ReviewScopeTests(unittest.TestCase):
 
         self.backend.invoke_scoped = change
         self.check_review("scope", 0, revoked=True)
+        self.count.assert_not_called()
+
+    def test_revoked_by_the_time_token_count_returns(self):
+        def revoke(_):
+            self.scope = replace(self.scope, revision="v2")
+            return 100
+
+        self.count.side_effect = revoke
+        self.check_review("scope", 0, revoked=True)
+        self.count.assert_called_once()
 
     def test_revoked_during_review_discards_verdict(self):
         def revoke(_):
