@@ -8,7 +8,9 @@ import json
 import math
 import re
 from secrets import token_hex
-from threading import BoundedSemaphore, Event, Thread
+from socket import SHUT_RD
+from threading import BoundedSemaphore, Event, Thread, Timer
+from time import perf_counter
 from typing import Mapping
 
 from lib._local_json_store import unique_keys
@@ -74,7 +76,8 @@ class _Login:
                 raise ValueError
             result = handle_conversation(self.harness, body, memory, self.id + scope.ref)
         trace = result["meta"]["trace"]
-        trace.update(login_ref=_link(self.id), authority_ref=_link(scope.ref), source_ref=_link(scope.source))
+        trace.update(login_ref=_link(self.id), authority_ref=_link(scope.ref), source_ref=_link(scope.source),
+                     revision_ref=_link(scope.revision))
         # 后端复核工具读取。这里再核实整次请求，涵盖无工具的计划、取消与补问。
         if self.scope().ref != scope.ref:
             raise PermissionError
@@ -88,6 +91,18 @@ class _Handler(BaseHTTPRequestHandler):
     # 独立入口不记录 URL、原始请求、模型响应或认证字段。
     def log_message(self, *args):
         pass
+
+    def handle(self):
+        # socket 超时只约束两次读之间的间隔。逐字节发送也不能无限占用槽位。
+        self._reader = Timer(self.server._timeout, self.connection.shutdown, args=(SHUT_RD,))
+        self._reader.start()
+        try:
+            super().handle()
+        finally:
+            self._reader.cancel()
+
+    def send_error(self, code, message=None, explain=None):
+        self._reject(code)
 
     def _send(self, code, body):
         output = json.dumps(body, ensure_ascii=False, allow_nan=False).encode()
@@ -113,6 +128,7 @@ class _Handler(BaseHTTPRequestHandler):
             self._reject(404)
 
     def do_POST(self):
+        start = perf_counter()
         if self.path != "/api/agent/query":
             return self._reject(404)
         headers = self.headers
@@ -128,6 +144,7 @@ class _Handler(BaseHTTPRequestHandler):
             return self._reject(400)
         try:
             raw = self.rfile.read(int(sizes[0]))
+            self._reader.cancel()
             if len(raw) != int(sizes[0]):
                 raise ValueError
             body = json.loads(raw.decode(), object_pairs_hook=unique_keys)
@@ -142,6 +159,7 @@ class _Handler(BaseHTTPRequestHandler):
             return self._reject(503)
         if login.revoked.is_set():
             return self._reject(401)
+        result["meta"]["trace"].update(request_id=token_hex(16), host_ms=round((perf_counter() - start)*1000, 3))
         self._send(code, result)
 
 
