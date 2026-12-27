@@ -206,5 +206,31 @@ class CompareReleaseReplaysTest(unittest.TestCase):
             self.assertEqual(main(args[:-2]), 1)
 
 
+    def test_module_and_direct_script_preserve_status_and_order(self):
+        import subprocess
+        import sys
+
+        root = Path(__file__).resolve().parents[1]
+        for label, launch, cwd in (
+            ("direct", ["-I", str(root / "tools/compare_release_replays.py")], self.root),
+            ("module", ["-E", "-s", "-m", "tools.compare_release_replays"], root),
+        ):
+            with self.subTest(guard=label):
+                command = [sys.executable, "-B", *launch, "--baseline", str(self.baseline),
+                           "--candidate", str(self.candidate)]
+                self.write(self.candidate)
+                same = subprocess.run(command, cwd=cwd, capture_output=True, timeout=15)
+                self.assertEqual(same.returncode, 0, same.stderr)
+                self.assertEqual(json.loads(same.stdout), self.compare())
+                self.write(self.candidate, batches=[self.batch[::-1]])
+                changed = subprocess.run(command, cwd=cwd, capture_output=True, timeout=15)
+                self.assertEqual(changed.returncode, 1, changed.stderr)
+                self.assertTrue(json.loads(changed.stdout)["order_changes"])
+                exists = subprocess.run([*command, "--output", str(self.baseline / "summary.json")],
+                                        cwd=cwd, capture_output=True, timeout=15)
+                self.assertEqual(exists.returncode, 2, exists.stderr)
+                self.assertEqual(json.loads((self.baseline / "summary.json").read_bytes()), self.summary)
+
+
 if __name__ == "__main__":
     unittest.main()

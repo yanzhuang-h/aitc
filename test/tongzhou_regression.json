@@ -1,5 +1,5 @@
 {"schema": 1, "seed_sha256": "8c5f081d392b32ad6eea1e8a264f1d7a804590166f925be49f487a1cf3e3f9c0",
- "review": {"ids": ["QA04"], "reason": "依赖 D1。QA04 核对原比较函数和离线汇总、监控不得导入测试夹具或评测运行器。原 investigation-030 截止点继承与仅篡改答案反例沿用两个既有测试模块。旧报告不写回，不重复跑 92 题。回退同步恢复离线入口的统计实现。", "base": "18e007a4208cd7a4db14a733addc304d682b112b"},
+ "review": {"ids": ["QA01", "QA04"], "reason": "保留日包逐序比较和原参数。补旧脚本及模块两种进程的 0/1/2 退出码与只读反例，双向导入同对象。", "base": "3a92107307f3d5e01e9c4fb8837e2df6042d0c1a"},
  "scenarios": {
 
   "QA04": {
@@ -12,7 +12,7 @@
       "QA04.06": {"test": "test/test_evaluation_cli.py:EvaluationCliTests.test_commands_without_running_cases", "kind": "synthetic", "count": 4, "subtests": {"ops_eval": 1, "eval_ops_agent": 1, "eval_ops_planning": 1, "ops_eval_ci": 1}},
       "QA04.07": {"test": "test/test_evaluation_cli.py:EvaluationCliTests.test_version_local_paths_and_old_bindings", "kind": "synthetic"},
       "QA04.05": {"test": "test/test_qwen_smoke.py:QwenSmokeTests.test_local_only_entries_and_import_orders", "kind": "synthetic", "count": 5, "subtests": {"old_script": 1, "old_module": 1, "new_module": 1, "old_first": 1, "new_first": 1}},
-      "QA04.01": {"test": "test/test_module_name_compatibility.py:ModuleNameCompatibilityTests.test_both_import_orders_share_a_single_module", "kind": "synthetic", "count": 64, "subtests": {"old_first": 32, "new_first": 32}},
+      "QA04.01": {"test": "test/test_module_name_compatibility.py:ModuleNameCompatibilityTests.test_both_import_orders_share_a_single_module", "kind": "synthetic", "count": 66, "subtests": {"old_first": 33, "new_first": 33}},
       "QA04.02": {"test": "test/test_layout_compatibility.py:LayoutCompatibilityTests.test_public_module_commands", "kind": "synthetic", "count": 5, "subtests": {"plan_core": 1, "plan_cli": 1, "replay": 1, "capture": 1, "safety_audit": 1}},
       "QA04.03": {"test": "test/test_layout_compatibility.py:LayoutCompatibilityTests.test_core_paths_from_foreign_cwd", "kind": "synthetic", "count": 2, "subtests": {"baseline": 1, "shared": 1}},
       "QA04.04": {"test": "test/test_layout_compatibility.py:LayoutCompatibilityTests.test_agent_resources_without_control_or_inference", "kind": "synthetic"}
@@ -532,6 +532,7 @@
     "expected": "冻结兼容场景和独立基线，按实例、输入时刻和路口对齐，维护每批应出现及应撤销集合。批准的新增变化单列。",
     "counterexample": "对照自身副本不能证明版本等价。两边同漏一口、假动态、重复帧、阶段换序、0 变 false、42 变 42.0 均须报错。只忽略跨口排列和重新生成的标识值，仍核对关联。",
     "required": {
+      "QA01.10": {"test": "test/test_compare_release_replays.py:CompareReleaseReplaysTest.test_module_and_direct_script_preserve_status_and_order", "kind": "synthetic", "count": 2, "subtests": {"direct": 1, "module": 1}},
       "QA01.08": {"test": "test/test_replay_brief.py:ReplayBriefTests.test_summary_preserves_whole_warehouse_order_and_detects_other_road", "kind": "synthetic"},
       "QA01.09": {"test": "test/test_compare_release_replays.py:CompareReleaseReplaysTest.test_instance_group_is_recorded_not_taken_from_host", "kind": "synthetic"},
       "QA01.07": {"test": "test/test_road_migration.py:MigrationTests.test_same_frame_different_permission_or_type", "kind": "synthetic", "subtests": {"permission": 3}},
