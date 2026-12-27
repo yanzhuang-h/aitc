@@ -199,7 +199,7 @@ def _window(day, begin, finish):
     return current, midnight, start, end
 
 
-def _execute(args, work, output):
+def _execute(args, work, output, observe_plan=None):
     current, midnight, start, end = _window(args.day, args.start, args.end)
     code = work / "src"
     _private_code(code)
@@ -237,7 +237,8 @@ def _execute(args, work, output):
             from tools.day_batches import compare_history
             success = {item["index"] for item in info["segments"]}
             checked = [group if index in success else None for index, group in enumerate(groups, 1)]
-            info["history"] = compare_history(root, checked, output, (info["inputs"]["send"] or {}).get("path"))
+            info["history"] = compare_history(root, checked, output, (info["inputs"]["send"] or {}).get("path"),
+                                              observe_plan=observe_plan)
             if not info["history"]["rows"]:
                 info["gaps"].append("所选路口没有匹配的复算结果")
             elif info["history"]["conflicting_decisions"] or info["history"]["invalid_lines"]:
@@ -265,6 +266,7 @@ def main():
     parser.add_argument("--road")
     parser.add_argument("--batch")
     parser.add_argument("--compare", type=Path)
+    parser.add_argument("--brief", action="store_true", help="终端显示批次摘要。配合 --road 查看单口，仍计算全仓")
     args = parser.parse_args()
     os.umask(0o077)
     try:
@@ -278,8 +280,11 @@ def main():
             output.mkdir(mode=0o700)
         else:
             output = Path(tempfile.mkdtemp(prefix="aitc-replay-" + args.day + "-", dir="/tmp"))
+        if args.brief:
+            from tools.replay_brief import Brief
+            brief = Brief(args.road)
         with tempfile.TemporaryDirectory(dir=output) as folder:
-            info = _execute(args, Path(folder), output)
+            info = _execute(args, Path(folder), output, brief.observe if args.brief and args.road else None)
         if args.compare:
             from tools.compare_release_replays import compare_replays
             left = _read(args.compare / "report.json")
@@ -290,9 +295,12 @@ def main():
             info["comparisons"] = [compare_replays(args.compare / path, output / path)
                                    for path in [f"{s['index']:04d}/replay" for s in info["segments"]]]
         _write(output / "report.json", info)
-        print(json.dumps(dict(report=str(output / "report.json"), status=info["status"],
-                              inputs=info["selected_inputs"], segments=len(info["segments"]),
-                              gaps=info["gaps"][:8]), ensure_ascii=False))
+        if args.brief:
+            brief.show(info, output, args.compare)
+        else:
+            print(json.dumps(dict(report=str(output / "report.json"), status=info["status"],
+                                  inputs=info["selected_inputs"], segments=len(info["segments"]),
+                                  gaps=info["gaps"][:8]), ensure_ascii=False))
         if info["gaps"] or not info["segments"]:
             return 2
         return int(any(c["status"] != "identical_in_sample" for c in info.get("comparisons", [])))

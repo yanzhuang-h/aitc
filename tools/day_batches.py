@@ -227,7 +227,7 @@ def _targets(db, groups, output):
     return logs, selected
 
 
-def _index_history(db, root, logs, selected, send_path, stats):
+def _index_history(db, root, logs, selected, send_path, stats, observe_plan):
     # 每个启动段只扫一次。仅把复算所选批次、路口的摘要写入临时索引。
     for name, boot in list(logs.items()) + ([(send_path, None)] if send_path else []):
         path = root / name
@@ -244,10 +244,12 @@ def _index_history(db, root, logs, selected, send_path, stats):
                     if not record or record[1] != "decision" or selected.get(record[0]) != boot:
                         continue
                     row = json.loads(line[line.index(b"{"):])
+                    batch = row["batch_id"]
                     summary = json.dumps(_summary(row))
-                    db.execute("""UPDATE pairs SET conflict=conflict OR (history IS NOT NULL AND history != ?),
-                               history=? WHERE batch=? AND road=?""",
-                               (summary, summary, row["batch_id"], str(row["intersection_id"])))
+                    hit = db.execute("""UPDATE pairs SET conflict=conflict OR (history IS NOT NULL AND history != ?),
+                                     history=? WHERE batch=? AND road=?""",
+                                     (summary, summary, batch, str(row["intersection_id"])))
+                    plan = row.get("formatted_plan")
                 else:
                     row = json.loads(line)
                     batch = row["AITC_DECISION_BATCH_ID"]
@@ -259,11 +261,14 @@ def _index_history(db, root, logs, selected, send_path, stats):
                     if not math.isfinite(stamp):
                         raise ValueError
                     basis = "AITC_SOCKET_SENT_AT_MS" if socket_timestamp(row) is not None else "AITC_SYS_TS"
-                    db.execute("""INSERT INTO sends SELECT ?,?,?,?,?
-                               WHERE EXISTS(SELECT 1 FROM pairs WHERE batch=? AND road=?)""",
-                               (batch, road, plan_fingerprint(plan), stamp, basis, batch, road))
+                    hit = db.execute("""INSERT INTO sends SELECT ?,?,?,?,?
+                                     WHERE EXISTS(SELECT 1 FROM pairs WHERE batch=? AND road=?)""",
+                                     (batch, road, plan_fingerprint(plan), stamp, basis, batch, road))
             except (KeyError, ValueError, TypeError, AttributeError, RecursionError, OverflowError):
                 stats["invalid_lines"] += 1
+                continue
+            if observe_plan and hit.rowcount and isinstance(plan, dict):
+                observe_plan(batch, plan, boot is None)
 
 
 def _report(db, target, stats):
@@ -314,7 +319,8 @@ def _report(db, target, stats):
         target.write(json.dumps(item, ensure_ascii=False, allow_nan=False) + "\n")
 
 
-def compare_history(root: Path, groups: list[dict], output: Path, send_path: str | None) -> dict:
+def compare_history(root: Path, groups: list[dict], output: Path, send_path: str | None,
+                    *, observe_plan=None) -> dict:
     """只接收已验日包及其分段。历史发送与虚拟时钟下的准入判断分别报告。"""
     root, output = Path(root).absolute(), Path(output).absolute()
     stats = dict(file="history.jsonl", rows=0, compared=0, changed=0, missing_decisions=0,
@@ -328,7 +334,7 @@ def compare_history(root: Path, groups: list[dict], output: Path, send_path: str
         """)
         logs, selected = _targets(db, groups, output)
         if selected:
-            _index_history(db, root, logs, selected, send_path, stats)
+            _index_history(db, root, logs, selected, send_path, stats, observe_plan)
         with (output / stats["file"]).open("x", encoding="utf-8") as target:
             _report(db, target, stats)
     return stats
