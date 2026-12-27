@@ -33,6 +33,8 @@ class ReleaseWorkflowTest(TestCase):
     def test_split_install_lists_stay_in_source_and_cli_modules_remain_runnable(self):
         (self.root / "requirements").mkdir()
         (self.root / "requirements/core.txt").write_text("-c ../requirements.txt\n")
+        (self.root / "requirements/agent-files.txt").touch()
+        (self.root / "requirements/install_agent.py").touch()
         (self.root / "requirements.txt").touch()
         probe = self.root / "tools" / "phase5_probe.py"
         probe.touch()
@@ -42,11 +44,16 @@ class ReleaseWorkflowTest(TestCase):
             path.parent.mkdir(exist_ok=True)
             path.touch()
 
+        agent_modules = ("observation_contract", "observation_queries", "ops_agent", "ops_runtime", "ops_specialists")
+        for name in agent_modules:
+            (self.root / "agents" / (name + ".py")).touch()
         release.prune(self.root)
         self.assertFalse(probe.exists())
         self.assertFalse((self.root / "requirements").exists())
         self.assertFalse((self.root / "requirements.txt").exists())
         modules, _ = release.collect_modules(self.root)
+        for name in agent_modules:
+            self.assertIn((f"agents.{name}", f"agents/{name}.py"), modules)
         for public in entries:
             rel = public.replace(".", "/") + ".py"
             impl = public.replace(".", "._")
