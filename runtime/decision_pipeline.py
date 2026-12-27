@@ -24,7 +24,7 @@ from datahub.classifier import DataKind
 from datahub.service import TrafficDataHub
 from infra.logging import LoggingMixin, decision_batch_id, plan_fingerprint
 from lib.control_functions.types import IntersectionControlRequest
-from lib.road_groups import road_group
+from lib.instance_roads import road_group
 from lib.cross_info_functions import CROSS_INFO_PATH
 from lib.data_ANS.experience_reader import load_json_cached
 from lib.data_ANS.lane_policy import LANE_COUNT

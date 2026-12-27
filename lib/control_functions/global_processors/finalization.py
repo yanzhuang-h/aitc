@@ -3,7 +3,7 @@ import json
 import logging
 from infra.logging import decision_batch_id
 from lib.floating_value import apply_floating_value
-from lib.road_groups import road_group
+from lib.instance_roads import road_group
 from lib.intersection_strategy import uses_platform_phase_timing
 from .phase_adapter import phase_bounds, complete_phase_cycle
 

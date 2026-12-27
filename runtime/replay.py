@@ -222,6 +222,7 @@ def _registration(app, day):
                         if active else uses_platform_phase_timing(road)))
     return {
         'registered_count': len(roads),
+        **({'platform_only': True} if paths.PLATFORM_ONLY else {}),
         **({'publication_revision': active.registry.revision, 'registration_issues': dict(active.issues)}
            if active is not None else {}),
         'missing_historical_schedules': [road for road in historical

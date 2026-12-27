@@ -145,7 +145,7 @@ def _probe():
         permits_leading_zero, platform_scope, requires_schedule, selected_schedule_id,
     )
     from lib.platform_timetable import compile_timetable
-    from lib.road_groups import TONGZHOU
+    from lib.instance_roads import TONGZHOU
     from phase_check import replace_intersection_result_config
     from runtime.application import create_application
     from runtime.registration import road_fingerprint

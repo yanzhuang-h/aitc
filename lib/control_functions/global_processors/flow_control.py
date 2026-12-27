@@ -11,7 +11,7 @@ from lib.fine_turn_reference import uses_fine_turn
 from .fine_turn import fine_turn_plan
 from .phase_demand import adjust_phase_service
 from lib.data_ANS.phase_definitions import PHASE_DIRECTION_MAP
-from lib.road_groups import road_group
+from lib.instance_roads import road_group
 from lib.intersection_strategy import requires_schedule, uses_platform_phase_timing, program_id_override
 from lib.control_functions.global_processors.phase_adapter import (
     allocate_phase_budget, allocate_phase_times, complete_phase_cycle, matching_phase_offsets,

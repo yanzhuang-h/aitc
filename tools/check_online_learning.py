@@ -405,7 +405,7 @@ def main(argv=None) -> int:
     from lib.data_ANS import experience_runtime as runtime, flow_allocator_shadow as shadow
     from lib.data_ANS.experience_reader import runtime_experience_path
     from lib.data_ANS.experience_release import _canonical_hash
-    from lib.road_groups import road_group
+    from lib.instance_roads import road_group
 
     log_dir = args.log_dir or Path(os.environ.get("AITC_RUNTIME_OUTPUT_DIR") or LOGS_DIR)
     copied = args.log_dir is not None

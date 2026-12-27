@@ -6,7 +6,7 @@ configured pilot roads. Every error falls back to the legacy schedule.
 """
 
 from app.paths import PLATFORM_ONLY
-from lib.road_groups import road_group
+from lib.instance_roads import road_group
 from lib.intersection_strategy import (
     PLATFORM_PHASE_ROAD_IDS, get_platform_scope, supports_online_experience_growth, uses_platform_phase_timing,
 )

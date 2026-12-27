@@ -6,7 +6,7 @@ import os
 from lib.controller_timetable import validate_fixed_reference
 from lib.data_ANS.experience_reader import load_json_cached
 from lib.intersection_strategy import get_platform_scope
-from lib.road_groups import TONGZHOU
+from lib.instance_roads import TONGZHOU
 
 
 def fine_turn_roads():

@@ -1,5 +1,5 @@
 {"schema": 1, "seed_sha256": "8c5f081d392b32ad6eea1e8a264f1d7a804590166f925be49f487a1cf3e3f9c0",
- "review": {"ids": ["REG05"], "reason": "独立纯平台实例空启动、登记、撤销、同号恢复和跨实例路径保护。", "base": "22afe549a1fb8f7ed6778979d3fac2a14010a646"},
+ "review": {"ids": ["QA01", "REG05"], "reason": "离线比较不导入本机运行配置。独立平台标识、同号路口与北京静态分组分开，覆盖无宿主数据根目录。", "base": "22afe549a1fb8f7ed6778979d3fac2a14010a646"},
  "scenarios": {
 
   "REG01": {
@@ -454,6 +454,8 @@
     "expected": "冻结兼容场景和独立基线，按实例、输入时刻和路口对齐，维护每批应出现及应撤销集合。批准的新增变化单列。",
     "pending": "对照自身副本不能证明版本等价。两边同漏一口、假动态、重复帧、阶段换序、0 变 false、42 变 42.0 均须报错。只忽略跨口排列和重新生成的标识值，仍核对关联。",
     "required": {
+      "QA01.08": {"test": "test/test_replay_brief.py:ReplayBriefTests.test_summary_preserves_whole_warehouse_order_and_detects_other_road", "kind": "synthetic"},
+      "QA01.09": {"test": "test/test_compare_release_replays.py:CompareReleaseReplaysTest.test_instance_group_is_recorded_not_taken_from_host", "kind": "synthetic"},
       "QA01.07": {"test": "test/test_road_migration.py:MigrationTests.test_same_frame_different_permission_or_type", "kind": "synthetic", "subtests": {"permission": 3}},
       "QA01.01": {"test": "test/test_road_migration.py:MigrationTests.test_two_groups_and_receipt_order", "kind": "isolated_tcp"},
       "QA01.02": {"test": "test/test_road_migration.py:MigrationTests.test_corruption", "kind": "synthetic", "count": 8},

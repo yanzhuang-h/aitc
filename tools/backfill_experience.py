@@ -83,7 +83,7 @@ def _report_gaps(days):
 
 def _road_ids(value, root):
     from lib.intersection_strategy import PLATFORM_PHASE_ROAD_IDS
-    from lib.road_groups import TONGZHOU
+    from lib.instance_roads import TONGZHOU
 
     selection = value.strip().lower()
     if selection in {"online", "tongzhou"}:
@@ -155,7 +155,7 @@ def main(argv=None) -> int:
     from lib.data_ANS import experience_runtime as runtime
     from lib.data_ANS.experience_reader import runtime_experience_path
     from lib.intersection_strategy import PLATFORM_PHASE_ROAD_IDS
-    from lib.road_groups import TONGZHOU
+    from lib.instance_roads import TONGZHOU
 
     table = runtime.published_experience_path()
     read_table = runtime_experience_path()
