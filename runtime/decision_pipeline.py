@@ -27,6 +27,7 @@ from lib.control_functions.types import IntersectionControlRequest
 from lib.instance_roads import road_group
 from lib.cross_info_functions import CROSS_INFO_PATH
 from lib.data_ANS.experience_reader import load_json_cached
+from lib import decision_materials
 from lib.data_ANS.lane_policy import LANE_COUNT
 from lib.intersection_strategy import uses_platform_phase_timing, supports_online_experience_growth
 from lib.platform_flow_coverage import flow_observed_until, sensor_layout_digest
@@ -137,7 +138,7 @@ class PeriodicDecisionPipeline(LoggingMixin):
 
     def run_once(self) -> list[dict[str, Any]]:
         """聚合当前窗口数据，执行路口决策并更新结果仓库。"""
-        with self._batch_lock, read_lock():
+        with decision_materials.freeze_materials(), self._batch_lock, read_lock():
             if self.admission is None:
                 return self._run_locked()
             with self.admission.activate():
@@ -154,8 +155,8 @@ class PeriodicDecisionPipeline(LoggingMixin):
                        dict(registration.issues))
         if revision := current_id():
             from app.run_history import experience_id
-            self._info("aitc.config_batch batch_id=%s config_snapshot_id=%s experience_id=%s",
-                       batch_id, revision, experience_id() or "unknown")
+            self._info("aitc.config_batch batch_id=%s config_snapshot_id=%s experience_id=%s context_id=%s",
+                       batch_id, revision, experience_id() or "unknown", decision_materials.current_id(revision))
         traces = {
             road: DecisionTrace(batch_id=batch_id, intersection_id=road,
                                 control_policy=type(self.control_policy).__name__)

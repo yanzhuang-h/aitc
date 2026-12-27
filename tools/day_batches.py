@@ -13,7 +13,7 @@ from tempfile import NamedTemporaryFile
 from infra.logging import plan_fingerprint
 from infra.send_evidence import sent_timestamp, socket_timestamp
 
-from tools.daily_logs import CONFIG, PREFIX, _clock
+from tools.daily_logs import CONFIG, PREFIX, _clock, context_id
 from tools.daily_sources import _plain, _stamp
 
 
@@ -45,7 +45,7 @@ def _record(line):
         if not binding:
             raise ValueError
         batch, config, experience = (value.decode("ascii") for value in binding.groups())
-        return batch, "config", (config, experience)
+        return batch, "config", (config, experience, context_id(line))
     offset = line.index(b"{")
     match = _HEADER.match(line, offset)
     if match:
@@ -140,23 +140,28 @@ def select_batches(root: Path, manifest: dict, start: float, end: float,
         point = points[index] if index >= 0 else {}
         key = tuple(point.get(k) for k in _KEYS)
         boot, config, experience, commit = key
+        context = batch.refs[2] if batch.refs else "unknown"
         if batch.conflict or batch.inputs > 1:
             issue = "批次重复或跨启动段冲突"
         elif not batch.refs or not batch.decided or not batch.inputs:
             issue = "缺少同批配置绑定、输入或决策"
-        elif (boot != batch.boot or batch.refs != (config, experience) or not commit
+        elif (boot != batch.boot or batch.refs[:2] != (config, experience) or not commit
               or f"config_versions/{config}/manifest.json" not in files
               or f"experience_history/{experience}/manifest.json" not in files):
             issue = "启动段、配置或经验与生效时间线不符或引用缺失"
+        elif context not in ("legacy", "disabled") and (
+                context == "unknown" or f"decision_materials/{context}.json" not in files):
+            issue = "核准底数或布局版本缺失，禁止借用当前配置"
         elif groups and stamp < groups[-1]["decision_times"][-1]:
             issue = "批次起点逆序，无法按原顺序回放"
         if issue:
             gaps.append(f"{identity} {issue}")
             last = None
             continue
-        if key != last:
-            groups.append(dict(zip(_KEYS, key), decision_times=[], batch_ids=[], server_files=logs[boot]))
-            last = key
+        if (key, context) != last:
+            groups.append(dict(zip(_KEYS, key), decision_times=[], batch_ids=[],
+                               context_id=context, server_files=logs[boot]))
+            last = key, context
         groups[-1]["decision_times"].append(stamp)
         groups[-1]["batch_ids"].append(identity)
     if not groups and not gaps:

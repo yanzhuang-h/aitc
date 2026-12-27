@@ -4,8 +4,8 @@ import json
 import os
 
 from lib.controller_timetable import validate_fixed_reference
-from lib.data_ANS.experience_reader import load_json_cached
 from lib.intersection_strategy import get_platform_scope
+from lib.decision_materials import approved_document
 from lib.instance_roads import TONGZHOU
 
 
@@ -33,10 +33,10 @@ def approved_slot(road, slot, minute, signature, lows, highs, period, band):
     """只有指定了审核版本，且配置指纹、时段及原安全边界同时匹配才生效。"""
     slot = {**slot, "base_signature": signature}
     path = os.getenv("AITC_APPROVED_FINE_TURN_PATH")
-    if not path:
-        return slot
     try:
-        document = load_json_cached(path)
+        document = approved_document(path)
+        if document is None:
+            return slot
         if document.get("status") != "approved" or not document.get("version"):
             return {**slot, "baseline_issue": "底数版本未核准"}
         half = minute[:3] + ("00" if minute[3:] < "30" else "30")
