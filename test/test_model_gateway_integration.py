@@ -325,12 +325,15 @@ class ModelGatewayIntegrationTest(unittest.TestCase):
             "none": nullcontext(),
             "gateway": patch("models.OpenAICompatibleLLMClient", side_effect=ConnectionError),
             "agent": patch("agents.harness.AgentHarness", side_effect=RuntimeError),
-            "missing_modules": patch.dict(sys.modules, {"agents.harness": None, "agents.mcp_server": None, "mcp": None}),
+            "missing_modules": patch.dict(sys.modules, {
+                "agents.harness": None, "agent.harness": None,
+                "agents.mcp_server": None, "core.mcp": None, "core.mcp.plans": None, "mcp": None,
+            }),
             "mcp_disconnect": nullcontext(),
         }
         for fault, simulate in cases.items():
             provider = "qwen" if fault == "gateway" else "disabled"
-            with self.subTest(fault=fault), isolated_runtime(), simulate, \
+            with self.subTest(fault=fault, guard=fault), isolated_runtime(), simulate, \
                     model_application(provider) as app, startup_without_servers(app):
                 app.start()
                 handler = app.http_server._build_handler()
