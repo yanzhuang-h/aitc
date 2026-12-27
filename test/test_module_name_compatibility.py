@@ -41,6 +41,7 @@ MODULE_PAIRS = (
     ("tools.ops_eval", "evaluation.ops_eval"),
     ("tools.ops_eval_catalog", "evaluation.ops_eval_catalog"),
     ("tools.ops_investigations", "evaluation.ops_investigations"),
+    ("tools.compare_release_replays", "evaluation.core.compare_release_replays"),
 )
 
 
