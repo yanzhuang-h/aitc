@@ -62,6 +62,10 @@ class _Login:
             raise PermissionError
         return plan_scope(scope)
 
+    def revalidate_scope(self, expected):
+        # 专家派发前和交付前不能只核对本次 HTTP 请求内缓存的目录。
+        return self.scope().ref == expected and self._authority().ref == expected
+
     def invoke_scoped(self, name, arguments, *, expected_scope):
         if self.revoked.is_set() or name != GENERATED or set(arguments) != {"cross_id"}:
             raise PermissionError

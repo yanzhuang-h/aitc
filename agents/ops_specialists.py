@@ -37,11 +37,11 @@ ROLES = MappingProxyType({
 class ReviewTask:
     role: str
     purpose: str
-    tool: str
+    tool: str | None
     arguments: Mapping
     result_status: str
     evidence_ref: str
-    model: str
+    model: str | None
     deadline: float
     token_budget: int
     facts: Mapping
@@ -87,7 +87,7 @@ class Specialists:
 
     def register(self, role: str, *, tools, model: str, handler: Callable[[ReviewTask], Awaitable[str]]):
         allowed = frozenset(tools)
-        if role not in ROLES or role in self._reviewers or not allowed or not (
+        if role != _SINGLE or role in self._reviewers or not allowed or not (
             allowed <= ROLES[role][1] & DIAGNOSTICS & set(self._registry.names())
         ):
             raise ValueError("专家角色或工具范围无效")
@@ -126,6 +126,14 @@ class Specialists:
             return ToolResponse.ok("复核完成。", {"role": role, "verdict": verdict, "evidence_ref": task.evidence_ref})
 
 
+def warehouse_receipt(turn, event):
+    """在结果仓调用现场保留不可变关联。返回给客户端的 Trace 不能单独充当授权。"""
+    facts = event.get("result_facts") or {}
+    return (turn.approval_ref, turn.trace_id, event.get("tool_call_id"), turn.scope_ref,
+            turn.arguments.get("cross_id"), event.get("batch_id"), facts.get("program"),
+            tuple(facts.get("greens", ())))
+
+
 def _bind(role, model, turn, reply, deadline, token_budget):
     name = turn.tool
     trace = reply.get("meta", {}).get("trace", {})
@@ -148,6 +156,10 @@ def _bind(role, model, turn, reply, deadline, token_budget):
         raise ValueError
     source = None
     facts = result_facts(data)
+    if name == GENERATED and (turn.review_receipt != warehouse_receipt(turn, event)
+                              or turn.scope_ref != turn.confirmed["request"].get("scope_ref")
+                              or event.get("batch_id") != data.get("batch_id")):
+        raise _Stopped("scope")
     if name == GENERATED and data["status"] == "published":
         # 复核只承认结果仓的 plan。混合发送或上报字段时，不猜测事实来源。
         if (not isinstance(data.get("plan"), dict) or "sent" in data or "report" in data
@@ -157,7 +169,7 @@ def _bind(role, model, turn, reply, deadline, token_budget):
         source = (data.get("sources") or {}).get("plan")
         if (source != "result_warehouse" or event["sources"].get("plan") != source
                 or data.get("cross_id") != turn.arguments["cross_id"]
-                or not data.get("batch_id") or event.get("batch_id") != data["batch_id"]
+                or not data.get("batch_id")
                 or event.get("result_facts") != facts
                 or not facts.keys() >= {"program", "greens"}):
             raise _Stopped("scope")
@@ -170,12 +182,18 @@ def _bind(role, model, turn, reply, deadline, token_budget):
 def _authorize(run):
     from .ops_plan import build
 
-    if run.turn.approved_until is None or monotonic() >= run.turn.approved_until:
+    turn = run.turn
+    if turn.approved_until is None or monotonic() >= turn.approved_until:
         raise _Stopped("expired")
+    if not turn.approval_ref or turn.approval_ref != run.approval_ref:
+        raise _Stopped("scope")
     try:
-        # 以原主体重新获取只读范围，不以先前的摘要授予权限。
+        # 独立登录会缓存请求初始目录，派发和交付时须向原主体的后端复核。
+        revalidate = getattr(run.host.backend, "revalidate_scope", None)
+        if revalidate and revalidate(turn.scope_ref) is not True:
+            raise PermissionError
         checked = build(run.host, run.plan["request"])
-    except (ValueError, TypeError, KeyError, OverflowError):
+    except (ValueError, TypeError, KeyError, OverflowError, OSError):
         raise _Stopped("scope") from None
     if (checked != run.plan or checked != run.turn.confirmed
             or checked["request"].get("scope_ref") != run.turn.scope_ref):
@@ -188,6 +206,8 @@ async def _judge(policy, run, task):
     call = dict(invoked=False, network_attempted=False)
 
     def invoke():
+        # 计数器可能是模型服务的 /tokenize。没有权限时连计数请求也不能包含证据。
+        _authorize(run)
         used = policy.count_tokens(run.messages(instructions, payload))
         if type(used) is not int or not 0 < used < task.token_budget:
             raise _Stopped("budget")
@@ -214,12 +234,10 @@ async def _judge(policy, run, task):
                usage.get("prompt_tokens", 0) + usage.get("completion_tokens", 0)) > task.token_budget:
             raise _Stopped("budget")
         event["degradation"] = None
-    # 外部目录也可能失联，复查不能阻塞事件循环或延长授权。
-    await asyncio.wrap_future(_WORKERS.submit(copy_context().run, _authorize, run))
     return result["verdict"]
 
 
-def review_latest(policy: ReviewPolicy, run, reply, trace):
+def _review(policy: ReviewPolicy, run, reply, trace):
     """同步 HTTP 入口每次认领至多委派一次。复核信息独立返回，不回写工具答案。"""
     def skip(reason):
         with step("specialist", role=_SINGLE, tool=GENERATED, status="skipped", review_status=reason):
@@ -258,3 +276,33 @@ def review_latest(policy: ReviewPolicy, run, reply, trace):
         error = result.meta["error"]
         return {"status": "unavailable" if error == "failed" else error}
     return {"status": "completed", **result.data}
+
+
+def review_latest(policy: ReviewPolicy, run, reply, trace):
+    """模型失败也要复核访问权。核权失败时返回无业务证据的错误，不能退回原答。"""
+    review = _review(policy, run, reply, trace)
+    if review["status"] != "not_applicable":
+        turn = run.turn
+        try:
+            if not turn.approved_until or monotonic() >= turn.approved_until:
+                raise _Stopped("expired")
+            timeout = policy.timeout if type(policy.timeout) in (int, float) and policy.timeout > 0 else 1
+            remaining = min(timeout, run.deadline - monotonic(), turn.approved_until - monotonic())
+            if remaining <= 0:
+                raise TimeoutError
+            _WORKERS.submit(copy_context().run, _authorize, run).result(timeout=remaining)
+            if monotonic() >= turn.approved_until:
+                raise _Stopped("expired")
+        except (_Stopped, TimeoutError) as error:
+            reason = "timeout" if isinstance(error, TimeoutError) else str(error)
+            # 即使工具或模型曾成功，撤权后也不交付批次、路口、参数、引用、事实或判词。
+            allowed = {"name", "status", "step_id", "parent_step_id", "elapsed_ms", "invoked",
+                       "network_attempted", "usage"}
+            for event in trace["steps"]:
+                for key in event.keys() - allowed:
+                    del event[key]
+            turn.arguments, turn.tool, turn.scope_ref, turn.review_receipt = {}, None, None, None
+            return ToolResponse.error("本次确认已失效或无法核实，请重新确认查询。",
+                                      meta={"review": {"status": reason}, "stop_reason": "approval_invalid"}).to_dict()
+    reply["meta"]["review"] = review
+    return reply

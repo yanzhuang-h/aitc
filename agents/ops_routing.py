@@ -33,6 +33,9 @@ class QueryTurn:
     cutoff: dict | None = None
     pending_plan: dict | None = None
     remaining_plan: dict | None = None
+    # 由会话宿主在认领后绑定。只在当前请求内核对，不接受工具、模型或 HTTP 输入。
+    approval_ref: str | None = None
+    review_receipt: tuple | None = None
 
 
 def linked_send_batch(data):
