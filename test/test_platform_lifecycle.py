@@ -4,6 +4,7 @@ from contextlib import nullcontext
 from datetime import datetime
 import json
 import os
+import random
 from select import select
 import socket
 import time
@@ -15,7 +16,7 @@ import Lambdas
 from datahub.classifier import classify_data
 from lib.road_groups import TONGZHOU
 from test.test_dynamic_admission import dynamic_core, frame, save_cross, NEW, BAD, CONFLICT, DETECTOR
-from test.test_road_migration import _id, _unique
+from test.test_road_migration import _id, _unique, _same
 from tools.phase5_probe import ROAD, round_trip
 
 
@@ -61,7 +62,16 @@ def _run(dynamic, *, dedicated=False):
     originals = set(Lambdas.intersection_list)
     assert len(originals) == 267
     summary, business = [], []
-    with dynamic_core(missing_cross=dedicated) as (app, client, manager, proofs, cross):
+    # 4 个线程抽取展示分的先后不固定。固定这一项合成输入，仍消费原有随机流，
+    # 不干预 0–9 等控制抽样。单工作线程跨版本基准仍用真实展示分。
+    draw = random.randint
+
+    def fixed_display(low, high):
+        value = draw(low, high)
+        return 95 if (low, high) == (85, 100) else value
+
+    with (dynamic_core(missing_cross=dedicated) as (app, client, manager, proofs, cross),
+          patch.object(random, "randint", fixed_display)):
         app.decision_pipeline.worker_count = 4
         hub = app.datahub
         if dedicated:
@@ -146,9 +156,8 @@ def _compare(baseline, before, *, dedicated=False):
     for index, (a, b) in enumerate(zip(before, after, strict=True)):
         assert baseline[index]["business_time"] == rows[index]["business_time"]
         assert a.keys() == b.keys()
-        changed = [r for r in a if a[r] != b[r]]
-        assert not changed, (index, {r: [k for k in a[r] if a[r][k] != b[r][k]] for r in changed})
-        rows[index].update(compared=len(a), changed=changed, baseline_batch_id=baseline[index]["batch_id"])
+        _same(a, b, f"cycle.{index}")
+        rows[index].update(compared=len(a), changed=[], baseline_batch_id=baseline[index]["batch_id"])
     return rows
 
 

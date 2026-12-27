@@ -92,6 +92,8 @@ class PublicationHistoryTests(TestCase):
             self.assertIsNone(warehouse.flow_permission(NEW, batch))
             trace = DecisionTrace(intersection_id=NEW, batch_id="inflight", control_policy="test")
             manager.commit_batch([target], {NEW: previous}, "inflight", {NEW: trace})
+            app.probe_direct_commits = 1
+            self.assertEqual(app.probe_counts[0].call_args.kwargs["batch_id"], "inflight")
             self.assertEqual(trace.status, "withheld")
             self.assertFalse(warehouse.snapshot())
             manager.publish(3, TONGZHOU | {NEW}, fingerprints=proofs)
