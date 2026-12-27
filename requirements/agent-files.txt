@@ -1,3 +1,10 @@
+agent/models/__init__.py
+agent/models/errors.py
+agent/models/gateway.py
+agent/models/openai_compatible.py
+agent/models/providers.py
+agent/models/schemas.py
+agent/models/usage.py
 agent/__init__.py
 agent/ops_time.py
 agents/endpoint_breaker.py
