@@ -119,9 +119,16 @@ def _prepare(root, src, version, wheels, files):
 
 def install(root, src, version, wheels):
     files = (Path(src) / "requirements/agent-files.txt").read_text().splitlines()
+    # 旧导出仍使用三个 DataHub 模块。新版本只带纯契约，不允许混装。
+    shared = {"contracts/__init__.py", "contracts/observation.py"}
+    if (Path(src) / "contracts/observation.py").is_file() or any(f.startswith("contracts/") for f in files):
+        if not shared.issubset(files):
+            raise ValueError("独立清单缺少只读观测契约")
+    else:
+        shared = {"datahub/archive_index.py", "datahub/classifier.py", "datahub/flow_index.py"}
     for name in files:
-        if (not name.startswith(("agents/", "app/", "datahub/", "lib/", "models/"))
-                or not name.endswith((".py", ".md")) or name == "datahub/__init__.py"):
+        if ((name not in shared and not name.startswith(("agents/", "app/", "lib/", "models/")))
+                or not name.endswith((".py", ".md"))):
             raise ValueError("独立清单只允许 Agent 源码和资源")
     # 只校验新安装清单的资源位置。已安装旧版本仍按自己的收据复核和回切。
     resources = {name for name in files if name.endswith(".md")}

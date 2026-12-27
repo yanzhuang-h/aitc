@@ -134,13 +134,17 @@ def _inspect(root, dst, legacy):
 from pathlib import Path
 import sys
 import agents.plan_cli, agents.ops_agent, agents.ops_runtime, agents.ops_specialists
-import datahub
 
 root = Path.cwd()
 assert Path(sys.prefix) == root / ".venv" and sys.prefix != sys.base_prefix
-assert list(datahub.__path__) == [str(root / "datahub")]
+if (root / "contracts/observation.py").is_file():
+    assert "contracts.observation" in sys.modules
+    assert "datahub" not in sys.modules and not (root / "datahub").exists()
+else:
+    import datahub
+    assert list(datahub.__path__) == [str(root / "datahub")]
 for name, module in tuple(sys.modules.items()):
-    if name.partition(".")[0] in {"agents", "datahub", "models", "app", "lib"} and getattr(module, "__file__", None):
+    if name.partition(".")[0] in {"agents", "contracts", "datahub", "models", "app", "lib"} and getattr(module, "__file__", None):
         assert Path(module.__file__).resolve().is_relative_to(root / name.partition(".")[0]), name
 for name in ("phase_check", "Lambdas", "datahub.config", "agents.observation_queries", "app.paths"):
     assert name not in sys.modules, name

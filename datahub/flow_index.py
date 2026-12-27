@@ -3,13 +3,11 @@
 import json
 import os
 from pathlib import Path
-import re
 from typing import BinaryIO
 
+# 历史索引和诊断仍按原路径导入，调用方全部迁移后再收口。
+from contracts.observation import FLOW_ID
 from .archive_index import MAX_BYTES, MAX_HITS, build_positions, lookup_positions
-
-
-FLOW_ID = re.compile(r"[0-9a-f]{32}")
 
 
 def _positions(stream: BinaryIO):
