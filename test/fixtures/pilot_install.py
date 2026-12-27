@@ -40,7 +40,7 @@ def health(port):
         return response.status == 200 and bool(response.read())
 
 
-def delivery(parent, sha):
+def delivery(parent, sha, *, prepare=None, exercise=None):
     version, shared = parent / "AITC-V3.0.lab", parent / "shared"
     ignore = shutil.ignore_patterns("test", ".git", ".env*", ".venv", "__pycache__")
     shutil.copytree(Path.cwd(), version, ignore=ignore)
@@ -61,6 +61,8 @@ def delivery(parent, sha):
                AITC_EXPERIENCE_POOL_ENABLED="0", AITC_LLM_ENABLED="0", AITC_ENABLE_PREDICTION_SCHEDULER="0",
                AITC_PLAN_BRIDGE_PORT=str(port), AITC_PLAN_BRIDGE_ROAD=ROAD, AITC_CORE_READ_KEY=key)
     for mode in ("default", "enabled", "occupied"):
+        if prepare:
+            prepare(version, env, mode)
         if mode != "default":
             env["AITC_PLAN_BRIDGE_ENABLED"] = "1"
         with socket.socket() as other:
@@ -90,6 +92,8 @@ def delivery(parent, sha):
                     state = "occupied"
                     wait_for(lambda: any("只读 MCP 不可用" in f.read_text() for f in shared.rglob("server.log")))
                 assert health(18098)
+                if exercise:
+                    exercise(parent / mode, pid, key, mode)
                 print(json.dumps(dict(delivery=mode, health=200, bridge=state, handover=True)), flush=True)
             finally:
                 if cwd.exists() and cwd.readlink() == version:
