@@ -1,5 +1,5 @@
 {"schema": 1, "seed_sha256": "8c5f081d392b32ad6eea1e8a264f1d7a804590166f925be49f487a1cf3e3f9c0",
- "review": {"ids": ["QA01", "QA04"], "reason": "保留日包逐序比较和原参数。补旧脚本及模块两种进程的 0/1/2 退出码与只读反例，双向导入同对象。", "base": "3a92107307f3d5e01e9c4fb8837e2df6042d0c1a"},
+ "review": {"ids": ["CFG01", "CTL05"], "reason": "旧入口取原结果仓，核对日包隔离、旧宿主、批次、阶段和导入无副作用。HTTP 夹具仅跟进新代码根。", "base": "3becc20e3ae4696e15ccaefa8ad62546bbb8ecc9"},
  "scenarios": {
 
   "QA04": {
@@ -448,6 +448,9 @@
     "expected": "Agent、模型、MCP 故障不阻断控制。登记范围与账号查询权限独立，禁止空缓存冒充运行实况。",
     "counterexample": "新口热增叠加查询超时、在途撤权、切批和代理故障。健康控制帧与关闭 Agent 时一致，未授权用户看不到新增口。",
     "required": {
+      "CTL05.09": {"test": "test/test_core_plan_queries.py:CorePlanQueryTests.test_injected_warehouse_and_legacy_snapshot", "kind": "synthetic", "count": 2, "subtests": {"live": 1, "legacy": 1}},
+      "CTL05.10": {"test": "test/test_core_plan_queries.py:CorePlanQueryTests.test_day_and_unavailable_do_not_report_live_evidence", "kind": "synthetic"},
+      "CTL05.11": {"test": "test/test_core_plan_queries.py:CorePlanQueryTests.test_imports_do_not_start_a_service_or_fork_the_frame_projection", "kind": "synthetic", "count": 2, "subtests": {"old_first": 1, "new_first": 1}},
       "CTL05.06": {"test": "test/test_observation_wire.py:ObservationWireTests.test_import_order_and_service_boundary", "kind": "synthetic", "count": 2, "subtests": {"old_first": 1, "new_first": 1}},
       "CTL05.07": {"test": "test/test_observation_wire.py:ObservationWireTests.test_core_and_agent_shape_scope_and_serialization", "kind": "synthetic", "count": 6, "subtests": {"type": 1, "missing": 1, "kind": 1, "scope_field": 1, "other_road": 1, "other_tool": 1}},
       "CTL05.08": {"test": "test/test_observation_wire.py:ObservationWireTests.test_distribution_contains_the_contract", "kind": "synthetic"},

@@ -9,6 +9,7 @@ from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from zoneinfo import ZoneInfo
 
+from core.queries.plans import project_frame as _frame
 from datahub.archive import verified_day, daily_files as _files, diagnostic_root as _root, filtered_records as _records
 from datahub.archive_index import evidence_lines
 from infra.logging import plan_fingerprint
@@ -27,15 +28,6 @@ def _stamp(value):
         return _time(value).astimezone(BJ)
     except (ValueError, TypeError, OverflowError, OSError):
         return None
-
-
-def _frame(frame):
-    if not frame:
-        return None
-    return {
-        "program": frame.get("programID"),
-        "greens": [p.get("duration") for p in frame.get("phase", [])],
-    }
 
 
 def _leading_zero(greens):

@@ -5,7 +5,8 @@ import json
 import re
 
 from app.core.models import ToolResponse
-from datahub.memory.manage import MemoryQueryLayer
+from core.queries import plans
+from datahub.memory.manage import MemoryQueryLayer  # 保留旧模块对外可见的查询层类型。
 from datahub.archive import day_snapshot, verified_day, archive_dirs, archives, daily_files as _files, read_rows
 from datahub.archive_index import evidence_lines
 from datahub.classifier import DataKind, classify_data
@@ -310,19 +311,9 @@ class ObservationQueries:
         )
 
     def generated(self, cross_id):
-        if verified_day():
-            return _reply(cross_id, "partial", "日包不读取当前结果仓，请按批次核对归档决策。")
-        if isinstance(self.service, MemoryQueryLayer):
-            results, batch = self.service.result_snapshot(cross_id)
-        else:
-            # 旧宿主可能仅实现无参快照契约。
-            results, batch = self.service.result_snapshot() if self.service else ([], None)
-        for row in results:
-            frame = (row.get("additional") or {}).get("tlLogic") or {}
-            if str(frame.get("id")) == cross_id:
-                plan = _frame(frame)
-                return plan_reply(cross_id, "published", batch, plan)
-        return plan_reply(cross_id, "no_match" if self.service else "unavailable")
+        # 兼容原取证和工具入口。日包边界由宿主核实，Core 只读注入的同一结果仓。
+        result = plans.latest_plan(self.service, cross_id, archived=bool(verified_day()))
+        return plan_reply(cross_id, *result)
 
     def sent(self, cross_id, date=None, time=None):
         verified_day(day=date)
