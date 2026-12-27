@@ -19,8 +19,8 @@ create_mcp_server(registry, plan_scope_provider=scope_provider).run()
 ```python
 from anyio.from_thread import start_blocking_portal
 from mcp import Client
-from agents.harness import AgentHarness
-from agents.ops_mcp import StdioPlanBackend
+from agent.harness import AgentHarness
+from agent.ops_mcp import StdioPlanBackend
 
 with start_blocking_portal() as portal, portal.wrap_async_context_manager(
     Client(params, read_timeout_seconds=10)

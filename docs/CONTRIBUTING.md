@@ -92,7 +92,7 @@ test "$(git rev-parse HEAD)" = "$(git ls-remote origin refs/heads/main | cut -f1
 
 `.github/workflows/ci.yml` 在每次 PR 与 main 推送时自动运行：
 
-1. 编译检查：`python -m compileall -q app datahub control agents models safety runtime infra`
+1. 源码编译检查使用 `python -m tools.compile_sources`。测试机与 CI 共用[范围定义](../tools/compile_sources.py)，新增包时核对覆盖范围。该命令只验证源码可编译，正式交付还要另验编译产物和入口。
 2. 依赖一致性检查：`python -m pip check`
 3. 通州控制回归统一入口。先在测试机的同 SHA 隔离目录执行，下列命令要求可读取 HEAD 与 PR 基点 Git 对象，输出目录放在仓库外。CI 使用 PR 的 base.sha 或 main 推送前的 before。
 
@@ -105,7 +105,7 @@ python -m tools.tongzhou_ci --base "$BASE_SHA" --output "$OUT/tongzhou.json"
 ### 新增、复用与回退
 
 - [通州场景清单](../test/tongzhou_regression.json)是唯一索引。每组的 expected 为业务预期，counterexample 保留原反例描述（历史清单的 pending 文本）。required 下的子项只证明关联方法的既有断言通过。新口仅参考回送不能代替动态正例，隔离回环不证明现场执行。
-- 同 PR 在对应组追加稳定子项，例如 `"REG02.08":{"test":"test/test_new.py:New.test_pair","kind":"synthetic","subtests":{"dynamic":1,"reference":1}}`。测试用 `with self.subTest(guard="dynamic"):` 包住实际业务断言。每个必测方法至少调用一次 TestCase.assert*，声明 count 大于 1 时精确核对成功子测总数，subtests 分别核对独立场景。已有 ID 不重排。首次引入的类别独立分配 ID。修复保留最小失败例和合法近邻。
+- 新增优化在同一 PR 补正常用例、最小反例与稳定 ID。在对应组追加稳定子项，例如 `"REG02.08":{"test":"test/test_new.py:New.test_pair","kind":"synthetic","subtests":{"dynamic":1,"reference":1}}`。测试用 `with self.subTest(guard="dynamic"):` 包住实际业务断言。每个必测方法至少调用一次 TestCase.assert*，声明 count 大于 1 时精确核对成功子测总数，subtests 分别核对独立场景。已有 ID 不重排。首次引入的类别独立分配 ID。修复保留最小失败例和合法近邻。
 - 已有用例足够，或修改已保护的方法、清单预期、CI、回归器时，同一清单顶层提供 `"review":{"base":"完整基点提交号","ids":["REG02"],"reason":"说明具体输入、旧新差异和复用依据"}`。改名在原子项加 `renamed_from` 指向旧入口。删减必测项仍会失败。对期望、回归器和工作流差异另行查看 PR diff，审查记录不等于独立审批。
 - 摘要的 audit 列出增删、方法与断言变化。未识别的业务路径需显式说明复用或补用例，纯文档和不涉及控制的既有独立模块除外。声明跨版本等价另须同输入、不同 SHA、逐批逐口证据。完整历史材料不足时按项标未验。提交时写明首个差异和单项回退方式，回退业务代码保留最小反例和已生效的保护。
 
@@ -124,6 +124,12 @@ gh pr checks               # 当前 PR 的检查结果
 gh run list -L 10          # 最近的工作流运行
 gh run view --log-failed   # 失败时查看日志
 ```
+
+### 目录迁移的额外检查
+
+对照[入口和兼容清单](v2_current_architecture.md#第-8-阶段目录与入口)。新旧导入需要同一份状态时，在 `test/test_module_name_compatibility.py` 登记并检查两种导入顺序。源码可导入后，还需核对独立安装清单、工作目录无关的资源定位、隔离回放的私有代码和发布清单。对照时各版本从各自目录启动，固定输入、配置、经验、时间和随机种子。发现决策、回送许可、报文内容或顺序变化时保留首个差异，暂停对应迁移。
+
+交付兼容分三处核对。先在 [发布清单](../deployment/release_layout.py) 检查受保护目录、根模块、六个入口包装、关键导入和资源裁剪，确保同名扩展不会遮蔽入口。再按 [独立安装说明](ops_install_modes.md) 核对清单与收据，用临时根试装、破坏一个必需资源并切回旧版本。最后核对 [日包比较](../evaluation/core/compare_release_replays.py) 能在裁剪后独立运行，分别从两版的私有副本启动回放。对应回归见 `test_release_workflow`、`test_release_layout`、`test_config_upgrade` 和 `test_replay_day`。源码测试不能替代正式编译包验收。
 
 ## 六、main 分支保护（核对时未启用）
 

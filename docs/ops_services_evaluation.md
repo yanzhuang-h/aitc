@@ -2,7 +2,7 @@
 
 ## 运行边界
 
-实线表示已有调用。虚线表示部署拆分后才需要的接入。当前可将 Agent 和 Core 装在一个应用内，推理使用独立 API。没有新增常驻服务。
+实线表示已有调用。虚线表示按授权或开关启用的试点。当前可将 Agent 和 Core 装在一个应用内，推理使用独立 API。没有新增常驻服务。
 
 ~~~mermaid
 flowchart LR
@@ -28,14 +28,14 @@ flowchart LR
         mcp[授权的 MCP Server] --> queries
     end
     read -->|本地注册表| queries
-    read -.->|未来的 MCP Client| mcp
+    read -.->|可选的单口结果查询| mcp
 ~~~
 
 | 位置 | 本轮可验证的行为 | 边界 |
 | --- | --- | --- |
 | runtime/application.py、app/config.py、runtime/http_server.py | 控制启动只严格检查 Core 配置。模型配置错误可关闭模型，后台探测失败不影响交通接收、周期任务和发送。四个 Agent 入口的模型等待不占用接收锁。装配失败的 Agent 接口返回 503 | 独立的严格模型就绪检查保留 required 语义。共享进程仍共享资源，未实现物理容灾 |
-| agents/ops_agent.py、ops_runtime.py | MainAgent 由现有 OpsAgent 承担。模型提议目标和依赖，宿主绑定筛选参数和证据。中间件按 Runtime Context 仅绑定本次允许的工具，工具执行前再次检查顺序、依赖、授权时限和调查预算 | 每次至多四项，必查项按确认顺序，条件项由模型依据已取证状态决定。同步工具已开始后不强杀 |
-| agents/ops_conversation.py、ops_memory.py | 自然语言先出计划，不访问业务工具。补问、修改、取消、单次认领和有效期由可信会话控制。同一次授权内可连续查证。若中途过期，保留已完成项，“继续”时须确认剩余计划 | 换口、改时间或目标必须重提。SQLite 保护单次认领，已消费后进程崩溃不会自动重试。无有效作用域不能跳过确认 |
+| agent/ops_agent.py、ops_runtime.py | MainAgent 由现有 OpsAgent 承担。模型提议目标和依赖，宿主绑定筛选参数和证据。中间件按 Runtime Context 仅绑定本次允许的工具，工具执行前再次检查顺序、依赖、授权时限和调查预算 | 每次至多四项，必查项按确认顺序，条件项由模型依据已取证状态决定。同步工具已开始后不强杀 |
+| agent/ops_conversation.py、ops_memory.py | 自然语言先出计划，不访问业务工具。补问、修改、取消、单次认领和有效期由可信会话控制。同一次授权内可连续查证。若中途过期，保留已完成项，“继续”时须确认剩余计划 | 换口、改时间或目标必须重提。SQLite 保护单次认领，已消费后进程崩溃不会自动重试。无有效作用域不能跳过确认 |
 | agents/qwen_agent.py、tools.py | 旧自然语言工具选择仅保留 6 项基础读取。明确指定的路口由宿主绑定，无法按口过滤则拒绝。旧通用摘要模型只收工具摘要。单口试算留在原专用入口 | 旧工具查询和手工管理接口不是总控调查入口。管理接口仍由原系统负责，不向模型提供 |
 | agents/mcp_server.py、ops_backend.py | MCP 默认 6 项基础读取和 9 项诊断，传 --diagnostics-only 仅 9 项。显式 HTTP 诊断工具与 MCP 调用继续由注册表校验，不需要语言推理 | 旧版的 generate_single_intersection_signal_timing、generate_intersection_plan、get_timetable_plan 和 process_all_intersections 已撤出 MCP，使用方需要迁移 |
 
@@ -48,11 +48,11 @@ flowchart LR
 | `Server_AITC.py` 整包启动 | `runtime.application.create_application` 先校验 Core，装配 DataHub、结果仓、业务服务，再尝试加载模型和 Agent。只关模型仍保留可用的显式查询。Agent 缺失时对应请求返回 503。单独的严格就绪检查仍要求已启用且设为必需的模型可用 |
 | 单口试算和绿波 | `runtime/http_server.py` 使用 `app/core/traffic_handlers.py`。旧 Harness 的同名意图调用同一组处理方法。管理入口保留原有请求方法、参数和跨域限制。总控和只读 MCP 不增加写工具 |
 | 预检、启动前检查和回放 | `RuntimeSettings.from_environment(core_only=True).validate_core()` 跳过模型参数解析。回放不构造 Agent 和模型。启动脚本预检通过后仍由原入口装配整包。错误的业务配置仍须阻止启动 |
-| 运行时和安装时 | 整包安装仍由 `tools/update_env.sh` 检查完整依赖，包括 MCP。独立精简安装包、独立网络授权和隔离部署仍待后续验收 |
+| 运行时和安装时 | 整包安装仍由 `tools/update_env.sh` 检查完整依赖，包括 MCP。独立客户端按[单口试点安装清单](ops_install_modes.md)验证，通用跨主机访问尚未开放 |
 
-仓库根与发布版本根由 `app.paths.PROJECT_ROOT` 按代码文件位置解析。页面位于版本根的 `web/`，Prompt 和 Skill 位于 `agents/`，不从进程工作目录查找。模型服务的工作目录和环境见 [Qwen 服务说明](../infra/model/qwen/README.md)。`AITC_CONFIG_ROOT` 是外置配置根，未设置时用版本内基准。`AITC_DATA_ROOT` 是实例可写的数据根，启用外置配置时须与配置根及版本根分开。日包回放使用隔离副本，缺档保持缺口。
+仓库根与发布版本根由 `app.paths.PROJECT_ROOT` 按代码文件位置解析。页面位于版本根的 `web/`，Prompt 和 Skill 位于 `agent/`，不从进程工作目录查找。[本地 Qwen 冒烟脚本](../qwen/README.md)只验证历史脚本入口。独立模型服务通过其 API 接入。`AITC_CONFIG_ROOT` 是外置配置根，未设置时用版本内基准。`AITC_DATA_ROOT` 是实例可写的数据根，启用外置配置时须与配置根及版本根分开。日包回放使用隔离副本，缺档保持缺口。
 
-`tools/release.py` 收集 app、agents、runtime 等现有目录，保留入口包装器和两份运行时 Markdown。旧 `setup_lib.py` 仅处理 time_schedule 且会移除对应源文件，不在开发树运行。三个旧 lib 模块名仍引用各自对应的新模块对象。评测入口、数据、计分及版本指纹规则保持原位。
+`tools/release.py` 使用 `deployment/release_layout.py` 的收集清单，保留入口包装器和两份运行时 Markdown。旧 `setup_lib.py` 仅处理 time_schedule 且会移除对应源文件，不在开发树运行。三个旧 lib 模块名仍引用各自对应的新模块对象。`tools.ops_eval` 继续作为命令入口，执行器和离线指标在 `evaluation/`。案例编号、计分口径及资源哈希逻辑键沿用原约定。
 
 ### 面向独立部署
 
@@ -73,7 +73,7 @@ server = create_mcp_server(registry)
 
 ### 专家接口
 
-参考 [LangChain 子智能体](https://docs.langchain.com/oss/python/langchain/multi-agent/subagents) 的受控委派。agents/ops_specialists.py 提供宿主注册与单项证据复核接口。默认注册数为零。简单查询均由主控处理。
+参考 [LangChain 子智能体](https://docs.langchain.com/oss/python/langchain/multi-agent/subagents) 的受控委派。agent/ops_specialists.py 提供宿主注册与单项证据复核接口。默认注册数为零。简单查询均由主控处理。
 
 | 预留角色 | 宿主允许复核的范围 |
 | --- | --- |

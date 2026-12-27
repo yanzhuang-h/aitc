@@ -42,10 +42,12 @@ agent_install=(python3.11 -I requirements/install_agent.py "$root")
 
 | 保留文件 | 用途 |
 |---|---|
-| `agents/` 25 项 | 入口、桥客户端、Harness、只读契约、规划、确认、记忆、追踪和提示词资源。共享的 `plan_bridge.py` 仅在 Core 创建服务端时导入 MCP Server。 |
-| `app/` 8 项 | ToolRegistry、通用报文、Harness 引用的处理器类型和原包入口。不给处理器注入配时或协调实现。 |
-| `contracts/` 2 项 | 报文类型、观测 ID 和六项只读工具的参数契约。新清单无需复制 DataHub。旧版本仍按原收据加载三个 DataHub 模块。 |
-| `lib/` 2 项、`models/` 7 项 | 重复 JSON 键校验、模型网关、请求响应契约、错误及用量。 |
+| `agents/` | 原 `agents.plan_cli`、桥客户端、授权契约和兼容导入。`plan_bridge.py` 在 Core 创建服务端时才需要 MCP Server。 |
+| `agent/` | 清单所列的 Harness、规划、确认、记忆、追踪、受限客户端、模型客户端和两份 Markdown 资源。 |
+| `app/`、`lib/`、`models/` | 按清单保留注册表、通用类型、重复键校验和模型兼容入口。不给处理器注入配时或协调实现。 |
+| `contracts/` | 共用报文与六项工具的参数契约。新清单无需复制 DataHub。旧版本仍按原收据加载。 |
+
+每个版本按自己的文件清单和安装收据逐项核验。不要从新目录向旧版本追加文件，或按目录整包复制。单口仓库读取和授权适配分别留在 Core 的 `core/queries/` 与 `core/mcp/`。
 
 Core 和整包保留完整 DataHub 初始化及原来的安全校验。旧接口仍从 `agents.observation_queries` 导入。本地注册工具时才加载取证实现。独立试点只允许授权单口的 `query_latest_plan`，缺少 Core 返回不可用，不能改读本机文件。工作日计算不属于独立 Agent。MCP 仍可能间接安装 `pydantic-settings`。
 
@@ -133,7 +135,7 @@ curl --noproxy '*' -fsS http://127.0.0.1:8088/health
 "${agent_install[@]}" --activate "$old_sha" && start_readonly_agent
 ```
 
-`tools/release.py` 保留 `agents.plan_cli` 的入口包装及两份运行时 Markdown，动态导入的 Agent 模块随 `agents/` 收集。独立安装器和清单随 `requirements/` 裁剪，原整包仍使用 `requirements.txt`。`test/test_release_workflow.py` 只核验清单，未验证正式编译包。
+`tools/release.py` 保留 `agents.plan_cli` 的入口包装及两份运行时 Markdown，动态导入与资源路径见 [交付清单](../deployment/release_layout.py)。独立安装器和清单随 `requirements/` 裁剪，原整包仍使用 `requirements.txt`。`test/test_release_workflow.py` 只核验清单，未验证正式编译包。
 
 以下仅适用于单独批准的隔离 Core 退出试验。
 
@@ -149,13 +151,13 @@ kill -TERM "$core_pid" && wait "$core_pid"
 
 ## 自动验证
 
-以下使用合成输入、隔离目录和回环收发。无需连接生产、模型或共享服务。控制探针不会启动只读桥，两端实际交互由跨进程测试覆盖。
+以下使用合成输入、隔离目录和回环收发。无需连接生产、模型或共享服务。控制探针不会启动只读桥，两端实际交互由跨进程测试覆盖。源码单测在已创建的虚拟环境执行。独立 Agent 安装验收另按上面的 `current/.venv` 和实际版本收据核验，仅在整包环境通过单测不能证明裁剪安装成功。
 
 ```bash
 "$lab/core/bin/python" -m unittest test.test_core_startup_boundary test.test_replay_day
 "$lab/core/bin/python" -m tools.phase5_probe
 "$lab/core-mcp/bin/python" -m unittest test.test_mcp_server
-"$lab/agent/bin/python" -m unittest test.test_plan_service test.test_ops_mcp
+"$lab/full/bin/python" -m unittest test.test_plan_service test.test_ops_mcp
 "$lab/full/bin/python" -m unittest test.test_plan_bridge test.test_application test.test_release_workflow
 ```
 
