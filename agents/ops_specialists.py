@@ -19,7 +19,7 @@ from models.usage import model_label
 from .ops_answer import answer_facts
 from .ops_projection import result_facts
 from .ops_prompts import prompt
-from .observation_queries import GENERATED, LATEST, LEARNING, MEMBER, PASSAGES, SENT
+from .observation_contract import GENERATED, LATEST, LEARNING, MEMBER, PASSAGES, SENT
 from .ops_routing import DIAGNOSTICS, SEND, WAVE, WHY, QueryTurn
 from .ops_trace import step
 

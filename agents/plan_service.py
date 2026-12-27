@@ -17,7 +17,7 @@ from typing import Mapping
 from lib._local_json_store import unique_keys
 from models.usage import capture_usage
 from .harness import AgentHarness
-from .observation_queries import GENERATED
+from .observation_contract import GENERATED
 from .ops_backend import OpsReadBackend
 from .ops_conversation import handle_conversation
 from .ops_mcp import plan_scope

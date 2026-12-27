@@ -4,7 +4,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 import re
 
-from .observation_queries import (
+from .observation_contract import (
     BJ, FIELDS, GENERATED, KINDS, LATEST, LEARNING, PASSAGES, SENT, TOOLS,
 )
 from .tools import DataQueryTools

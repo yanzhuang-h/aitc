@@ -25,6 +25,16 @@ CLOCK = {"time": "08:00"}
 
 
 class DiagnosticContractTests(unittest.TestCase):
+    def test_local_and_backend_register_the_same_contract(self):
+        from agents import observation_contract, observation_queries
+
+        self.assertIs(observation_queries.plan_reply, observation_contract.plan_reply)
+        self.assertIs(observation_queries.register, observation_contract.register)
+        local = DataQueryTools.register_diagnostics(ToolRegistry())
+        remote = DataQueryTools.register_diagnostics(ToolRegistry(), backend=local)
+        self.assertEqual(remote.tool_schemas(), local.tool_schemas())
+        self.assertTrue(all(callable(spec.handler) for spec in local.all_specs()))
+
     def test_registered_schema_accepts_exact_query_shapes(self):
         registry = DataQueryTools.register_diagnostics(ToolRegistry())
         validators = {}

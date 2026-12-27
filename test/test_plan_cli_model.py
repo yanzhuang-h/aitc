@@ -207,6 +207,16 @@ class PlanCliTests(unittest.TestCase):
                 self.read.assert_called_once_with(ROAD)
                 self.assertEqual(len(target.rows), 1)
 
+    def test_lost_core_returns_unavailable_instead_of_cached_plan(self):
+        with self.cli():
+            self.assertEqual(self.post(DIRECT)["data"], PUBLISHED)
+            self.bridge.stop()
+            failed = self.post(DIRECT, 503)
+            self.assertEqual(failed["data"], {"status": "unavailable"})
+            self.assertEqual(failed["meta"]["trace"]["model_usage"]["calls"], 0)
+            self.read.assert_called_once_with(ROAD)
+            self.assertFalse(self.a.rows or self.b.rows)
+
     def test_response_limit_and_whole_transfer_timeout(self):
         with self.cli(self.a):
             for mode in ("bound", "overflow", "encoded", "slow"):

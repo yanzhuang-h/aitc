@@ -2,13 +2,15 @@
 
 from __future__ import annotations
 
-from typing import Any, Mapping
+from typing import TYPE_CHECKING, Any, Mapping
 
 from app.core.models import ToolResponse
 from app.core.tool_registry import ToolRegistry
-from datahub import MemoryQueryLayer
-from .observation_queries import FIELDS, register as register_observations
+from .observation_contract import FIELDS, register as register_observations
 from .ops_backend import OpsReadBackend, read_handler
+
+if TYPE_CHECKING:
+    from datahub import MemoryQueryLayer
 
 
 class DataQueryTools:

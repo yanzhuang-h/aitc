@@ -97,24 +97,59 @@ def delivery(parent, sha):
                     wait_for(lambda: not cwd.exists(), 65)
 
 
-def install(root, src, sha, wheels):
-    dst = root / "versions" / sha
-    dst.mkdir(parents=True)
+def _old_files(src):
+    # 仅为回退演练复现没有独立清单的上一版。
     for package in ("agents", "app", "models", "datahub", "lib", "safety", "infra", "offline_tools", "time_schedule", "tools"):
         for path in (src / package).rglob("*.py"):
-            output = dst / path.relative_to(src)
-            output.parent.mkdir(exist_ok=True, parents=True)
-            shutil.copyfile(path, output)
-    # phase_check 导入需要同提交的只读基准。禁止指向运行中 Core 的配置根或挂载共享数据。
-    for rel in ("Lambdas.py", "phase_check.py", "intersection_result_config.json", "agents/ops_prompts.md",
-                "agents/skills/aitc-timing-evidence/SKILL.md"):
+            yield path.relative_to(src).as_posix()
+    yield from ("Lambdas.py", "phase_check.py", "intersection_result_config.json", "agents/ops_prompts.md",
+                "agents/skills/aitc-timing-evidence/SKILL.md")
+
+
+def install(root, src, sha, wheels, *, previous=False):
+    src = src.resolve()
+    dst = root / "versions" / sha
+    dst.mkdir(parents=True)
+    manifest = src / "requirements/agent-files.txt"
+    legacy = previous and not manifest.exists()
+    files = list(_old_files(src)) if legacy else manifest.read_text().splitlines()
+    assert files and len(files) == len(set(files))
+    size = 0
+    for rel in files:
+        source = src / rel
+        if (not rel or Path(rel).is_absolute() or ".." in Path(rel).parts
+                or source.resolve() != source or not source.is_file()):
+            raise ValueError("安装文件必须是源码导出内的普通文件")
         (dst / rel).parent.mkdir(exist_ok=True, parents=True)
-        shutil.copyfile(src / rel, dst / rel)
+        shutil.copyfile(source, dst / rel)
+        size += source.stat().st_size
+    print(json.dumps(dict(version=sha[:8], legacy=legacy, source_files=len(files), source_bytes=size)), flush=True)
     subprocess.run([sys.executable, "-m", "venv", dst / ".venv"], check=True)
     pip = [dst / ".venv/bin/python", "-I", "-m", "pip", "--isolated", "--disable-pip-version-check"]
     subprocess.run(pip + ["install", "-q", "--no-index", "--find-links", wheels, "--only-binary=:all:",
                           "-r", src / "requirements/agent.txt"], check=True)
     subprocess.run(pip + ["check"], check=True)
+    if not legacy:
+        # 只从独立安装目录导入，禁止源码、用户 site 或同名第三方包兜底。
+        probe = """
+from pathlib import Path
+import sys
+import agents.plan_cli, agents.ops_agent, agents.ops_runtime, agents.ops_specialists
+import datahub
+
+root = Path.cwd()
+assert Path(sys.prefix) == root / ".venv" and sys.prefix != sys.base_prefix
+assert list(datahub.__path__) == [str(root / "datahub")]
+for name, module in tuple(sys.modules.items()):
+    if name.partition(".")[0] in {"agents", "datahub", "models", "app", "lib"} and getattr(module, "__file__", None):
+        assert Path(module.__file__).resolve().is_relative_to(root / name.partition(".")[0]), name
+for name in ("phase_check", "Lambdas", "datahub.config", "agents.observation_queries", "app.paths"):
+    assert name not in sys.modules, name
+for name in ("intersection_result_config.json", "phase_check.py", "Lambdas.py", "datahub/__init__.py", ".env"):
+    assert not (root / name).exists(), name
+"""
+        subprocess.run([dst / ".venv/bin/python", "-B", "-s", "-E", "-c", probe],
+                       cwd=dst, env=dict(PATH=os.defpath, HOME=str(root)), check=True, timeout=30)
     return dst
 
 
@@ -122,7 +157,7 @@ def agent(root, sha, base, previous, wheels):
     for name in ("private", "sessions", "logs"):
         (root / name).mkdir(mode=0o700, parents=True)
     current = root / "current"
-    before = install(root, Path(base), previous, wheels)
+    before = install(root, Path(base), previous, wheels, previous=True)
     after = install(root, Path.cwd(), sha, wheels)
     current.symlink_to(before)
     config = root / "private/ports.json"
@@ -138,7 +173,7 @@ def agent(root, sha, base, previous, wheels):
             token = token_hex(32)
             env = dict(HOME=str(root), PATH=os.defpath, AITC_AGENT_SESSION_KEY=token, AITC_CORE_READ_KEY=secret)
             memory = root / "sessions" / (dst.name + ".db")
-            cmd = [current / ".venv/bin/python", "-B", "-m", "agents.plan_cli", "--core-port", str(port),
+            cmd = [current / ".venv/bin/python", "-B", "-s", "-E", "-m", "agents.plan_cli", "--core-port", str(port),
                    "--port", str(ports["port"]), "--memory", memory]
             with (root / "logs" / (dst.name + ".log")).open("w") as log:
                 process = subprocess.Popen(cmd, cwd=current, env=env, stdout=log, stderr=log)
