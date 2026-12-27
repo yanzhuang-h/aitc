@@ -1,5 +1,5 @@
 {"schema": 1, "seed_sha256": "8c5f081d392b32ad6eea1e8a264f1d7a804590166f925be49f487a1cf3e3f9c0",
- "review": {"ids": ["QA04"], "reason": "依赖 C4。QA04 核验双向别名、旧命令和数据集根。主评分、工具、历史逻辑键保持，复用原四套发现中的 92 项，不再启动默认矩阵。旧 CLI 与版本替换留原位。独立盲测不参与。回退同步恢复 tools 导入及三个入口。", "base": "694eea669e393d614e9664ea3f35e6e931fded56"},
+ "review": {"ids": ["QA04"], "reason": "依赖 D1。QA04 核对原比较函数和离线汇总、监控不得导入测试夹具或评测运行器。原 investigation-030 截止点继承与仅篡改答案反例沿用两个既有测试模块。旧报告不写回，不重复跑 92 题。回退同步恢复离线入口的统计实现。", "base": "18e007a4208cd7a4db14a733addc304d682b112b"},
  "scenarios": {
 
   "QA04": {
@@ -7,6 +7,8 @@
     "expected": "旧命令可运行，别名在两种加载顺序下共享同一模块。配置与资源定位不依赖工作目录，Agent 纯时间与提示词读取不加载控制和推理服务。",
     "counterexample": "先加载新名再加载旧名造成状态分裂，或切换工作目录后误用当前目录的配置、经验或提示词。",
     "required": {
+      "QA04.08": {"test": "test/test_evaluation_boundaries.py:EvaluationBoundaryTests.test_offline_summary_and_legacy_imports", "kind": "synthetic"},
+      "QA04.09": {"test": "test/test_evaluation_boundaries.py:EvaluationBoundaryTests.test_authorized_monitor_needs_no_evaluation_or_fixtures", "kind": "synthetic"},
       "QA04.06": {"test": "test/test_evaluation_cli.py:EvaluationCliTests.test_commands_without_running_cases", "kind": "synthetic", "count": 4, "subtests": {"ops_eval": 1, "eval_ops_agent": 1, "eval_ops_planning": 1, "ops_eval_ci": 1}},
       "QA04.07": {"test": "test/test_evaluation_cli.py:EvaluationCliTests.test_version_local_paths_and_old_bindings", "kind": "synthetic"},
       "QA04.05": {"test": "test/test_qwen_smoke.py:QwenSmokeTests.test_local_only_entries_and_import_orders", "kind": "synthetic", "count": 5, "subtests": {"old_script": 1, "old_module": 1, "new_module": 1, "old_first": 1, "new_first": 1}},

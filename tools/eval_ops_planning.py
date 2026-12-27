@@ -18,7 +18,6 @@ import argparse
 import hashlib
 import inspect
 import json
-import math
 import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -33,6 +32,7 @@ from models import ModelGateway
 from models.openai_compatible import OpenAICompatibleLLMClient
 from models.providers import QwenProvider
 from runtime.http_server import HttpRuntimeServer
+from evaluation.ops_metrics import planning_metrics as metrics
 from tools.eval_ops_agent import DATASET, ROOT, code_provenance, install_inputs
 
 
@@ -235,19 +235,6 @@ def evaluate(address, case, planning, *, observer=None, snapshot_ref=None):
         for key in ("tool_calls", "model_calls", "tokens", "missing_usage", "confirmations", "clarifications", "latency_ms"):
             row[key] = round(row[key] + initial[key], 2)
     return row
-
-
-def metrics(rows):
-    scores = {}
-    for key in ("intent_ok", "args_ok", "answered", "multi_ok", "excluded_hit", "unsupported"):
-        subset = [r[key] for r in rows if r[key] is not None]
-        scores[key] = [sum(subset), len(subset)]
-    for key in ("tool_calls", "model_calls", "tokens", "missing_usage", "confirmations", "clarifications"):
-        scores[key] = sum(r[key] for r in rows)
-    times = sorted(r["latency_ms"] for r in rows)
-    for q in (50, 95):
-        scores[f"p{q}_ms"] = times[math.ceil(len(times) * q / 100) - 1]
-    return scores
 
 
 def run(split, port, *, model="Qwen3-8B", scripted=None, investigation=False, observer=None):
