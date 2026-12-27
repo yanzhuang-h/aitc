@@ -6,6 +6,7 @@ main() 内完成三件事：配置日志、装配应用、接住 SIGINT 和 SIGT
 
 import logging
 import logging.handlers
+import os
 import signal
 import sys
 
@@ -50,10 +51,23 @@ def main():
     signal.signal(signal.SIGTERM, stop_server)
     from app import run_history
     run_history.record()
+    close = None
+    if os.environ.get("AITC_PLAN_BRIDGE_ENABLED") == "1":
+        try:
+            from runtime.plan_core import start_read_bridge
+            close = start_read_bridge(
+                application, port=int(os.environ["AITC_PLAN_BRIDGE_PORT"]),
+                road=os.environ["AITC_PLAN_BRIDGE_ROAD"], name=os.environ.get("AITC_PLAN_BRIDGE_NAME"),
+            )
+        except Exception:
+            # 可选模块或配置缺失时照常启动原服务，不记录凭据或异常原文。
+            logger.warning("只读桥未装配，继续运行原业务")
     try:
         application.run()
     finally:
         run_history.record(stopped=True)
+        if close:
+            close()
 
 
 if __name__ == "__main__":

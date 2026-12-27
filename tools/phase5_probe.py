@@ -87,8 +87,16 @@ def isolated_core(*, core_only=True):
         app.http_server.port = 0
         app.http_server.start()
         try:
-            with tcp_channel(app) as client:
+            sender = app.tcp_server.result_sender
+            with (tcp_channel(app) as client,
+                  patch.object(warehouse, "replace", wraps=warehouse.replace) as writes,
+                  patch.object(sender, "send_batch", wraps=sender.send_batch) as broadcasts):
+                app.probe_cycles = app.probe_rejections = 0
+                app.probe_counts = writes, broadcasts
                 yield app, client
+                # 包含两次驱动之间及最后一批后的只读请求。拒发专项另核对三次故意失败的尝试。
+                assert writes.call_count == app.probe_cycles
+                assert broadcasts.call_count == app.probe_cycles + app.probe_rejections
         finally:
             app.stop()
 
@@ -132,6 +140,13 @@ def round_trip(app, client, index):
         sent = _stamp()
         assert len(writer.call_args_list) == len(frames)
         assert all(c.args[0]["AITC_DECISION_BATCH_ID"] == batch_id for c in writer.call_args_list)
+    app.probe_cycles += 1
+    writes, broadcasts = app.probe_counts
+    assert writes.call_count == app.probe_cycles
+    assert writes.call_args.kwargs["batch_id"] == batch_id
+    assert broadcasts.call_count == app.probe_cycles + app.probe_rejections
+    permissions = writes.call_args.kwargs["flow_permissions"]
+    assert permissions[ROAD] == permits
     assert received == frames and not select([client], [], [], 0)[0]
     assert raw == [(json.dumps(f) + "\n").encode() for f in frames]
     traces = [json.loads(c.args[1]) for c in app.logger.info.call_args_list
@@ -142,6 +157,8 @@ def round_trip(app, client, index):
     return dict(
         index=index, input_time=now, batch_id=batch_id, decision_trace_id=target["trace_id"],
         program=str(logic["programID"]), greens=[p["duration"] for p in logic["phase"]],
+        writes=writes.call_count, broadcasts=broadcasts.call_count, sent=writer.call_count,
+        warehouse_sha256=fingerprint(frames), permissions_sha256=fingerprint(permissions),
         count=len(frames), frames_sha256=sha256(b"".join(raw)).hexdigest(),
         safety_sha256=fingerprint([(t["intersection_id"], t["status"], t["safety_report"],
                                     t["fallback_reason"]) for t in traces]),

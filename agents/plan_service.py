@@ -62,6 +62,10 @@ class _Login:
             raise PermissionError
         return plan_scope(scope)
 
+    def revalidate_scope(self, expected):
+        # 专家派发前和交付前不能只核对本次 HTTP 请求内缓存的目录。
+        return self.scope().ref == expected and self._authority().ref == expected
+
     def invoke_scoped(self, name, arguments, *, expected_scope):
         if self.revoked.is_set() or name != GENERATED or set(arguments) != {"cross_id"}:
             raise PermissionError
@@ -88,6 +92,9 @@ class _Login:
         if result["status"] != "ok" or (result["data"] or {}).get("status") == "unavailable":
             result["data"] = {"status": "unavailable"}
             return 503, result
+        if (result["data"] or {}).get("status") == "published":
+            # 仅补充交付边界，不修改与旧 Core 严格比对的 MCP 证据契约。
+            result = dict(result, summary=result["summary"] + "信号机执行需另核同批现场反馈。")
         return 200, result
 
     def _dispatch(self, body, memory, scope):
@@ -200,10 +207,12 @@ class _Handler(BaseHTTPRequestHandler):
         if login.revoked.is_set() and code == 200:
             code, result = 401, _rejection(401, trace)
         trace = result["meta"]["trace"]
-        api_ms = {a["call_id"]: a["elapsed_ms"] for a in attempts if a.get("attempt")}
+        receipts = {a["call_id"]: a for a in attempts if a.get("attempt")}
         for event in trace["steps"]:
-            if event.get("call_id") in api_ms:
-                event["api_ms"] = api_ms[event["call_id"]]
+            if receipt := receipts.get(event.get("call_id")):
+                event["api_ms"] = receipt["elapsed_ms"]
+                if "finish_reason" in receipt:
+                    event["finish_reason"] = receipt["finish_reason"]
         trace.update(request_id=token_hex(16), host_ms=round((perf_counter() - start) * 1000, 3))
         self._send(code, result)
 

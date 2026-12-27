@@ -1,0 +1,114 @@
+{
+  "normal": {
+    "region_id": "synthetic-region",
+    "config_version": "demo-v1",
+    "captured_at_ms": 1800000000000,
+    "region_link": {
+      "upstream": "A",
+      "downstream": "B",
+      "upstream_program": "2",
+      "downstream_program": "2",
+      "upstream_stage_no": "1",
+      "downstream_stage_no": "1",
+      "upstream_movement": "L",
+      "downstream_movement": "L",
+      "queue_vehicles": 26,
+      "capacity_vehicles": 42,
+      "upstream_vehicles_per_hour": 1800,
+      "downstream_vehicles_per_hour": 1800,
+      "observed_at_ms": 1799999999000,
+      "valid_until_ms": 1800000005000
+    },
+    "sources": {
+      "topology": "synthetic:topology",
+      "stages": "synthetic:stages",
+      "queue": "synthetic:queue",
+      "capacity": "synthetic:capacity",
+      "service_rates": "synthetic:service_rates"
+    }
+  },
+  "missing_b": {
+    "region_id": "synthetic-region",
+    "config_version": "demo-v1",
+    "captured_at_ms": 1800000000000,
+    "region_link": {
+      "upstream": "A",
+      "downstream": "B",
+      "upstream_program": "2",
+      "downstream_program": "2",
+      "upstream_stage_no": "1",
+      "downstream_stage_no": "1",
+      "upstream_movement": "L",
+      "downstream_movement": "L",
+      "queue_vehicles": 26,
+      "capacity_vehicles": 42,
+      "upstream_vehicles_per_hour": 1800,
+      "downstream_vehicles_per_hour": 1800,
+      "observed_at_ms": 1799999999000,
+      "valid_until_ms": 1800000005000
+    },
+    "sources": {
+      "topology": "synthetic:topology",
+      "stages": "synthetic:stages",
+      "queue": "synthetic:queue",
+      "capacity": "synthetic:capacity",
+      "service_rates": "synthetic:service_rates"
+    }
+  },
+  "expired": {
+    "region_id": "synthetic-region",
+    "config_version": "demo-v1",
+    "captured_at_ms": 1800000000000,
+    "region_link": {
+      "upstream": "A",
+      "downstream": "B",
+      "upstream_program": "2",
+      "downstream_program": "2",
+      "upstream_stage_no": "1",
+      "downstream_stage_no": "1",
+      "upstream_movement": "L",
+      "downstream_movement": "L",
+      "queue_vehicles": 26,
+      "capacity_vehicles": 42,
+      "upstream_vehicles_per_hour": 1800,
+      "downstream_vehicles_per_hour": 1800,
+      "observed_at_ms": 1799999999000,
+      "valid_until_ms": 1800000000000
+    },
+    "sources": {
+      "topology": "synthetic:topology",
+      "stages": "synthetic:stages",
+      "queue": "synthetic:queue",
+      "capacity": "synthetic:capacity",
+      "service_rates": "synthetic:service_rates"
+    }
+  },
+  "conflict": {
+    "region_id": "synthetic-region",
+    "config_version": "demo-v1",
+    "captured_at_ms": 1800000000000,
+    "region_link": {
+      "upstream": "A",
+      "downstream": "B",
+      "upstream_program": "2",
+      "downstream_program": "2",
+      "upstream_stage_no": "1",
+      "downstream_stage_no": "1",
+      "upstream_movement": "L",
+      "downstream_movement": "L",
+      "queue_vehicles": 26,
+      "capacity_vehicles": 30,
+      "upstream_vehicles_per_hour": 1800,
+      "downstream_vehicles_per_hour": 1800,
+      "observed_at_ms": 1799999999000,
+      "valid_until_ms": 1800000005000
+    },
+    "sources": {
+      "topology": "synthetic:topology",
+      "stages": "synthetic:stages",
+      "queue": "synthetic:queue",
+      "capacity": "synthetic:capacity",
+      "service_rates": "synthetic:service_rates"
+    }
+  }
+}

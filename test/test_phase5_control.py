@@ -135,6 +135,7 @@ def _verify_refusal(app, row, *, withdraw):
             assert sender.send_batch([local], [frame], batch_id=batch) == []
             assert not select([peer], [], [], 0)[0]
         receipt.assert_not_called()
+        app.probe_rejections += 2 if withdraw else 1
 
 
 def _faults(app, client, events):

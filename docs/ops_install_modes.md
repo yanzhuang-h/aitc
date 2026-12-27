@@ -67,13 +67,40 @@ printf 'Authorization: Bearer %s\n' "$session_key" | curl --noproxy '*' -fsS \
 
 `/health` 仅说明对应 HTTP 服务可用。授权查询才能确认桥可用。无数据可返回 `no_match`，`published` 仅表示已入仓。默认不请求模型。适配器失败不关闭 Core，Agent 不可用时不能据此推断没有业务记录。模型严格就绪检查单独看 `test.test_application.ApplicationTest.test_required_model_fails_its_own_check_without_blocking_core`。
 
+## 原交付入口可选单口接入
+
+原单 ZIP、部署预检、配置交接、启动和日包命令不变。仅试点维护窗口由宿主给 **原 Core 进程** 提供下列环境。正常版本不设开关。切勿在同一数据根另起运行中的 Core。回环端口不能与 TCP、HTTP、Agent 或推理共用。
+
+```bash
+AITC_PLAN_BRIDGE_ENABLED=1 AITC_PLAN_BRIDGE_PORT=18095 AITC_PLAN_BRIDGE_ROAD=1700452 \
+  AITC_CORE_READ_KEY="$read_key" bash tools/start.sh
+```
+
+可选 `AITC_PLAN_BRIDGE_NAME` 是该口的可信展示名。仅精确的 `1` 启用桥，其他值沿用原启动。授权固定为单口当前结果仓。独立源码入口沿用上文 `--port`、`--road`。桥故障只记不可用，不抢占业务监听。检查 Core 健康后，用本人授权做一次直查。空仓与服务不可用分别处理。确认前后换批以实际读取时刻为准。
+
+独立 Agent 用自己的版本、虚拟环境、配置、SQLite 和日志。仅从干净 Git 导出安装，保留该提交自带的 `intersection_result_config.json` 供旧的 `phase_check` 导入，不挂载业务配置、经验或日志。受信后端维护登录。模型密钥只注入 Agent，三类凭据必须分别生成。仅显式 `--qwen` 时读取 `AITC_MODEL_BASE_URL`（默认 `http://127.0.0.1:18093/v1`，仅同格式回环地址）、`AITC_MODEL_NAME`（默认 `Qwen3-8B`）、`AITC_LLM_TIMEOUT_SECONDS`（默认 20 秒，单次仍受 8 秒和整轮余量限制）。禁止代理、重定向、重试和备用，不接受压缩回复，单次上限 64 KiB。未配置推理可直查。
+
+在非特权私有回环、临时数据根、全依赖环境及干净 Git 导出中，`sha`、`old_sha` 为已核对的提交，`base` 为旧代码导出，`wheels` 为隔离离线依赖目录。以下模拟启动预检和两套独立安装，使用临时标记复用 Core 解释器，不编译发布包。
+
+```bash
+python -B -m test.fixtures.pilot_install delivery "$sha"
+python -B -m test.fixtures.pilot_install agent "$sha" "$base" "$old_sha" "$wheels"
+python -B -m test.test_plan_cli_model
+python -B -m test.test_plan_bridge LivePlanTests.test_only_the_confirming_login_reads_the_batch_current_at_confirmation
+```
+
 ## 撤回适配器并回到原整包模式
 
-只处理本次启动并记录的 PID。先退出 Agent，确认 Core 仍可响应。退出试点 Core 后可重新使用纯 Core 命令，或按下面方式验证旧入口。端口和数据根不可并用。
+先从受信后端撤去试点访问并拒绝新请求。嵌入式宿主可用 `PlanBridge.revoke` 撤销指定授权。CLI 不开外部管理接口，不能靠修改环境变量即时撤销已运行进程的授权。只停止本次 Agent，检查 Core 继续收数及下一批回送。以下最后一段切换 Core **仅用于临时隔离实例**，实际 Core 变更需另约维护窗口，不能与停 Agent 绑定。
 
 ```bash
 kill -TERM "$agent_pid" && wait "$agent_pid"
 curl --noproxy '*' -fsS http://127.0.0.1:8088/health
+```
+
+以下仅适用于单独批准的隔离 Core 退出试验。
+
+```bash
 kill -TERM "$core_pid" && wait "$core_pid"
 unset read_key session_key
 env "${core_env[@]}" "$lab/full/bin/python" Server_AITC.py &

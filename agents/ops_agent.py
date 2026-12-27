@@ -249,7 +249,8 @@ class OpsAgent:
                 ),
                 cross_id=args.get("cross_id"),
                 batch_id=_trace_batch(data),
-                decision_trace_id=data.get("decision_trace_id") or (data.get("decision") or {}).get("trace_id"),
+                decision_trace_id=None if name == ops_plan.GENERATED else (
+                    data.get("decision_trace_id") or (data.get("decision") or {}).get("trace_id")),
             ):
                 pass
             trace["kind"] = ("confirm" if turn.confirmed is not None else "clarify" if data.get("status") == "clarify"
@@ -292,7 +293,7 @@ class OpsAgent:
         result = investigation.run_plan(plan)
         if self.review is not None:
             from .ops_specialists import review_latest
-            result["meta"]["review"] = review_latest(self.review, investigation, result, trace)
+            result = review_latest(self.review, investigation, result, trace)
         elif plan["request"]["goals"] == [ops_plan.GENERATED]:
             with step("specialist", role="SingleIntersectionAgent", tool=ops_plan.GENERATED,
                       status="skipped", review_status="disabled"):
@@ -329,8 +330,12 @@ class OpsAgent:
                 result_facts=result_facts(data),
                 sources=data.get("sources", {}),
                 batch_id=_trace_batch(data),
-                decision_trace_id=data.get("decision_trace_id") or (data.get("decision") or {}).get("trace_id"),
+                decision_trace_id=None if name == ops_plan.GENERATED else (
+                    data.get("decision_trace_id") or (data.get("decision") or {}).get("trace_id")),
             )
+            if name == ops_plan.GENERATED and call_id and turn.confirmed is not None:
+                from .ops_specialists import warehouse_receipt
+                turn.review_receipt = warehouse_receipt(turn, event)
             result.setdefault("meta", {})["summary_source"] = "tool"
             if _tool_failed(result):
                 result["meta"]["stop_reason"] = "tool_failed"
@@ -380,6 +385,7 @@ class _Investigation:
 
     def __init__(self, host, turn):
         self.host, self.turn = host, turn
+        self.approval_ref = turn.approval_ref
         self.deadline = monotonic() + LOOP_SECONDS
         self.descriptions = {s.name: s.description for s in host.registry.all_specs() if s.name in DIAGNOSTICS}
         self.history = {}

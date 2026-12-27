@@ -66,10 +66,20 @@ class ReviewScopeTests(unittest.TestCase):
                        approval=dict(pending["data"]["approval"], action="confirm"))
         return handle_conversation(self.agent, confirm, self.store, "operator")
 
-    def check_review(self, expected, calls):
+    def check_review(self, expected, calls, *, revoked=False):
         reply = self.confirm()
-        self.assertEqual(reply["data"], self.published["data"])
-        self.assertEqual(reply["summary"], SUMMARY)
+        if revoked:
+            # 核权失败时原结果和工具 Trace 都要撤下。模型故障且仍获授权才可原样降级。
+            self.assertEqual(reply["status"], "error")
+            self.assertIsNone(reply["data"])
+            for marker in (ROAD, "result_facts", "evidence_ref", SUMMARY):
+                self.assertNotIn(marker, str(reply))
+            for event in reply["meta"]["trace"]["steps"]:
+                self.assertIsNone(event.get("batch_id"))
+                self.assertIsNone(event.get("decision_trace_id"))
+        else:
+            self.assertEqual(reply["data"], self.published["data"])
+            self.assertEqual(reply["summary"], SUMMARY)
         self.core.invoke.assert_called_once_with(GENERATED, ARGS)
         self.assertEqual(self.expert.invoke.call_count, calls)
         review = reply["meta"]["review"]
@@ -101,7 +111,17 @@ class ReviewScopeTests(unittest.TestCase):
             return result
 
         self.backend.invoke_scoped = change
-        self.check_review("scope", 0)
+        self.check_review("scope", 0, revoked=True)
+        self.count.assert_not_called()
+
+    def test_revoked_by_the_time_token_count_returns(self):
+        def revoke(_):
+            self.scope = replace(self.scope, revision="v2")
+            return 100
+
+        self.count.side_effect = revoke
+        self.check_review("scope", 0, revoked=True)
+        self.count.assert_called_once()
 
     def test_revoked_during_review_discards_verdict(self):
         def revoke(_):
@@ -109,8 +129,33 @@ class ReviewScopeTests(unittest.TestCase):
             return ModelResponse(content='{"verdict":"conflict"}')
 
         self.expert.invoke.side_effect = revoke
-        reply = self.check_review("scope", 1)
+        reply = self.check_review("scope", 1, revoked=True)
         self.assertNotIn("conflict", str(reply))
+
+    def test_revocation_during_model_failure_also_withholds_trace(self):
+        def fail(_):
+            self.scope = replace(self.scope, source="other")
+            raise TimeoutError
+
+        self.expert.invoke.side_effect = fail
+        self.check_review("scope", 1, revoked=True)
+
+    def test_different_confirmation_owner_after_read_is_rejected(self):
+        execute = self.agent.ops_agent._execute
+
+        def switch(name, args, turn, **kwargs):
+            result = execute(name, args, turn, **kwargs)
+            turn.approval_ref = "other-owner"
+            return result
+
+        with patch.object(self.agent.ops_agent, "_execute", side_effect=switch):
+            self.check_review("scope", 0, revoked=True)
+
+    def test_only_warehouse_provenance_can_reach_the_specialist(self):
+        self.published["data"]["decision_trace_id"] = "invented-trace"
+        reply = self.check_review("completed", 1)
+        self.assertNotIn("invented-trace", str(reply["meta"]))
+        self.assertNotIn("invented-trace", str(self.expert.invoke.call_args))
 
     def test_expiry_after_read_prevents_review(self):
         execute = self.agent.ops_agent._execute
@@ -121,7 +166,7 @@ class ReviewScopeTests(unittest.TestCase):
             return result
 
         with patch.object(self.agent.ops_agent, "_execute", side_effect=expire):
-            self.check_review("expired", 0)
+            self.check_review("expired", 0, revoked=True)
 
     def test_missing_or_mismatched_tool_call_id_blocks_dispatch(self):
         execute = self.agent.ops_agent._execute
@@ -189,7 +234,7 @@ class ReviewScopeTests(unittest.TestCase):
         self.expert.invoke.side_effect = reviewed
         agent = self.agent.ops_agent
         agent.review = replace(agent.review, timeout=.25)
-        reply = self.check_review("timeout", 1)
+        reply = self.check_review("timeout", 1, revoked=True)
         self.assertTrue(started.is_set())
         self.assertFalse(finished.is_set())
         release.set()
