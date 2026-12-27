@@ -1,5 +1,5 @@
 {"schema": 1, "seed_sha256": "8c5f081d392b32ad6eea1e8a264f1d7a804590166f925be49f487a1cf3e3f9c0",
- "review": {"ids": ["REG03", "REG04", "CTL01", "OPS02"], "reason": "撤销作用至写入前、同批工作线程错误独立拒发、重登不复用旧批。", "base": "a29dc08660d3232cfb0bfe92141099a840229131"},
+ "review": {"ids": ["REG03", "REG04", "CTL01", "OPS02", "CFG02"], "reason": "撤销至写入前复核，按批次登记生成预测，持久化撤下覆盖后的调度校验要求。", "base": "a29dc08660d3232cfb0bfe92141099a840229131"},
  "scenarios": {
 
   "REG01": {
@@ -91,6 +91,7 @@
     "expected": "按北京时间左闭右开，每天取约定工作日调度，1700269 保留调度 2。不可按数组顺序猜，不影响海淀、人工日历和学习日历。",
     "pending": "唯一调度变为多套且缺选择依据，分别构造单独坏口和含健康邻口。检查同步报错至下次成功之前的决策和旧帧。区分暂时读失败、已知失配、正式撤销，补恢复与跨午夜。",
     "required": {
+      "CFG02.07": {"test": "test/test_publication_history.py:PublicationHistoryTests.test_removed_schedule_stays_strict_after_restart", "kind": "synthetic"},
       "CFG02.01": {"test": "test/test_platform_workday_schedule.py:PlatformWorkdayScheduleTests.test_workday_weekend_and_national_day_keep_road_specific_workday_selection", "kind": "synthetic"},
       "CFG02.02": {"test": "test/test_platform_timetable.py:PlatformTimetableTests.test_registered_schedule_two_drives_decision_and_rejects_a_stale_schedule_one", "kind": "synthetic"},
       "CFG02.03": {"test": "test/test_platform_timetable.py:PlatformTimetableTests.test_schedule_one_sorts_sequence_and_keeps_boundaries_of_invalid_slots", "kind": "synthetic"},

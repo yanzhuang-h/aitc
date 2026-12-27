@@ -58,6 +58,63 @@ class PublicationHistoryTests(TestCase):
         with self.assertRaises(ValueError):
             store.checked_publication(root)
 
+    def test_removed_schedule_stays_strict_after_restart(self):
+        from types import SimpleNamespace
+        from datahub.result_warehouse import ResultWarehouse
+        from lib.platform_registration import build_registry
+        from runtime.registration import RoadAdmission
+
+        root = Path(self.enterContext(TemporaryDirectory())).resolve()
+        config = root / "config"
+        target, other = "1700035", "1700452"
+        controls = [target, other]
+        template = SimpleNamespace(road_registry=build_registry(controls, controls, {}, {}, {}, {}, {}, {}))
+        cross = {r: {"phase": {"11": "LR", "12": "UD"}, "Cycle": [[11, 12]], "jtll_ddbh": {},
+                     "LaneNo": {}} for r in controls}
+        states = {r: {"4": {"phase": ["LR", "UD"], "min_pass_time": [20, 20],
+                            "max_pass_time": [90, 90]}} for r in controls}
+        inputs = {"lib/cross_info.json": cross, "lib/road_info.json": states, "lib/floating_value.json": []}
+        for name in store.REQUIRED:
+            path = config / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(json.dumps(inputs.get(name, {})))
+        table = root / store.CONTROLLER
+        table.parent.mkdir(parents=True)
+        slot = {"program": "4", "start": "00:00", "end": "24:00", "schedule_id": "2",
+                "stage_numbers": ["11", "12"], "phase_times": [48, 35]}
+        table.write_text(json.dumps({"roads": {target: [slot]}}))
+        self.enterContext(patch.dict(os.environ, AITC_CONFIG_ROOT=str(config)))
+        self.enterContext(patch.object(paths, "DATA_ROOT", root))
+        self.enterContext(patch.object(paths, "CONTROLLER_TIMETABLE_PATH", table))
+        self.enterContext(patch("runtime.registration._paths", return_value=(
+            config / "lib/cross_info.json", config / "lib/road_info.json", table,
+            config / "intersection_result_config.json")))
+        self.enterContext(patch("runtime.registration.get_intersection_result_config", return_value={}))
+        store.snapshot(config, root, "install")
+
+        live = RoadAdmission(template, ResultWarehouse())
+        self.assertTrue(live.publish(1, controls, schedule_ids={target: "2"}))
+        with live.activate():
+            self.assertTrue(live.permits(target, 0))
+        # 撤下调度 2 后默认调度 1 暂未到达，原进程会暂停此口，重启和日包装配也须如此。
+        self.assertTrue(live.publish(2, controls))
+        previous = store.current_id()
+        fresh = RoadAdmission(template, ResultWarehouse())
+        fresh.restore()
+        self.assertEqual(store.current_id(), previous)
+        for scope in (live, fresh):
+            with scope.activate():
+                self.assertFalse(scope.permits(target, 0))
+                self.assertIn("调度", scope.active.issues[target])
+                self.assertTrue(scope.permits(other, 0))
+        self.assertFalse(fresh.publish(2, controls))
+        self.assertEqual(store.checked_publication(root)["inherited_strict"], [target])
+        with store.transaction("test.timetable"):
+            table.write_text(json.dumps({"roads": {target: [{**slot, "schedule_id": "1"}]}}))
+        self.assertTrue(fresh.recheck())
+        with fresh.activate():
+            self.assertTrue(fresh.permits(target, 0))
+
     def test_revoke_between_check_and_write_also_blocks_late_batch(self):
         import time
         from unittest.mock import Mock

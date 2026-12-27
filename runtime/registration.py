@@ -59,6 +59,10 @@ class Publication:
                               zero_ids=self.zero_ids.intersection(known), revision=str(self.revision),
                               dynamic_ids=self.dynamic_ids.intersection(active))
 
+    @property
+    def strict_ids(self):
+        return self.schedule_ids.keys() | self.fingerprints.keys() | self.zero_ids
+
     def key(self, road):
         return (self.fingerprints.get(road), self.schedule_ids.get(road), road in self.zero_ids,
                 road in self.dynamic_ids)
@@ -149,7 +153,6 @@ class RoadAdmission:
         self.discovery = {}
         self._commit = threading.RLock()
         self._denied = frozenset()
-        self._restoring = False
 
     def restore(self):
         """只从该实例已核验摘要的历史恢复范围，重做预检。旧帧与许可不恢复。"""
@@ -157,11 +160,10 @@ class RoadAdmission:
             return
         record = config_store.checked_publication(paths.DATA_ROOT)
         if record is not None:
-            self._restoring = True
-            try:
-                self.publish(**record)
-            finally:
-                self._restoring = False
+            inherited = record.pop("inherited_strict", [])
+            if not isinstance(inherited, list) or any(not _valid_road(r) for r in inherited):
+                raise ValueError("历史调度复核范围无效")
+            self._prepare(self._publication(**record), restored_strict=frozenset(inherited))
 
     def before_send(self, payload, batch_id):
         """序列化结束后再次核对活动批次。被移除的纯参考也没有复发资格。"""
@@ -206,6 +208,14 @@ class RoadAdmission:
     def publish(self, revision, controls=None, *, fingerprints=None, schedule_ids=None,
                 zero_ids=(), expires_at=None, dedicated_source=False, revoked=(), dynamic_ids=()):
         """仅受托宿主提供实例范围。未提供名单和空名单分别表示按来源处理与全部撤销。"""
+        return self._prepare(self._publication(
+            revision, controls, fingerprints=fingerprints, schedule_ids=schedule_ids, zero_ids=zero_ids,
+            expires_at=expires_at, dedicated_source=dedicated_source, revoked=revoked, dynamic_ids=dynamic_ids,
+        ))
+
+    @staticmethod
+    def _publication(revision, controls=None, *, fingerprints=None, schedule_ids=None,
+                     zero_ids=(), expires_at=None, dedicated_source=False, revoked=(), dynamic_ids=()):
         if type(revision) is not int or revision < 1 or type(dedicated_source) is not bool:
             raise ValueError("invalid publication revision or source")
         if expires_at is not None and (type(expires_at) not in (float, int) or not math.isfinite(expires_at)):
@@ -227,7 +237,7 @@ class RoadAdmission:
         if controls is not None and (publication.zero_ids | publication.dynamic_ids |
                                      publication.schedule_ids.keys()) - controls:
             raise ValueError("invalid schedule or policy scope")
-        return self._prepare(publication)
+        return publication
 
     def recheck(self):
         """HTTP 配置落盘、Nacos 成功同步后复检。预检出错不改变原接口响应。"""
@@ -237,13 +247,13 @@ class RoadAdmission:
             logging.getLogger(__name__).exception("平台配置预检失败，新口等待完整快照")
             return False
 
-    def _prepare(self, publication):
+    def _prepare(self, publication, *, restored_strict=None):
         with self._prepare_lock:
             with read_lock():
-                candidate = self._derive(publication)
+                candidate = self._derive(publication, restored_strict)
             if not candidate:
                 return False
-            persist = publication is not None and not self._restoring and config_store.root_path() is not None
+            persist = publication is not None and restored_strict is None and config_store.root_path() is not None
             if persist:
                 # 正在运行的一批可能正持有配置读锁。先关闭将撤销的许可，再等待外置写锁。
                 with self._commit:
@@ -252,13 +262,18 @@ class RoadAdmission:
             scope = config_store.publication_lock() if persist else read_lock()
             with scope:
                 if persist:
-                    config_store.save_publication(dict(
+                    record = dict(
                         revision=publication.revision, fingerprints=publication.fingerprints,
                         controls=None if publication.controls is None else sorted(publication.controls),
                         schedule_ids=publication.schedule_ids, zero_ids=sorted(publication.zero_ids),
                         expires_at=publication.expires_at, dedicated_source=publication.dedicated_source,
                         revoked=sorted(publication.revoked), dynamic_ids=sorted(publication.dynamic_ids),
-                    ))
+                    )
+                    # 只存本版字段无法推导的存量口限制，不保存自动发现清单或帧授权。
+                    inherited = (candidate.strict & self.base.active_platform_ids) - publication.strict_ids
+                    if inherited:
+                        record["inherited_strict"] = sorted(inherited)
+                    config_store.save_publication(record)
                 with self._commit:
                     self._candidate = candidate
                     if persist:
@@ -266,7 +281,7 @@ class RoadAdmission:
                     self._withdraw(candidate.current(time.time()))
             return True
 
-    def _derive(self, publication):
+    def _derive(self, publication, restored_strict=None):
         old = self._candidate
         if publication is not None and old is not None:
             if publication.revision < old.publication.revision:
@@ -314,10 +329,8 @@ class RoadAdmission:
                 known.add(r)
         eligible = requested - issues.keys()
         # 存量维持原路；显式换调度、撤掉覆盖或带修订后须等对应时段，不能回默认号。
-        strict = (eligible - self.base.active_platform_ids) | (eligible & (
-            publication.schedule_ids.keys() | publication.fingerprints.keys() | publication.zero_ids))
-        if old:
-            strict |= eligible & old.strict
+        inherited = old.strict if old else (restored_strict or frozenset())
+        strict = (eligible - self.base.active_platform_ids) | (eligible & (publication.strict_ids | inherited))
         keys = {r: publication.key(r) for r in eligible}
         with publication.scope(known):
             for road in strict:
