@@ -395,6 +395,12 @@ class _Investigation:
             scope = ops_plan.scope_for(self.host)
             if scope:
                 self.descriptions = {k: v for k, v in self.descriptions.items() if k in scope.tools}
+                # 只开结果仓时，模型不能把发送或历史问题降格为当前入仓事实。
+                if scope.tools == {ops_plan.GENERATED} and re.search(
+                    r"发了|发过|发送|下发|发给|推送|推给|信号机|执行|历史|上周|上月|上一次|昨天|昨日|前天|\bsen[td]\b",
+                    text, re.I,
+                ):
+                    raise ops_plan.Ask("本入口只查当前已入仓的方案，无法核实历史、发送或现场执行。")
                 if not self.descriptions:
                     raise ops_plan.Ask("当前没有获得 Core 只读工具授权。")
             current = scope.ref if scope else None
