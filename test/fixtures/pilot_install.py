@@ -171,7 +171,7 @@ def agent(root, sha, base, previous, wheels):
 
 if __name__ == "__main__":
     import re
-    if (not __debug__ or not os.getuid() or os.listdir("/sys/class/net") != ["lo"]
+    if (not __debug__ or not os.getuid() or {name for _, name in socket.if_nameindex()} != {"lo"}
             or (Path.cwd() / ".env").exists() or (Path.cwd() / ".git").exists()
             or not re.fullmatch("[a-f0-9]{40}", sys.argv[2])):
         raise SystemExit("仅用于非特权私有回环与干净源码副本")
