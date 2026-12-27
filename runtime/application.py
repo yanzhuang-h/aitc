@@ -256,7 +256,7 @@ def _build_agents(settings, datahub, query_service, model_gateway, green_wave_se
     return agent_harness, experts, ops_memory, session_scope
 
 
-def create_application(logger=None, settings: RuntimeSettings | None = None) -> AITCApplication:
+def create_application(logger=None, settings: RuntimeSettings | None = None, *, platform_bootstrap=None) -> AITCApplication:
     """装配完整运行应用：数据底座 → 决策管线 → Agent → 协议服务与调度。"""
     settings = (settings or RuntimeSettings.from_environment(optional_model=True)).validate_core()
     logging.getLogger("aitc.runtime").info("runtime_context %s", json.dumps({
@@ -360,7 +360,7 @@ def create_application(logger=None, settings: RuntimeSettings | None = None) -> 
     # 实例独享。配置保存只触发预检；没有受托发布时不改变原有控制范围。
     from .registration import RoadAdmission
     admission = pipeline.admission = RoadAdmission(datahub.lambdas, warehouse)
-    admission.restore()
+    admission.restore(bootstrap=platform_bootstrap)
     admission.recheck()
     with admission.activate():
         if admission.active is not None:
