@@ -1,3 +1,5 @@
+agent/ops_conversation.py
+agent/ops_memory.py
 agent/endpoint_breaker.py
 agent/ops_projection.py
 agent/ops_trace.py
