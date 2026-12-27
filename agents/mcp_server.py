@@ -24,7 +24,6 @@ from __future__ import annotations
 
 import copy
 import inspect
-import json
 import logging
 import sys
 from pathlib import Path
@@ -129,8 +128,7 @@ def create_mcp_server(registry: ToolRegistry | None = None, *, plan_scope_provid
 
     scoped = None
     if plan_scope_provider is not None:
-        from anyio import to_thread
-        from mcp.types import CallToolResult, TextContent
+        from core.mcp import plans
         from agents.observation_queries import GENERATED
         from agents.ops_backend import ScopedDiagnostics, current_scope
         from agents.ops_mcp import SCOPE_META, SCOPE_URI, plan_scope
@@ -138,6 +136,7 @@ def create_mcp_server(registry: ToolRegistry | None = None, *, plan_scope_provid
         if registry is None or registry.names() != [GENERATED]:
             raise ValueError("受限试点只允许单口结果仓查询")
         scoped = ScopedDiagnostics(registry, lambda: plan_scope(plan_scope_provider()))
+        invoke_plan = plans.plan_caller(scoped, SCOPE_META)
 
     registry = registry if registry is not None else build_unified_registry()
     if set(registry.names()) - DIAGNOSTICS - DataQueryTools.READ_QUERIES:
@@ -160,16 +159,7 @@ def create_mcp_server(registry: ToolRegistry | None = None, *, plan_scope_provid
 
         async def call_tool(self, name, arguments, context=None):
             if scoped is not None:
-                # 请求只携带预期的授权版本。实际主体和查询层均由 Core 宿主绑定。
-                try:
-                    meta = context.request_context.meta or {}
-                    result = await to_thread.run_sync(
-                        lambda: scoped.invoke_scoped(name, arguments, expected_scope=meta.get(SCOPE_META))
-                    )
-                    body = json.dumps(result, ensure_ascii=False, allow_nan=False)
-                except Exception:
-                    raise ToolError("Core 授权核对或查询失败") from None
-                return CallToolResult(content=[TextContent(type="text", text=body)])
+                return await invoke_plan(name, arguments, context)
             if name in validators:
                 error = next(validators[name].iter_errors(arguments), None)
                 if error:
@@ -192,11 +182,7 @@ def create_mcp_server(registry: ToolRegistry | None = None, *, plan_scope_provid
         instructions="AITC 只读诊断与查询。只能查证已有交通、配时及学习记录。",
     )
     if scoped is not None:
-        @server.resource(SCOPE_URI, mime_type="application/json")
-        def read_scope():
-            scope = current_scope(scoped)
-            return dict(source=scope.source, revision=scope.revision, roads=dict(scope.roads),
-                        tools=sorted(scope.tools), all_roads=scope.all_roads)
+        plans.register_scope(server, SCOPE_URI, lambda: current_scope(scoped))
 
     for spec in registry.all_specs():
         server.add_tool(
