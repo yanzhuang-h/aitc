@@ -10,7 +10,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 import json
 import time
-from typing import Any, Callable, Literal, Mapping, Sequence
+from typing import Any, Literal, Mapping, Sequence
 from urllib import error, request
 
 from .errors import ModelRequestError
@@ -52,7 +52,6 @@ class OpenAICompatibleLLMClient:
         enable_thinking: bool = False,
         max_retries: int = 2,
         api_style: Literal["qwen", "deepseek"] = "qwen",
-        *, open_request: Callable[[request.Request, float, str | None], Any] | None = None,
     ) -> None:
         self.base_url = base_url.rstrip("/")
         self.model = model
@@ -64,7 +63,6 @@ class OpenAICompatibleLLMClient:
         if api_style not in {"qwen", "deepseek"}:
             raise ValueError("unsupported model API style")
         self.api_style = api_style
-        self._open_request = open_request
 
     def chat(
         self,
@@ -140,12 +138,7 @@ class OpenAICompatibleLLMClient:
         self, req: request.Request, *, timeout_seconds: float | None = None, observation: dict | None = None,
     ) -> Mapping[str, Any]:
         try:
-            timeout = self.timeout_seconds if timeout_seconds is None else timeout_seconds
-            if self._open_request is None:
-                opened = request.urlopen(req, timeout=timeout)
-            else:
-                opened = self._open_request(req, timeout, observation.get("call_id") if observation else None)
-            with opened as response:
+            with request.urlopen(req, timeout=self.timeout_seconds if timeout_seconds is None else timeout_seconds) as response:
                 if observation is not None and isinstance(status := getattr(response, "status", None), int):
                     observation["http_status"] = int(status)
                 return json.loads(response.read().decode("utf-8"))
