@@ -203,10 +203,12 @@ class _Handler(BaseHTTPRequestHandler):
         if login.revoked.is_set() and code == 200:
             code, result = 401, _rejection(401, trace)
         trace = result["meta"]["trace"]
-        api_ms = {a["call_id"]: a["elapsed_ms"] for a in attempts if a.get("attempt")}
+        receipts = {a["call_id"]: a for a in attempts if a.get("attempt")}
         for event in trace["steps"]:
-            if event.get("call_id") in api_ms:
-                event["api_ms"] = api_ms[event["call_id"]]
+            if receipt := receipts.get(event.get("call_id")):
+                event["api_ms"] = receipt["elapsed_ms"]
+                if "finish_reason" in receipt:
+                    event["finish_reason"] = receipt["finish_reason"]
         trace.update(request_id=token_hex(16), host_ms=round((perf_counter() - start) * 1000, 3))
         self._send(code, result)
 
