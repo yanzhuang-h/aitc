@@ -24,7 +24,7 @@ from threading import Event, Thread
 from test.fixtures.cycle_observer import save, stamp, wait
 
 
-def prepare(version, shared, env, mode):
+def prepare(version, env, mode):
     root = version.parent / mode
     root.mkdir()
     env["AITC_DRILL_STEP_ROOT"] = str(root)
@@ -35,6 +35,11 @@ def prepare(version, shared, env, mode):
     shutil.copyfile(Path(__file__).with_name("cycle_observer.py"), version / "_cycle_observer.py")
     with (version / "runtime/__init__.py").open("a") as out:
         out.write("\nfrom _cycle_observer import instrument\ncreate_application = instrument(create_application)\n")
+
+
+def _supply_table(root):
+    # 首次启动必须面对空 shared。等原预检和启动完成，再在首批前模拟平台表到达。
+    shared = root.parent / "shared"
     from tools.phase5_probe import ROAD, _timetable
     table = json.loads(_timetable(root).read_text())
     rows = table["roads"][ROAD]
@@ -153,6 +158,8 @@ def _exercise(root, pid, key, mode, *, dst, stub):
         path = root / "reads"
         return [json.loads(s) for s in path.read_text().splitlines()] if path.exists() else []
 
+    if mode == "default":
+        _supply_table(root)
     initial, rows, queries = reads(), [], []
     # 原交接夹具在 enabled 下主动读仓一次，此处单列，不计入用户确认。
     assert len(initial) == int(mode == "enabled")

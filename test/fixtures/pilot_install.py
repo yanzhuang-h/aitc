@@ -62,7 +62,7 @@ def delivery(parent, sha, *, prepare=None, exercise=None):
                AITC_PLAN_BRIDGE_PORT=str(port), AITC_PLAN_BRIDGE_ROAD=ROAD, AITC_CORE_READ_KEY=key)
     for mode in ("default", "enabled", "occupied"):
         if prepare:
-            prepare(version, shared, env, mode)
+            prepare(version, env, mode)
         if mode != "default":
             env["AITC_PLAN_BRIDGE_ENABLED"] = "1"
         with socket.socket() as other:
