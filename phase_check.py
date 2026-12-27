@@ -152,24 +152,27 @@ _road_info_lock = threading.Lock()
 _ROAD_INFO_CACHE = {"signature": None, "data": {}}
 
 
-def _load_road_info_config():
+def _load_road_info_config(*, raw=False):
     from app.paths import ROAD_INFO_PATH
 
     path = Path(ROAD_INFO_PATH)
+    key = "raw" if raw else "data"
     with _road_info_lock:
         if _ROAD_INFO_CACHE.get("path") != path:
-            _ROAD_INFO_CACHE.update(path=path, signature=None, data={}, error=None, rejected_signature=None)
+            _ROAD_INFO_CACHE.update(path=path, signature=None, data={}, raw={}, error=None, rejected_signature=None)
         signature = None
         try:
             stat = path.stat()
             signature = (stat.st_ino, stat.st_mtime_ns, stat.st_size)
             if signature == _ROAD_INFO_CACHE.get("rejected_signature"):
-                return _ROAD_INFO_CACHE["data"]
+                return _ROAD_INFO_CACHE[key]
             if signature != _ROAD_INFO_CACHE["signature"]:
                 data = json.loads(path.read_text(encoding="utf-8-sig"))
                 if not isinstance(data, dict):
                     raise ValueError("road_info must be a JSON object")
-                data = {road: canonical_programs(road, programs) for road, programs in data.items()}
+                # 同一快照保留原标签用于发送前阶段身份校验，归一副本只供容量及规则计算。
+                original = data
+                data = {road: canonical_programs(road, programs) for road, programs in original.items()}
                 for programs in data.values():
                     if not isinstance(programs, dict):
                         raise ValueError("road programs must be a JSON object")
@@ -179,7 +182,7 @@ def _load_road_info_config():
                         if "controller_periods" in state:
                             phases, lows, highs = phase_bounds(state)
                             validate_controller_periods(state["controller_periods"], len(phases), highs, lows)
-                _ROAD_INFO_CACHE.update(signature=signature, data=data, rejected_signature=None)
+                _ROAD_INFO_CACHE.update(signature=signature, data=data, raw=original, rejected_signature=None)
             _ROAD_INFO_CACHE["error"] = None
         except (KeyError, TypeError, ValueError, OSError) as error:
             if isinstance(error, (KeyError, TypeError, ValueError)):
@@ -187,7 +190,7 @@ def _load_road_info_config():
             if str(error) != _ROAD_INFO_CACHE.get("error"):
                 LOGGER.warning("road_info_unavailable path=%s error=%s", path, error)
                 _ROAD_INFO_CACHE["error"] = str(error)
-        return _ROAD_INFO_CACHE["data"]
+        return _ROAD_INFO_CACHE[key]
 
 
 def _road_info_plan_rules(inter_id, plan_id, *, road_info=None):
@@ -283,7 +286,7 @@ def verify_flow_frame(road, plan, permission, now, *, states=None, static=None):
         raise ValueError("flow_dispatch_program_changed")
     static_programs = {program: static} if static is not None else {}
     if states is None:
-        states = _load_road_info_config().get(road, {})
+        states = _load_road_info_config(raw=True).get(road, {})
         static_programs = get_intersection_result_config().get(road, {})
         static = static_programs.get(program)
     states, schedule = resolve_timetable(road, states, now, static_programs)

@@ -30,7 +30,7 @@ def canonical_phase(road_id, phase):
     aliases = PLATFORM_PHASE_ALIASES.get(str(road_id))
     if not aliases:
         return phase
-    return aliases.get(phase.strip().upper(), phase)
+    return aliases.get(_physical_label(phase), phase)
 
 
 def canonical_program(road_id, program):
@@ -64,3 +64,50 @@ def canonical_cross_config(road_id, cross_config):
     if mapped == phase:
         return cross_config
     return {**cross_config, "phase": mapped}
+
+
+def _physical_label(value):
+    """统一原始标签的书写，保留不同物理放行之间的区别。"""
+    return value.strip().upper() if isinstance(value, str) else value
+
+
+class StageIdentityError(ValueError):
+    """同一容量方向可以对应不同的物理放行，不能借用另一阶段的边界。"""
+
+
+def verify_alias_stages(road_id, program, stages, programs, cross):
+    """以原始方案的有序标签匹配独立的物理周期，不能用本次时段表自证阶段身份。"""
+    aliases = PLATFORM_PHASE_ALIASES.get(str(road_id))
+    if not aliases:
+        return
+    if not isinstance(cross, dict) or not isinstance(programs, dict):
+        raise StageIdentityError("missing_physical_stage_evidence")
+    phase = cross.get("phase", {})
+    state = programs.get(program, {})
+    names = state.get("phase", []) if isinstance(state, dict) else []
+    if not isinstance(phase, dict) or not isinstance(names, list):
+        raise StageIdentityError("missing_physical_stage_evidence")
+    expected = tuple(_physical_label(name) for name in names if name)
+    phase = {stage: _physical_label(name) for stage, name in phase.items()}
+    actual = tuple(phase.get(stage) for stage in stages)
+    if not any(name in aliases or name in aliases.values() for name in (*expected, *actual)
+               if isinstance(name, str)):
+        return
+    # 容量归一后的 RTL 不能区分 RL 和 LL，必须先拿到两份原始标签。
+    if not expected or any(name is None or name in aliases.values() for name in (*expected, *actual)):
+        raise StageIdentityError("missing_physical_stage_evidence")
+    if actual != expected:
+        raise StageIdentityError("physical_stage_label_mismatch")
+    cycles = cross.get("Cycle", cross.get("zhouqi"))
+    if not isinstance(cycles, list):
+        raise StageIdentityError("missing_physical_stage_evidence")
+    # 多个方案可有完全相同的原链。按阶段号去重，不能把两个 UD 当作同一阶段。
+    matches = {
+        tuple(map(str, row)) for row in cycles
+        if isinstance(row, list) and all(type(n) in (int, str) for n in row)
+        and tuple(phase.get(str(n)) for n in row) == expected
+    }
+    if len(matches) != 1:
+        raise StageIdentityError("ambiguous_physical_stage_chain" if matches else "missing_physical_stage_evidence")
+    if tuple(stages) not in matches:
+        raise StageIdentityError("physical_stage_order_mismatch")

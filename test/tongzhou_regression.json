@@ -1,5 +1,5 @@
 {"schema": 1, "seed_sha256": "8c5f081d392b32ad6eea1e8a264f1d7a804590166f925be49f487a1cf3e3f9c0",
- "review": {"ids": ["OPS02", "REG04"], "reason": "首个激活时点按口隔离重登之前的预热输入，健康口不丢窗口。", "base": "c6142f9fde0e891f7ba39483f973c406ffb39991"},
+ "review": {"ids": ["CFG04"], "reason": "真实阶段顺序与容量映射分开核验，保留合法重复方向。", "base": "ae6e92eee8d0bfbfb015a75fb79131e05a43ce18"},
  "scenarios": {
 
   "REG01": {
@@ -124,6 +124,9 @@
     "expected": "2702736 的 RL、LL 只在该口做容量方向归一。原物理阶段、顺序、阶段边界及许可仍须独立核对。预检与运行须在同输入同口径下解释一致。",
     "pending": "对已知原链 1/5/10/9/11，交换 10、11 或末段换 10，不得仅凭归一相同继承原资格。另测有权威映射的合法重复。无可信物理映射时明确缺证，不擅改现场表。",
     "required": {
+      "CFG04.06": {"test": "test/test_platform_phase_semantics.py:StageIdentityTests.test_independent_stage_identity_before_capacity_alias", "kind": "synthetic"},
+      "CFG04.07": {"test": "test/test_platform_phase_semantics.py:StageIdentityTests.test_both_raw_sources_required_and_legal_repeated_movement_preserved", "kind": "synthetic"},
+      "CFG04.08": {"test": "test/test_platform_phase_semantics.py:StageIdentityTests.test_alias_case_and_padding_cannot_hide_swapped_physical_stages", "kind": "synthetic"},
       "CFG04.01": {"test": "test/test_platform_phase_semantics.py:PlatformPhaseSemanticsTests.test_resolve_timetable_returns_canonical_2702736_program", "kind": "synthetic"},
       "CFG04.02": {"test": "test/test_platform_phase_semantics.py:PlatformPhaseSemanticsTests.test_feedback_and_allocator_read_canonical_phase_map", "kind": "synthetic"},
       "CFG04.03": {"test": "test/test_platform_phase_semantics.py:PlatformPhaseSemanticsTests.test_canonicalization_does_not_mutate_the_source_config", "kind": "synthetic"},

@@ -4,11 +4,13 @@ import copy
 import json
 from datetime import datetime
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest import TestCase
 from unittest.mock import Mock, patch
 from zoneinfo import ZoneInfo
 
 from lib import platform_timetable as table
+from lib._local_json_store import write_json_object
 from lib.control_functions.global_processors.flow_control import process_flow_intersection
 from lib.data_ANS.flow_time_allocator import _phase_active_directions
 from lib.data_ANS.phase_definitions import PHASE_DIRECTION_MAP
@@ -18,7 +20,9 @@ from lib.data_ANS.platform_phase_semantics import (
 from lib.data_ANS.raw_feedback_normalizer import _direction_green_times
 from lib.platform_registration import platform_additions
 from lib.road_groups import TONGZHOU
-from phase_check import _road_info_plan_rules
+from phase_check import _road_info_plan_rules, verify_flow_frame
+from runtime.registration import _precheck
+from tools.plan_consistency_check import audit_no_flow
 
 REPO = Path(__file__).resolve().parents[1]
 ROAD = "2702736"
@@ -127,3 +131,98 @@ class PlatformPhaseSemanticsTests(TestCase):
         self.assertEqual(totals["L"], 0)
         self.assertEqual(_phase_active_directions(canonical, ["10", "11"]), {"RTL"})
         self.assertEqual(_phase_active_directions(canonical, ["5"]), {"U", "UTL"})
+
+
+class StageIdentityTests(TestCase):
+    """不是由 Nacos 表自证。使用库内原始 road_info 和独立现场周期作为物理依据。"""
+
+    def setUp(self):
+        self.cross, self.states = _configs()
+        self.original = copy.deepcopy((self.cross, self.states))
+        self.now = datetime(2026, 12, 24, 8, 30, tzinfo=BEIJING).timestamp()
+        root = Path(self.enterContext(TemporaryDirectory()))
+        self.enterContext(patch.object(table.paths, "CONTROLLER_TIMETABLE_PATH", root / "table.json"))
+        self.enterContext(patch.object(table.paths, "ROAD_INFO_PATH", root / "road.json"))
+        self.enterContext(patch.object(table.cross_info_functions, "CROSS_INFO_PATH", root / "cross.json"))
+        self.enterContext(patch("phase_check.get_intersection_result_config", return_value={}))
+        self.enterContext(patch("lib.road_state._load_road_state", return_value={}))
+
+    def _compare(self, stages, expected_issue=None, *, cross=None, states=None):
+        cross = cross or self.cross
+        states = states or self.states
+        greens = [42, 26, 21, 27, 29]
+        plans = {ROAD: {"3": [dict(seqNo=i, stageNo=n, stageTime=g)
+                             for i, (n, g) in enumerate(zip(stages, greens), start=1)]}}
+        schedule = {ROAD: {"1": {"00:00": "3"}}}
+        snapshot = table.compile_timetable(plans, schedule)
+        write_json_object(table.paths.CONTROLLER_TIMETABLE_PATH, snapshot)
+        write_json_object(table.paths.ROAD_INFO_PATH, {ROAD: states})
+        write_json_object(table.cross_info_functions.CROSS_INFO_PATH, {ROAD: cross})
+        row, = audit_no_flow(schedule, plans, {ROAD: cross}, {ROAD: states}, "2026-12-24",
+                             roads=[ROAD], static_rules={})["slots"]
+        issue = _precheck(ROAD, {ROAD: cross}, {ROAD: states}, snapshot, {})
+        audit = {}
+        resolved = table.resolve_timetable(ROAD, states, self.now, audit=audit)
+        plan, report = process_flow_intersection(
+            ROAD, [0] * 10, states, 8, lambda _, program: program, lambda _: {},
+            decision_timestamp=self.now, observed_until={}, resolved_timetable=resolved,
+            timetable_audit=audit,
+        )
+        if expected_issue:
+            self.assertEqual((row["status"], row["reason"]), ("blocked", expected_issue))
+            self.assertIn(expected_issue, issue)
+            self.assertEqual(audit["issue"], expected_issue)
+            self.assertIsNone(resolved[1])
+            self.assertIsNone(plan)
+            self.assertEqual(report["flow_dispatch"]["mode"], "withheld")
+            return
+        self.assertIsNone(issue)
+        self.assertEqual((row["status"], row["checked_green"]), ("same", greens))
+        self.assertEqual(resolved[1]["stage_numbers"], list(map(str, stages)))
+        self.assertEqual(plan[:5], greens)
+        permission = report["flow_dispatch"]
+        self.assertEqual(permission["mode"], "reference")
+        frame = {"id": ROAD, "programID": 3, "phase": [{"duration": g} for g in greens]}
+        verify_flow_frame(ROAD, frame, permission, self.now)
+        return frame, permission
+
+    def test_independent_stage_identity_before_capacity_alias(self):
+        self.assertEqual(self.states["3"]["phase"][:5], ["UD", "U", "RL", "UD", "LL"])
+        self.assertEqual([self.cross["phase"][n] for n in ("10", "11")], ["RL", "LL"])
+        frame, permission = self._compare([1, 5, 10, 9, 11])
+        for changed, reason in (
+            ([1, 5, 11, 9, 10], "physical_stage_label_mismatch"),
+            ([1, 5, 10, 9, 10], "physical_stage_label_mismatch"),
+            ([9, 5, 10, 1, 11], "physical_stage_order_mismatch"),
+            ([1, 5, 10, 1, 11], "physical_stage_order_mismatch"),
+        ):
+            with self.subTest(stages=changed):
+                self._compare(changed, reason)
+                with self.assertRaisesRegex(ValueError, "controller_schedule_changed"):
+                    verify_flow_frame(ROAD, frame, permission, self.now)
+        self._compare([1, 5, 10, 9, 11])
+        self.assertEqual((self.cross, self.states), self.original)
+
+    def test_alias_case_and_padding_cannot_hide_swapped_physical_stages(self):
+        cross, states = copy.deepcopy(self.original)
+        cross["phase"].update({"10": " rl ", "11": "ll "})
+        names = states["3"]["phase"]
+        names[2], names[4] = "rl", " ll "
+        frame, permission = self._compare([1, 5, 10, 9, 11], cross=cross, states=states)
+        for changed in ([1, 5, 11, 9, 10], [1, 5, 10, 9, 10]):
+            with self.subTest(stages=changed):
+                self._compare(changed, "physical_stage_label_mismatch", cross=cross, states=states)
+                with self.assertRaisesRegex(ValueError, "controller_schedule_changed"):
+                    verify_flow_frame(ROAD, frame, permission, self.now)
+
+    def test_both_raw_sources_required_and_legal_repeated_movement_preserved(self):
+        stages = [1, 5, 10, 9, 11]
+        self._compare(stages, "missing_physical_stage_evidence", cross={**self.cross, "Cycle": []})
+        self._compare(stages, "missing_physical_stage_evidence", states=canonical_programs(ROAD, self.states))
+        self._compare(stages, "missing_physical_stage_evidence", cross=canonical_cross_config(ROAD, self.cross))
+        self._compare(stages, "ambiguous_physical_stage_chain",
+                      cross={**self.cross, "Cycle": [stages, [9, 5, 10, 1, 11]]})
+        self._compare(stages, "physical_stage_label_mismatch",
+                      cross={**self.cross, "phase": {**self.cross["phase"], "11": "RL", "10": "LL"}})
+        # 同一进口的 UD 重复；只有独立原链明确为该次序时才接受，绝不按相位名称去重。
+        self._compare([1, 5, 10, 1, 11], cross={**self.cross, "Cycle": [[1, 5, 10, 1, 11]]})
