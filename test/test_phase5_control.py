@@ -8,7 +8,6 @@
 
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, contextmanager
-from copy import deepcopy
 from http.client import HTTPConnection
 import json
 import os
@@ -102,7 +101,8 @@ def _monitor_queries(app, client, backend, ref):
 def _verify_refusal(app, row, *, withdraw):
     warehouse = app.decision_pipeline.result_warehouse
     sender = app.tcp_server.result_sender
-    (frame,), batch = warehouse.road_snapshot(ROAD)
+    frames, batch = warehouse.snapshot_with_batch()
+    frame, = (f for f in frames if str(f["additional"]["tlLogic"]["id"]) == ROAD)
     assert batch == row["batch_id"]
     with patch.object(sender.writer, "write_send_result", wraps=sender.writer.write_send_result) as receipt:
         if withdraw:
@@ -113,7 +113,6 @@ def _verify_refusal(app, row, *, withdraw):
             warehouse.withdraw_unobserved({}, row["input_time"])
             assert warehouse.flow_permission(ROAD, batch) is None
         else:
-            frame = deepcopy(frame)
             frame["additional"]["tlLogic"]["phase"][0]["duration"] = 999
         local, peer = socket.socketpair()
         with local, peer:
