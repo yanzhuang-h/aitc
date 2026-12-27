@@ -17,7 +17,7 @@ url=$(git remote get-url aitc-test)
 host=${BASH_REMATCH[1]}
 git push aitc-test "HEAD:refs/aitc/verify/$sha"
 [[ $sha == "$(git ls-remote aitc-test "refs/aitc/verify/$sha" | cut -f1)" ]]
-ssh -T "$host" "bash -se -- $sha $base" <<'REMOTE'
+ssh -T -o ServerAliveInterval=30 -o ServerAliveCountMax=4 "$host" "bash -se -- $sha $base" <<'REMOTE'
 set -euo pipefail
 sha=$1 base=$2
 repo=/srv/aitc-test/origin.git
