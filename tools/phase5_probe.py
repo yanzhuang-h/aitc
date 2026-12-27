@@ -72,9 +72,9 @@ def _timetable(root):
 
 
 @contextmanager
-def isolated_core(*, core_only=True):
+def isolated_core(*, core_only=True, keep_registered=False):
     """实际应用单仓，手动驱动一个周期和一个广播，禁用所有后台任务。"""
-    with isolated_runtime() as root, patch.object(paths, "CONTROLLER_TIMETABLE_PATH", _timetable(root)):
+    with isolated_runtime(keep_registered=keep_registered) as root, patch.object(paths, "CONTROLLER_TIMETABLE_PATH", _timetable(root)):
         app = create_application(logger=Mock(), settings=RuntimeSettings(
             core_only=core_only, llm_enabled=False, model_provider="disabled",
             runtime_data_dir=root / "history", runtime_output_dir=root / "output",

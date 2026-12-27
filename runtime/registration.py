@@ -51,14 +51,17 @@ class Publication:
     expires_at: float | None
     dedicated_source: bool = False
     revoked: frozenset = frozenset()
+    dynamic_ids: frozenset = frozenset()
 
-    def scope(self, known):
+    def scope(self, known, *, active=()):
         return platform_scope(known, schedule_ids={r: s for r, s in self.schedule_ids.items()
                                                    if r in known and _valid_schedule(s)},
-                              zero_ids=self.zero_ids.intersection(known), revision=str(self.revision))
+                              zero_ids=self.zero_ids.intersection(known), revision=str(self.revision),
+                              dynamic_ids=self.dynamic_ids.intersection(active))
 
     def key(self, road):
-        return (self.fingerprints.get(road), self.schedule_ids.get(road), road in self.zero_ids)
+        return (self.fingerprints.get(road), self.schedule_ids.get(road), road in self.zero_ids,
+                road in self.dynamic_ids)
 
 
 @dataclass(frozen=True)
@@ -146,7 +149,7 @@ class RoadAdmission:
         self.discovery = {}
 
     def publish(self, revision, controls=None, *, fingerprints=None, schedule_ids=None,
-                zero_ids=(), expires_at=None, dedicated_source=False, revoked=()):
+                zero_ids=(), expires_at=None, dedicated_source=False, revoked=(), dynamic_ids=()):
         """仅受托宿主提供实例范围。未提供名单和空名单分别表示按来源处理与全部撤销。"""
         if type(revision) is not int or revision < 1 or type(dedicated_source) is not bool:
             raise ValueError("invalid publication revision or source")
@@ -165,8 +168,9 @@ class RoadAdmission:
         schedules = {r: str(s) if type(s) is int else s for r, s in (schedule_ids or {}).items()}
         publication = Publication(revision, controls, dict(fingerprints or {}),
                                   schedules, identities(zero_ids), expires_at,
-                                  dedicated_source, identities(revoked))
-        if controls is not None and (publication.zero_ids - controls or publication.schedule_ids.keys() - controls):
+                                  dedicated_source, identities(revoked), identities(dynamic_ids))
+        if controls is not None and (publication.zero_ids | publication.dynamic_ids |
+                                     publication.schedule_ids.keys()) - controls:
             raise ValueError("invalid schedule or policy scope")
         return self._prepare(publication)
 
@@ -266,7 +270,7 @@ class RoadAdmission:
             epochs = {}
         return {
             r: epochs[r] if r in epochs and key == (
-                old.keys.get(r) if old else (None, None, False)) else object()
+                old.keys.get(r) if old else (None, None, False, False)) else object()
             for r, key in keys.items()
         }
 
@@ -316,7 +320,7 @@ class RoadAdmission:
 
     def dispatch_scope(self):
         candidate = self._candidate
-        return (candidate.publication.scope(candidate.known)
+        return (candidate.publication.scope(candidate.known, active=candidate.current(time.time()).epochs)
                 if candidate else nullcontext())
 
     def activate(self):
@@ -327,7 +331,7 @@ class RoadAdmission:
         active = candidate.current(time.time())
         self._withdraw(active)
         self.active = active
-        return candidate.publication.scope(candidate.known)
+        return candidate.publication.scope(candidate.known, active=active.epochs)
 
     def permits(self, road, now):
         """按口复核同一授权代次；撤销再恢复后，旧批次仍然无效。"""
@@ -352,7 +356,7 @@ class RoadAdmission:
             now = time.time() if checked_at is None else checked_at
             if not self.permits(road, now):
                 return None
-            with candidate.publication.scope(candidate.known):
+            with candidate.publication.scope(candidate.known, active=candidate.current(now).epochs):
                 return guard(payload, batch_id, checked_at=checked_at)
         return select_frame
 

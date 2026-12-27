@@ -551,7 +551,7 @@ class PeriodicDecisionPipeline(LoggingMixin):
             if trace is not None:
                 trace.capture_input(
                     request, snapshot, has_datahub=self.datahub is not None,
-                    full=road_group(intersection_id) is not None,
+                    full=road_group(intersection_id) is not None or uses_platform_phase_timing(intersection_id),
                 )
             stage = "control"
             if trace is not None:

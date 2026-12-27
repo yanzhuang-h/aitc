@@ -113,7 +113,7 @@ def config_sources():
 
 
 @contextmanager
-def isolated_runtime(now=FIXED_TIME, *, mode="legacy", fallback=False):
+def isolated_runtime(now=FIXED_TIME, *, mode="legacy", fallback=False, keep_registered=False):
     """Restore all mutable state touched by the real legacy replay on exit."""
     # Green-wave activation changes both configuration and state globals.
     # Capture data attributes only, excluding functions, classes and imports.
@@ -138,14 +138,15 @@ def isolated_runtime(now=FIXED_TIME, *, mode="legacy", fallback=False):
         shadow._JSON_CACHE.clear()
         with TemporaryDirectory(prefix="aitc-baseline-") as directory, ExitStack() as stack:
             # Keep the frozen baseline scoped to its original intersections.
-            added = set(Lambdas.platform_added_roads)
-            stack.enter_context(patch.object(Lambdas, "intersection_list",
-                                             [road for road in Lambdas.intersection_list if road not in added]))
-            stack.enter_context(patch.object(global_control, "video_flow_road",
-                                             global_control.video_flow_road - set(map(int, added))))
-            stack.enter_context(patch.object(Lambdas, "map_lambda",
-                                             {road: value for road, value in Lambdas.map_lambda.items()
-                                              if road not in added}))
+            if not keep_registered:
+                added = set(Lambdas.platform_added_roads)
+                stack.enter_context(patch.object(Lambdas, "intersection_list",
+                                                 [road for road in Lambdas.intersection_list if road not in added]))
+                stack.enter_context(patch.object(global_control, "video_flow_road",
+                                                 global_control.video_flow_road - set(map(int, added))))
+                stack.enter_context(patch.object(Lambdas, "map_lambda",
+                                                 {road: value for road, value in Lambdas.map_lambda.items()
+                                                  if road not in added}))
             for name in ("cross_info", "road_info"):
                 (Path(directory) / f"{name}.json").write_text(json.dumps(replay_config(name)))
             stack.enter_context(patch("app.paths.ROAD_INFO_PATH", Path(directory) / "road_info.json"))

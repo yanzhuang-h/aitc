@@ -230,9 +230,9 @@ def _process_platform_intersection(cross_id, current_plan, road_config, hour,
             raise ValueError(f"selected platform program {state} is missing")
         schedule = schedule_for_program(schedule, state)
         static = static_programs.get(state)
-        reference_only = requires_schedule(cross_id)
-        if observed_until is not None or reference_only:
-            manual = reference_only and state != default_state
+        mandatory = requires_schedule(cross_id)
+        if observed_until is not None or mandatory:
+            manual = mandatory and state != default_state
             permission = flow_dispatch_permission(
                 state, road_config[state], {} if manual else observed_until or {}, decision_timestamp,
                 schedule=schedule, static=static,
@@ -243,7 +243,8 @@ def _process_platform_intersection(cross_id, current_plan, road_config, hour,
             if permission["mode"] == "withheld":
                 report["timing_source"] = "withheld"
                 return None, report
-            if not reference_only and uses_fine_turn(str(cross_id)) and schedule and schedule["program"] == state:
+            if (schedule and schedule["program"] == state and uses_fine_turn(str(cross_id))
+                    and not (mandatory and schedule.get("fixed_only"))):
                 try:
                     fine = fine_turn_plan(road_config[state], static, permission, current_plan,
                                           flow_evidence, observed_until, decision_timestamp,
@@ -361,7 +362,9 @@ def process_flow_intersection(cross_id, current_plan, road_config, hour,
         road_config, schedule = resolved_timetable or resolve_timetable(
             cross_id, road_config, decision_timestamp, static_programs, audit=timetable_audit,
         )
-        if requires_schedule(cross_id):
+        if requires_schedule(cross_id) and (
+            not schedule or schedule.get("fixed_only") or not uses_fine_turn(cross_id)
+        ):
             allow_phase_adjustment = False
         plan, report = _process_platform_intersection(
             cross_id, current_plan, road_config, hour, forced_state_selector, schedule_loader,

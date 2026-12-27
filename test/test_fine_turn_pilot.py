@@ -266,6 +266,13 @@ class FineTurnPilotTests(TestCase):
         plan, report = decide()
         self.assertEqual((plan[:4], plan[-1]), ([50, 38, 72, 47], 10))
         self.assertEqual(report["flow_dispatch"]["mode"], "phase_service")
+        self.assertEqual(report["fine_turn"]["matched_targets"], {})
+        self.assertEqual(report["fine_turn"]["over_capacity_targets"], {"U": 50, "D": 72, "L": 48})
+        for change in ({"experience_revision": None}, {"input_issue": "runtime_input_quality_not_passed"}):
+            with patch.dict(evidence, change):
+                fallback, audit = decide()
+                self.assertEqual(fallback[:4], slot["phase_times"])
+                self.assertEqual(audit["flow_dispatch"]["mode"], "reference")
         # 关掉方向底数后，同一份证据仍应触发普通策略的分时回退。
         with patch("lib.control_functions.global_processors.flow_control.uses_fine_turn", return_value=False):
             plan, report = decide()

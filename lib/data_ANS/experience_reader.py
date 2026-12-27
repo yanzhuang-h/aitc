@@ -9,8 +9,7 @@ from app.config import ExperienceReleaseSettings
 from app.paths import EXPERIENCE_POOL_DIR
 from lib.data_ANS.experience_release import _canonical_hash
 from lib.data_ANS.lane_policy import LANE_COUNT
-from lib.road_groups import TONGZHOU
-from lib.intersection_strategy import uses_platform_phase_timing
+from lib.intersection_strategy import uses_lane_coverage, uses_platform_phase_timing
 
 DEFAULT_EXPERIENCE_PATH = EXPERIENCE_POOL_DIR / "online_experience.json"
 _JSON_CACHE = {}
@@ -85,7 +84,7 @@ def load_experience_table(*, offline_path=None, online_path=None, road_id=None,
     ) if include_online else {})
     if lane_masks_out is not None:
         lane_masks_out.clear()
-        if road_id in TONGZHOU and road_id in online:
+        if uses_lane_coverage(road_id) and road_id in online:
             masks = published_lane_masks(online_path, online)
             for direction, points in online[road_id].items():
                 for seconds in points:
