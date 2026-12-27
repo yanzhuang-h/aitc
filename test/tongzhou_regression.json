@@ -1,5 +1,5 @@
 {"schema": 1, "seed_sha256": "8c5f081d392b32ad6eea1e8a264f1d7a804590166f925be49f487a1cf3e3f9c0",
- "review": {"ids": ["CFG01", "CTL05"], "reason": "旧入口取原结果仓，核对日包隔离、旧宿主、批次、阶段和导入无副作用。HTTP 夹具仅跟进新代码根。", "base": "3becc20e3ae4696e15ccaefa8ad62546bbb8ecc9"},
+ "review": {"ids": ["CTL05"], "reason": "单口只读 MCP 在现有服务上调用，保留授权版本和原 stdio，核验客户端与服务端独立加载。", "base": "6fc5fdb8235bc33664d6755ad95ea31f57d10c52"},
  "scenarios": {
 
   "QA04": {
@@ -448,6 +448,8 @@
     "expected": "Agent、模型、MCP 故障不阻断控制。登记范围与账号查询权限独立，禁止空缓存冒充运行实况。",
     "counterexample": "新口热增叠加查询超时、在途撤权、切批和代理故障。健康控制帧与关闭 Agent 时一致，未授权用户看不到新增口。",
     "required": {
+      "CTL05.12": {"test": "test/test_core_plan_mcp.py:CorePlanMcpTests.test_scoped_bridge_uses_live_warehouse_and_rejects_stale_grant", "kind": "isolated_tcp", "count": 5, "subtests": {"empty": 1, "live": 1, "other": 1, "stale": 1, "offline": 1}},
+      "CTL05.13": {"test": "test/test_core_plan_mcp.py:CorePlanMcpTests.test_optional_adapter_and_client_are_independent", "kind": "synthetic", "count": 2, "subtests": {"client": 1, "core": 1}},
       "CTL05.09": {"test": "test/test_core_plan_queries.py:CorePlanQueryTests.test_injected_warehouse_and_legacy_snapshot", "kind": "synthetic", "count": 2, "subtests": {"live": 1, "legacy": 1}},
       "CTL05.10": {"test": "test/test_core_plan_queries.py:CorePlanQueryTests.test_day_and_unavailable_do_not_report_live_evidence", "kind": "synthetic"},
       "CTL05.11": {"test": "test/test_core_plan_queries.py:CorePlanQueryTests.test_imports_do_not_start_a_service_or_fork_the_frame_projection", "kind": "synthetic", "count": 2, "subtests": {"old_first": 1, "new_first": 1}},
