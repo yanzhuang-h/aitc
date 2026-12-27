@@ -33,6 +33,13 @@ class PlatformInstanceTests(TestCase):
 
     def test_isolated_install_identity_snapshot_upgrade_and_rollback_guard(self):
         self.assertTrue(config_store.platform_only(self.cfg, self.shared))
+        original = config_store._capture(self.cfg, self.shared)
+        marker = self.cfg / config_store.INSTANCE
+        raw = marker.read_bytes()
+        marker.unlink()
+        with self.assertRaisesRegex(ValueError, "实例标识"):
+            config_store._capture(self.cfg, self.shared, before=original)
+        marker.write_bytes(raw)
         for name in (*upgrade.BASELINES, "lib/road_info.json", "lib/cross_info.json"):
             self.assertEqual(json.loads((self.cfg / name).read_bytes()), {})
         self.assertFalse((self.cfg / config_store.SCHEDULE).exists())

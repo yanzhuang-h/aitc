@@ -195,7 +195,8 @@ def file_signature(path):
 
 def _capture(root, data_root, *, before=None):
     # 仅在同一次独占事务内复用未变化的原件。新事务仍重新核验磁盘数据。
-    platform_only(root, data_root)
+    if before is None:
+        platform_only(root, data_root)
     contents, hashes, signatures = {}, {}, {}
     for name, path in _paths(root, data_root):
         signature = file_signature(path)
@@ -209,6 +210,9 @@ def _capture(root, data_root, *, before=None):
         if name in REQUIRED:
             _validate_required(name, data)
         contents[name], hashes[name] = data, _digest(data)
+    # 写锁持有期间首份快照已与已提交指针对照。事务不允许更换、增删实例身份。
+    if before is not None and before[1].get(INSTANCE) != hashes.get(INSTANCE):
+        raise ValueError("同一事务不能变更实例标识")
     missing = set(REQUIRED) - contents.keys()
     if missing:
         raise ValueError(f"必要配置不可读 {sorted(missing)}")
