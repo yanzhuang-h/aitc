@@ -1,5 +1,5 @@
 {"schema": 1, "seed_sha256": "8c5f081d392b32ad6eea1e8a264f1d7a804590166f925be49f487a1cf3e3f9c0",
- "review": {"ids": ["QA04", "OPS01"], "reason": "本地推理的两种新旧入口和原脚本使用模块桩。编译清单保留两份入口，隔离权重和缓存，不启模型。", "base": "885910293433b1ab37cd605a84cea49aa6b05e31"},
+ "review": {"ids": ["QA04", "CFG01"], "reason": "增加第四组双向导入身份检查。CFG01.02 只同步旧客户端复制根，保留 HTTP 断言。统一覆盖旧路径编译和独立安装。", "base": "26d4c88ce112b948e994242e0f1998f6e15aad2c"},
  "scenarios": {
 
   "QA04": {
@@ -8,7 +8,7 @@
     "counterexample": "先加载新名再加载旧名造成状态分裂，或切换工作目录后误用当前目录的配置、经验或提示词。",
     "required": {
       "QA04.05": {"test": "test/test_qwen_smoke.py:QwenSmokeTests.test_local_only_entries_and_import_orders", "kind": "synthetic", "count": 5, "subtests": {"old_script": 1, "old_module": 1, "new_module": 1, "old_first": 1, "new_first": 1}},
-      "QA04.01": {"test": "test/test_module_name_compatibility.py:ModuleNameCompatibilityTests.test_both_import_orders_share_a_single_module", "kind": "synthetic", "count": 6, "subtests": {"old_first": 3, "new_first": 3}},
+      "QA04.01": {"test": "test/test_module_name_compatibility.py:ModuleNameCompatibilityTests.test_both_import_orders_share_a_single_module", "kind": "synthetic", "count": 8, "subtests": {"old_first": 4, "new_first": 4}},
       "QA04.02": {"test": "test/test_layout_compatibility.py:LayoutCompatibilityTests.test_public_module_commands", "kind": "synthetic", "count": 5, "subtests": {"plan_core": 1, "plan_cli": 1, "replay": 1, "capture": 1, "safety_audit": 1}},
       "QA04.03": {"test": "test/test_layout_compatibility.py:LayoutCompatibilityTests.test_core_paths_from_foreign_cwd", "kind": "synthetic", "count": 2, "subtests": {"baseline": 1, "shared": 1}},
       "QA04.04": {"test": "test/test_layout_compatibility.py:LayoutCompatibilityTests.test_agent_resources_without_control_or_inference", "kind": "synthetic"}
