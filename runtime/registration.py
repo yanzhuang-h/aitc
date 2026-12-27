@@ -148,7 +148,8 @@ def _own_adjustable(road, cross, programs, table, static):
         for slot in periods:
             program = slot["program"]
             state = programs[program]
-            if state.get("controller_periods") or 0 in slot["phase_times"]:
+            if (state.get("controller_periods") or 0 in slot["phase_times"]
+                    or table["stage_chains"][road][program] != slot["stage_numbers"]):
                 return False
             phases, lows, highs = phase_bounds(state)
             # phase_bounds 的协议下限 1 不能代替明确配置的最小绿。

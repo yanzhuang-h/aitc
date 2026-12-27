@@ -56,8 +56,9 @@ class InstanceBindingTests(TestCase):
         road = "9900851"
         cross = {"jtll_ddbh": {"901": "U"}, "LaneNo": {"U": {"1": "1B"}}}
         program = {"phase": ["U"], "min_pass_time": [25], "max_pass_time": [90]}
-        slot = {"program": "4", "phase_times": [65], "schedule_id": "1"}
-        table = {"roads": {road: [slot]}}
+        slot = {"stage_numbers": ["5"], "program": "4", "phase_times": [65], "schedule_id": "1"}
+        table = {"roads": {road: [slot]}, "schedule_counts": {road: 1},
+                 "stage_chains": {road: {"4": ["5"]}}}
         from lib.intersection_strategy import platform_scope
         with platform_scope({road}):
             def eligible(**changes):
@@ -74,6 +75,7 @@ class InstanceBindingTests(TestCase):
 def _driver(app):
     from app import config_store, paths
     from lib.data_ANS import experience_runtime as learning
+    from lib.data_ANS.experience_layout import learning_layout
     from test import test_platform_dynamic_timing as fixture
     from test.fixtures.v2_acceptance import tcp_channel
     from test.test_platform_lifecycle import _assert_rejected
@@ -90,7 +92,10 @@ def _driver(app):
              for r in fixture.ROADS}
     fixture.write_json_object(root / "active.json", table)
     t.manifest, t.digest = root / "manifest.json", fixture._canonical_hash(table)
-    t._lanes([1, 2])
+    # 合成经验。仅给出相同编号的历史表，故意不带本次登记或重登的配置版本。
+    manifest = dict(release_id="fixture", active_sha256=t.digest,
+                    seeded_point_lane_masks={f"{r}/U/49": [1, 2] for r in fixture.ROADS})
+    fixture.write_json_object(t.manifest, manifest)
 
     publication = config_store.checked_publication(root)
     t.assertTrue(publication["auto_dynamic"])
@@ -124,6 +129,15 @@ def _driver(app):
             t.assertTrue(roads.isdisjoint(learning._configured_collection_roads()))
             t.assertTrue(roads.isdisjoint(learning._configured_update_roads()))
         t._batch(now, fixture._partial())
+        t._greens(dynamic, "reference", [50, 35])
+        t.assertEqual(t.reports[dynamic]["fine_turn"]["matched_targets"], {})
+        # 同一车流，提供与本次配置一致的已发布经验夹具，不动学习或业务权限。
+        layout = learning_layout(verify=True)
+        t.assertFalse(layout.invalid)
+        t.assertIn(dynamic, layout.since_ns)
+        manifest["source_metadata"] = {"layout_since_ns": layout.since_ns}
+        fixture.write_json_object(t.manifest, manifest)
+        t._batch(now + 1)
         t._greens(dynamic, "phase_service", [50, 49])
         t._greens(reference, "reference", [50, 35])
         t.assertEqual(t.traces[dynamic]["flow_dispatch"]["missing_approaches"], ["R"])
@@ -133,14 +147,14 @@ def _driver(app):
             neighbor = t.manager.active.epochs[reference]
             t.assertTrue(t.manager.publish(2, dedicated_source=True, auto_dynamic=True, revoked=[dynamic]))
             _assert_rejected(app, t.published[dynamic], t.batch)
-            t._batch(now + 1, excluded={dynamic})
+            t._batch(now + 2, excluded={dynamic})
             t.assertEqual(t.manager.active.epochs[reference], neighbor)
             t._greens(reference, "reference", [50, 35])
         else:
             # 已获授权的口热更新为固定边界，旧动态帧当场失效。
             fixture._post(app, dynamic, fixed=True)
             _assert_rejected(app, t.published[dynamic], t.batch)
-            t._batch(now + 1)
+            t._batch(now + 2)
             t._greens(dynamic, "reference", [50, 35])
             with t.manager.dispatch_scope():
                 t.assertTrue(roads.isdisjoint(fixture.get_platform_scope().dynamic_ids))
