@@ -81,3 +81,13 @@ class ResultWarehouse:
         """在同一把锁下取出报文和对应的决策批次号。"""
         with self._lock:
             return copy.deepcopy(self._results), self._batch_id
+
+    def road_snapshot(self, road: str) -> tuple[list[dict[str, Any]], str | None]:
+        """沿用全仓的返回结构。批次与目标帧同锁读取，跳过兼容的非配时字典。"""
+        with self._lock:
+            for row in self._results:
+                additional = row.get("additional")
+                logic = additional.get("tlLogic") if isinstance(additional, dict) else None
+                if isinstance(logic, dict) and str(logic.get("id")) == road:
+                    return [copy.deepcopy(row)], self._batch_id
+            return [], self._batch_id

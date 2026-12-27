@@ -5,6 +5,7 @@ import json
 import re
 
 from app.core.models import ToolResponse
+from datahub.memory.manage import MemoryQueryLayer
 from datahub.archive import day_snapshot, verified_day, archive_dirs, archives, daily_files as _files, read_rows
 from datahub.archive_index import evidence_lines
 from datahub.classifier import DataKind, classify_data
@@ -365,7 +366,11 @@ class ObservationQueries:
     def generated(self, cross_id):
         if verified_day():
             return _reply(cross_id, "partial", "日包不读取当前结果仓，请按批次核对归档决策。")
-        results, batch = self.service.result_snapshot() if self.service else ([], None)
+        if isinstance(self.service, MemoryQueryLayer):
+            results, batch = self.service.result_snapshot(cross_id)
+        else:
+            # 旧宿主可能仅实现无参快照契约。
+            results, batch = self.service.result_snapshot() if self.service else ([], None)
         for row in results:
             frame = (row.get("additional") or {}).get("tlLogic") or {}
             if str(frame.get("id")) == cross_id:
