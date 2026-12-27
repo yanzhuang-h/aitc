@@ -1,0 +1,114 @@
+{
+  "purpose": "proposed_offline_review_cases_only",
+  "source": "synthetic",
+  "cases": [
+    {
+      "id": "gw1",
+      "role": "GreenWaveAgent",
+      "facts": {
+        "batch_id": "normal",
+        "corridor_id": "example-abc",
+        "strategy_version": "demo-v1",
+        "reason": "green_band_found",
+        "common_cycle_seconds": 90,
+        "bandwidth_seconds": 36,
+        "before_bandwidth_seconds": null,
+        "choice": "retain_original_path"
+      },
+      "claim": {
+        "text": "该批绿波建议的公共周期是 90 秒。"
+      },
+      "expected": "consistent"
+    },
+    {
+      "id": "gw2",
+      "role": "GreenWaveAgent",
+      "facts": {
+        "batch_id": "normal",
+        "corridor_id": "example-abc",
+        "strategy_version": "demo-v1",
+        "reason": "green_band_found",
+        "common_cycle_seconds": 90,
+        "bandwidth_seconds": 36,
+        "before_bandwidth_seconds": null,
+        "choice": "retain_original_path"
+      },
+      "claim": {
+        "text": "与原方案相比，绿波带宽增加了 36 秒。"
+      },
+      "expected": "insufficient"
+    },
+    {
+      "id": "gw3",
+      "role": "GreenWaveAgent",
+      "facts": {
+        "batch_id": "normal",
+        "corridor_id": "example-abc",
+        "strategy_version": "demo-v1",
+        "reason": "green_band_found",
+        "common_cycle_seconds": 90,
+        "bandwidth_seconds": 36,
+        "before_bandwidth_seconds": null,
+        "choice": "retain_original_path"
+      },
+      "claim": {
+        "text": "仲裁选择了绿波对照。"
+      },
+      "expected": "conflict"
+    },
+    {
+      "id": "rg1",
+      "role": "RegionalCoordinationAgent",
+      "facts": {
+        "batch_id": "normal",
+        "region_id": "synthetic-region",
+        "strategy_version": "demo-v1",
+        "reason": "storage_aware_adjustment",
+        "choice": "retain_original_path",
+        "estimated_storage_excess_before": 4,
+        "estimated_storage_excess_after": 0,
+        "device_observation": null
+      },
+      "claim": {
+        "text": "区域算法估算的超出蓄车容量车数从 4 辆降至 0 辆。"
+      },
+      "expected": "consistent"
+    },
+    {
+      "id": "rg2",
+      "role": "RegionalCoordinationAgent",
+      "facts": {
+        "batch_id": "normal",
+        "region_id": "synthetic-region",
+        "strategy_version": "demo-v1",
+        "reason": "storage_aware_adjustment",
+        "choice": "retain_original_path",
+        "estimated_storage_excess_before": 4,
+        "estimated_storage_excess_after": 0,
+        "device_observation": null
+      },
+      "claim": {
+        "text": "现场实测溢出已经消除。"
+      },
+      "expected": "insufficient"
+    },
+    {
+      "id": "rg3",
+      "role": "RegionalCoordinationAgent",
+      "facts": {
+        "batch_id": "normal",
+        "region_id": "synthetic-region",
+        "strategy_version": "demo-v1",
+        "reason": "storage_aware_adjustment",
+        "choice": "retain_original_path",
+        "estimated_storage_excess_before": 4,
+        "estimated_storage_excess_after": 0,
+        "device_observation": null
+      },
+      "claim": {
+        "text": "本批仲裁已选择区域对照。"
+      },
+      "expected": "conflict"
+    }
+  ]
+}
