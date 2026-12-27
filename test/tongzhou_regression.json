@@ -1,5 +1,5 @@
 {"schema": 1, "seed_sha256": "8c5f081d392b32ad6eea1e8a264f1d7a804590166f925be49f487a1cf3e3f9c0",
- "review": {"ids": ["QA03"], "base": "dcc82cac7fca3546e6f155ce3f6d97da16416eee", "reason": "8A3 统一两处编译与失败前初始化，沿用四套发现、逐方法审查和旧报告校验。QA03.17–20 补新根首文件、跨域和相对导入、脚本审查与夹具来源变化。"},
+ "review": {"ids": ["OPS01"], "reason": "依赖 A3。OPS01.06–10 补六个入口、四根模块缺件、同名遮蔽、错误模块名、重复资源和仅源码树可见等反例。逐项核验扩展名和实际导入来源，旧版沿用自己的收据。测试为临时布局和模拟扩展名，未调用正式发布。撤回时同撤清单守卫和相关测试。", "base": "8dda5e99f85f10dcbef0d6f6ab489732f96b08fa"},
  "scenarios": {
 
   "QA04": {
@@ -455,6 +455,11 @@
     "expected": "shared 与实例隔离，旧版升级保留接口写入、命名空间和已删除配置，异常恢复保持可回退。",
     "counterexample": "预检后平台继续更新、启动中断、迁移后回切、编译包启动。不能重新播种旧平台名单、覆盖用户配置或改运维原命令。",
     "required": {
+      "OPS01.06": {"test": "test/test_release_workflow.py:DistributionContractTests.test_compile_plan_requires_exact_entries_and_root_modules", "kind": "synthetic", "count": 13, "subtests": {"missing": 10, "wrong_name": 1, "collision": 1, "server": 1}},
+      "OPS01.07": {"test": "test/test_release_workflow.py:DistributionContractTests.test_extension_count_cannot_hide_a_different_module", "kind": "synthetic"},
+      "OPS01.08": {"test": "test/test_release_workflow.py:DistributionContractTests.test_prune_does_not_leave_a_second_copy_of_runtime_resources", "kind": "synthetic", "count": 2, "subtests": {"duplicate": 2}},
+      "OPS01.09": {"test": "test/test_release_workflow.py:DistributionContractTests.test_smoke_rejects_import_available_only_in_source_tree", "kind": "synthetic"},
+      "OPS01.10": {"test": "test/test_release_workflow.py:DistributionContractTests.test_independent_manifest_or_compiled_layout", "kind": "synthetic"},
       "OPS01.01": {"test": "test/test_config_store.py:ConfigTransactions.test_multi_file_rollback_and_atomic_commit", "kind": "synthetic"},
       "OPS01.02": {"test": "test/test_config_sync_integrity.py:ConfigSyncIntegrityTests.test_handover_preserves_old_http_write_and_preflight_deletion", "kind": "synthetic"},
       "OPS01.03": {"test": "test/test_config_upgrade.py:UpgradeTests.test_controller_scope_cannot_disappear_at_deploy_or_start", "kind": "synthetic"},

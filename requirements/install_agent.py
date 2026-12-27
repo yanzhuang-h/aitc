@@ -39,7 +39,8 @@ def _fingerprints(base, files):
     result = {}
     for rel in files:
         path = base / rel
-        if (not rel or rel in result or Path(rel).is_absolute() or ".." in Path(rel).parts
+        if (not rel or Path(rel).as_posix() != rel or rel in result
+                or Path(rel).is_absolute() or ".." in Path(rel).parts
                 or path.resolve() != path or not path.is_file()):
             raise ValueError("需要清单中的全部普通文件，禁止重复或越界")
         result[rel] = sha256(path.read_bytes()).hexdigest()
@@ -48,20 +49,34 @@ def _fingerprints(base, files):
     return result
 
 
+# -I 排除开发机 PYTHONPATH 和用户 site，只显式加入当前版本。安装清单以外的
+# 同名第三方模块不能替代缺失的独立服务源码。
+_IMPORT_CHECK = """
+from pathlib import Path
+import sys
+root = Path.cwd()
+assert Path(sys.prefix) == root / ".venv" and sys.prefix != sys.base_prefix
+sys.path.insert(0, str(root))
+import agents.plan_cli, agents.ops_agent, agents.ops_runtime
+files = set(sys.argv[1:])
+packages = {f.partition("/")[0] for f in files}
+for name, module in tuple(sys.modules.items()):
+    if name.partition(".")[0] in packages and getattr(module, "__file__", None):
+        path = Path(module.__file__).resolve()
+        if not path.is_relative_to(root) or path.relative_to(root).as_posix() not in files:
+            raise ImportError("独立安装清单外的模块 " + name)
+assert Path(agents.plan_cli.__file__).resolve() == root / "agents/plan_cli.py"
+"""
+
+
 def _verify(dst, receipt):
     if receipt["sha"] != dst.name or _fingerprints(dst, receipt["files"]) != receipt["files"]:
         raise ValueError("安装文件或版本不一致，保留当前版本")
     python = dst / ".venv/bin/python"
     env = dict(PATH=os.defpath, HOME=str(dst))
     subprocess.run([python, "-I", "-m", "pip", "--isolated", "check"], cwd=dst, env=env, check=True)
-    subprocess.run([python, "-B", "-s", "-E", "-c", """
-from pathlib import Path
-import sys
-import agents.plan_cli, agents.ops_agent, agents.ops_runtime
-root = Path.cwd()
-assert Path(sys.prefix) == root / ".venv" and sys.prefix != sys.base_prefix
-assert Path(agents.plan_cli.__file__).resolve() == root / "agents/plan_cli.py"
-"""], cwd=dst, env=env, check=True, timeout=40)
+    subprocess.run([python, "-I", "-B", "-c", _IMPORT_CHECK, *receipt["files"]],
+                   cwd=dst, env=env, check=True, timeout=40)
 
 
 def _prepare(root, src, version, wheels, files):
@@ -108,6 +123,10 @@ def install(root, src, version, wheels):
         if (not name.startswith(("agents/", "app/", "datahub/", "lib/", "models/"))
                 or not name.endswith((".py", ".md")) or name == "datahub/__init__.py"):
             raise ValueError("独立清单只允许 Agent 源码和资源")
+    # 只校验新安装清单的资源位置。已安装旧版本仍按自己的收据复核和回切。
+    resources = {name for name in files if name.endswith(".md")}
+    if resources != {"agents/ops_prompts.md", "agents/skills/aitc-timing-evidence/SKILL.md"}:
+        raise ValueError("独立清单应只包含总控提示词与技能两份资源")
     return _prepare(root, src, version, wheels, files)
 
 
