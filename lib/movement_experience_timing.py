@@ -16,10 +16,10 @@ from pathlib import Path
 
 try:
     from lib.data_ANS.lane_policy import configured_movement_lane_policy
-    from lib.road_groups import road_group
+    from lib.instance_roads import road_group
 except ModuleNotFoundError:  # Supports direct execution from the lib directory.
     from data_ANS.lane_policy import configured_movement_lane_policy
-    from road_groups import road_group
+    from instance_roads import road_group
 
 BASE_DIR = Path(__file__).resolve().parent  # lib 目录
 info = config_store.config_path("lib/cross_info.json", BASE_DIR / "cross_info.json")

@@ -39,7 +39,8 @@ def _snapshot(shared, kind, files):
 
 
 def _config(shared, label):
-    files = {name: {} for name in config_store.FILES}
+    # 默认北京历史快照没有纯平台实例标识，空对象属于损坏的显式配置。
+    files = {name: {} for name in config_store.FILES if name != config_store.INSTANCE}
     files["lib/floating_value.json"] = []
     files["lib/road_info.json"] = {label: {}}
     files[config_store.CONTROLLER] = {"roads": {}}

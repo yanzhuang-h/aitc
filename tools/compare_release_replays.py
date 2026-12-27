@@ -160,6 +160,7 @@ def _conditions(summary):
     if previous_ingested != summary["ingested_records"]:
         raise ValueError("summary.json 最后一轮输入计数不一致")
     return {
+        "platform_only": summary.get("registration", {}).get("platform_only", False),
         "seed": summary["seed"],
         "round_interval_seconds": summary["round_interval_seconds"],
         "sources": sources,
@@ -190,7 +191,10 @@ def compare_replays(baseline, candidate):
         mismatches.append("truncated_day_input")
     paths = [root / "results.jsonl" for root in (baseline, candidate)]
     input_hashes = [_fingerprint(path) for path in paths]
-    observed = {group: set() for group in GROUPS}
+    if any(type(row["platform_only"]) is not bool for row in conditions):
+        raise ValueError("未知实例身份")
+    pure = any(row["platform_only"] for row in conditions)
+    observed = {group: set() for group in (("platform_only",) if pure else GROUPS)}
     changes, order_changes = [], []
     counts = Counter()
     rounds = 0
@@ -204,7 +208,7 @@ def compare_replays(baseline, candidate):
             if number > len(expected) or len(batch) != expected[number - 1]["result_count"]:
                 raise ValueError(f"第 {number} 轮结果数量与 summary.json 不一致")
         for road in left.keys() | right.keys():
-            group = road_group(road) or "historical"
+            group = "platform_only" if pure else road_group(road) or "historical"
             observed[group].add(road)
             if road not in left or road not in right:
                 kind = "added" if road not in left else "missing"
@@ -256,7 +260,7 @@ def compare_replays(baseline, candidate):
                 "identical_in_sample": comparable and counts[group] == 0 and not order_changes
                                        if observed[group] else None,
                 "problem_resolution_verified": False if group == "tongzhou" else None,
-            } for group in GROUPS
+            } for group in observed
         },
         "changes": sorted(changes, key=lambda item: (item["round"], item["group"], item["road_id"])),
         "order_changes": order_changes,

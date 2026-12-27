@@ -52,6 +52,17 @@ class CompareReleaseReplaysTest(unittest.TestCase):
     def compare(self):
         return compare_replays(self.baseline, self.candidate)
 
+    def test_instance_group_is_recorded_not_taken_from_host(self):
+        other = dict(self.summary, registration={"platform_only": True})
+        self.write(self.candidate, summary=other)
+        mismatch = self.compare()
+        self.assertEqual(mismatch["status"], "incomparable")
+        self.assertIn("platform_only", mismatch["condition_mismatches"])
+        self.write(self.baseline, summary=other)
+        report = self.compare()
+        self.assertEqual(set(report["groups"]), {"platform_only"})
+        self.assertEqual(report["groups"]["platform_only"]["roads_observed"], 3)
+
     def test_identical_output_never_proves_19_or_49_fixed(self):
         before = {p: hashlib.sha256(p.read_bytes()).hexdigest()
                   for root in (self.baseline, self.candidate) for p in root.iterdir()}

@@ -16,7 +16,10 @@ REQUIRED = (
     "lib/cross_info.json", "lib/road_info.json", "intersection_result_config.json",
     "lib/green_wave_corridors.json", "lib/floating_value.json", "lib/road_state.json",
 )
+INSTANCE = "runtime/instance.json"
+PLATFORM_INSTANCE = {"schema": 1, "mode": "platform_only"}
 FILES = REQUIRED + (
+    INSTANCE,
     "lib/plan_id_overrides.json", "lib/offline_experience.json", "lib/code_config.json",
     "lib/online_intersection_config.json", "nacos_sync_state.json",
 )
@@ -40,6 +43,85 @@ def root_path():
 def config_path(relative, legacy):
     root = root_path()
     return root / relative if root else Path(legacy)
+
+
+def platform_only(root, data_root=None):
+    """默认沿用旧安装。部署后用已提交的首装配置身份防止掉档或跨实例加载。"""
+    path = Path(root) / INSTANCE if root is not None else None
+    if path and path.resolve() != path.absolute():
+        raise ValueError("实例标识路径含链接")
+    digest = None
+    if path and path.exists():
+        if not path.is_file():
+            raise ValueError("实例标识不是普通文件")
+        raw = path.read_bytes()
+        value = json.loads(raw)
+        if value != PLATFORM_INSTANCE or type(value["schema"]) is not int:
+            raise ValueError("未知实例类型，禁止启动")
+        digest = _digest(raw)
+    if data_root is not None:
+        data_root = Path(data_root).absolute()
+        pointer = data_root / "config_versions/active.json"
+        if pointer.resolve() != pointer:
+            raise ValueError("配置历史路径含链接")
+        active = _previous(pointer.parent)
+        if "files" in active and active["files"].get(INSTANCE) != digest:
+            raise ValueError("实例标识丢失或改变，禁止切换")
+        if digest and path.parent.parent.absolute() != data_root / "config":
+            # 只读日包将原配置快照和独立运行目录分开，按已校验的分段 ID 绑定。
+            if not active.get("id") or path.parent.parent.parts[-3:] != ("config_versions", active["id"], "files"):
+                raise ValueError("实例配置和数据根不匹配")
+    return digest is not None
+
+
+def validate_platform_paths(shared, env, *, cwd=None, runtime_paths=()):
+    """纯平台在线安装的启动边界。归档回放走独立分段目录和已核查的历史快照。"""
+    cwd = Path.cwd() if cwd is None else cwd
+
+    def check(key, value, expected=None):
+        path = cwd / value
+        resolved = path.resolve()
+        if (resolved != Path(os.path.abspath(path)) or not resolved.is_relative_to(shared)
+                or (expected is not None and resolved != expected)):
+            raise ValueError(f"{key} 指向实例之外、含链接或与本实例不符")
+
+    pinned = {
+        "AITC_DATA_ROOT": shared, "AITC_CONFIG_ROOT": shared / "config",
+        "AITC_ROAD_INFO_PATH": shared / "config/lib/road_info.json",
+        "AITC_GREEN_WAVE_CORRIDORS_PATH": shared / "config/lib/green_wave_corridors.json",
+        "AITC_INTERSECTION_RESULT_CONFIG_PATH": shared / "config/intersection_result_config.json",
+        "AITC_EXPERIENCE_CROSS_INFO": shared / "config/lib/cross_info.json",
+        "AITC_FLOW_ALLOCATOR_SHADOW_CROSS_INFO": shared / "config/lib/cross_info.json",
+    }
+    paths = {
+        "AITC_RUNTIME_DATA_DIR", "AITC_RUNTIME_OUTPUT_DIR", "AITC_PREDICTION_DATA_DIR",
+        "AITC_CONTROL_SNAPSHOT_DIR", "AITC_GREEN_WAVE_SHADOW_PATH", "AITC_APPROVED_FINE_TURN_PATH",
+        "AITC_EXPERIENCE_VERSIONS_DIR", "AITC_EXPERIENCE_MANIFEST", "AITC_EXPERIENCE_RUNTIME_TABLE",
+        "AITC_EXPERIENCE_POOL_STATE_DIR", "AITC_EXPERIENCE_POOL_ARTIFACT_DIR",
+        "AITC_FLOW_ALLOCATOR_SHADOW_TABLE", "AITC_FLOW_ALLOCATOR_SHADOW_LOG_DIR",
+        "AITC_DIAGNOSTIC_LOG_DIR", "AITC_ARCHIVE_INDEX_DIR", "AITC_FLOW_INDEX_DIR",
+        "AITC_OPS_MEMORY_DIR", "AITC_OPS_EVAL_DIR",
+    }
+    # 当前只有隔离宿主提供本实例授权，不能沿用随包的同步开关和历史日更名单。
+    for key in ("AITC_ENABLE_CONFIG_SYNC", "AITC_EXPERIENCE_POOL_ENABLED"):
+        if env.get(key, "0").strip().lower() not in {"0", "false", "no", "off"}:
+            raise ValueError(f"纯平台隔离验证禁止启用 {key}")
+    for key in ("AITC_EXPERIENCE_POOL_ROADS", "AITC_EXPERIENCE_TABLE_UPDATE_ROADS"):
+        if env.get(key, "").strip():
+            raise ValueError(f"纯平台禁止继承历史经验名单 {key}")
+    # pydantic-settings 还会读取小写同名变量，不能只核准其中一份。
+    for key, value in env.items():
+        name = key.upper()
+        if name in pinned or name in paths:
+            check(key, value, pinned.get(name))
+    for name in ("datahub/runtime", "experience_pool/online_experience.json", "experience_pool/runs",
+                 "experience_versions/active_manifest.json", "logs_data/experience_pool/daily",
+                 "logs_data/flow", "logs_data/extend", "logs_data/queue", "logs_data/send",
+                 "logs_data/shadow", "logs_data/control_snapshots", "server_logs"):
+        check(name, shared / name)
+    for path in runtime_paths:
+        if path is not None:
+            check("运行目录", path)
 
 
 def _paths(root, data_root):
@@ -73,6 +155,7 @@ def _validate_required(name, data):
 
 def validate(root):
     root = Path(root)
+    platform_only(root)
     for name in REQUIRED:
         path = root / name
         if path.resolve() != path.absolute():
@@ -112,6 +195,8 @@ def file_signature(path):
 
 def _capture(root, data_root, *, before=None):
     # 仅在同一次独占事务内复用未变化的原件。新事务仍重新核验磁盘数据。
+    if before is None:
+        platform_only(root, data_root)
     contents, hashes, signatures = {}, {}, {}
     for name, path in _paths(root, data_root):
         signature = file_signature(path)
@@ -125,6 +210,9 @@ def _capture(root, data_root, *, before=None):
         if name in REQUIRED:
             _validate_required(name, data)
         contents[name], hashes[name] = data, _digest(data)
+    # 写锁持有期间首份快照已与已提交指针对照。事务不允许更换、增删实例身份。
+    if before is not None and before[1].get(INSTANCE) != hashes.get(INSTANCE):
+        raise ValueError("同一事务不能变更实例标识")
     missing = set(REQUIRED) - contents.keys()
     if missing:
         raise ValueError(f"必要配置不可读 {sorted(missing)}")

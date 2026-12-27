@@ -22,8 +22,11 @@ class ReplayBriefTests(TestCase):
         cmd = [sys.executable, "-I", "-B", str(replay_day.ROOT / "tools/replay_day.py"),
                "2026-12-24", "--base", str(self.base), "--output", str(dest),
                "--start", "08:00", "--end", "08:01", *args]
+        # GitHub CI 未指定运行数据目录。只读报告不应装配宿主运行配置。
+        env = dict(os.environ, AITC_CONFIG_ROOT="/missing", AITC_LLM_REQUIRED="1")
+        env.pop("AITC_DATA_ROOT", None)
         run = subprocess.run(cmd, capture_output=True, text=True, cwd=self.work, timeout=120,
-                             env=dict(os.environ, AITC_CONFIG_ROOT="/missing", AITC_LLM_REQUIRED="1"))
+                             env=env)
         self.assertEqual(run.returncode, expected, run.stderr[-1000:])
         return run.stdout, json.loads((dest / "report.json").read_bytes())
 

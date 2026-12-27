@@ -3,6 +3,7 @@ from random import SystemRandom
 import logging
 from functools import partial
 from Lambdas import platform_added_roads
+from app.paths import PLATFORM_ONLY
 from lib.intersection_strategy import requires_schedule, uses_platform_phase_timing
 
 from chinese_calendar import is_workday
@@ -176,7 +177,10 @@ def __getattr__(name):
         globals()[name] = alias
     return alias
 
-Cross_Video.update({road: {"Cross_type": "Video"} for road in platform_added_roads})
+if PLATFORM_ONLY:
+    Cross_Video = {}
+else:
+    Cross_Video.update({road: {"Cross_type": "Video"} for road in platform_added_roads})
 
 
 def DQN_select(

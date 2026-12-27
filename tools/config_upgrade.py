@@ -196,10 +196,31 @@ def _active(shared):
     return _read(path) if path.exists() or path.is_symlink() else None
 
 
+def init_platform(version, shared):
+    """仅用于全新独立父目录。空配置不复制北京路口、时段、经验或协调种子。"""
+    if (version.resolve() != version or shared != version.parent / "shared"
+            or shared.exists() or shared.is_symlink() or running(version.parent)
+            or any(p != version and (p / "release-info.json").exists() for p in version.parent.iterdir())):
+        raise ValueError("纯平台首装需要全新的独立安装目录")
+    _release(version)
+    config_store.validate_platform_paths(shared, {**_env(version), **os.environ}, cwd=version)
+    stage = Path(mkdtemp(prefix=".platform-", dir=version.parent))
+    root = stage / "config"
+    seed = {"lib/floating_value.json": [], "lib/green_wave_corridors.json": {"version": 1, "corridors": {}},
+            config_store.INSTANCE: config_store.PLATFORM_INSTANCE}
+    for name in (*config_store.REQUIRED, *BASELINES, config_store.INSTANCE):
+        path = root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        _save(path, seed.get(name, {}))
+    config_store.snapshot(root, stage, "install:platform")
+    stage.rename(shared)
+
+
 def _source(version, shared):
     live = running(version.parent)
     active = _active(shared)
     dest = shared / "config"
+    pure = config_store.platform_only(dest, shared)
     if live:
         pid, origin, env = live
         root = _root(origin, env, shared)
@@ -217,10 +238,15 @@ def _source(version, shared):
     else:
         older = [p for p in version.parent.iterdir()
                  if p != version and p != shared and (p / "release-info.json").exists()]
-        unexpected = [p for p in shared.iterdir() if p.name not in (STATE, ".aitc-start.lock")]
+        allowed = {STATE, ".aitc-start.lock"}
+        if pure:
+            allowed.update(("config", "config_versions"))
+        unexpected = [p for p in shared.iterdir() if p.name not in allowed]
         if older or unexpected:
             raise ValueError("未查到唯一在用版本，已有部署不能按空环境初始化")
-        pid, origin, root, env = None, version, version, {}
+        pid, origin, root, env = None, version, dest if pure else version, {}
+    if pure and root != dest:
+        raise ValueError("纯平台实例禁止继承旧布局")
     namespace = env.get("NACOS_CONTROLLER_NAMESPACE", _env(origin).get("NACOS_CONTROLLER_NAMESPACE", ""))
     return dict(pid=pid, directory=origin.name, release=_release(origin),
                 controller_scope=_scope(namespace),
@@ -244,8 +270,10 @@ def _check_scope(version, plan):
 
 def _verify_base(root, version):
     # 不用旧目录永久遮蔽新基准，也不自动覆盖现场维护值。
+    pure = config_store.platform_only(root)
     for name in BASELINES:
-        if _read(root / name) != _read(version / name):
+        # 纯平台随包基准为空对象，其余安装保留逐项核对。
+        if _read(root / name) != ({} if pure else _read(version / name)):
             raise ValueError(f"随包基准存在差异，需先核实转换方案：{name}")
 
 
@@ -272,12 +300,18 @@ def _state(shared):
     return state
 
 
+def _platform_guard(version, shared):
+    if config_store.platform_only(shared / "config", shared):
+        config_store.validate_platform_paths(shared, {**_env(version), **os.environ}, cwd=version)
+
+
 def preflight(version, shared):
     state = _state(shared)
     cfg = shared / "config"
     if _root(version, os.environ, shared) != cfg:
         raise ValueError("目标版本配置路径与本实例不一致")
     _overrides(version, cfg, os.environ)
+    _platform_guard(version, shared)
     source = _source(version, shared)
     _check_scope(version, source)
     root = Path(source["source"])
@@ -336,6 +370,7 @@ def handover(version, shared):
         raise ValueError("仍有在用服务，禁止启动第二个写入进程")
     plan = _read(version / PLAN)
     _check_scope(version, plan)
+    _platform_guard(version, shared)
     _bound_interrupted_runs(shared)
     state = _state(shared)
     active = _active(shared)
@@ -359,7 +394,10 @@ def handover(version, shared):
             raise ValueError("共享配置有未闭合事务，禁止跨布局接续")
         config_store.recover(root, shared)
     config_store.checked_publication(shared)
+    config_store.platform_only(dest, shared)
     stage, files = _stable(root, state, plan["overrides"])
+    if files.get(config_store.INSTANCE) != plan["before"].get(config_store.INSTANCE):
+        raise ValueError("预检后实例标识变更")
     _verify_base(stage, version)
     changes = _changes(plan["before"], files)
     journal = state / "handover.json"
@@ -491,6 +529,8 @@ def legacy_copy(version, shared, old):
     """停旧后准备隔离的旧布局。保留随包部署工具、独立环境及池选择逻辑，不启动服务。"""
     from tools import experience_review as review
 
+    if config_store.platform_only(shared / "config", shared):
+        raise ValueError("旧布局不支持纯平台实例")
     if old.parent != version.parent or old == version or old.resolve() != old:
         raise ValueError("旧版本必须是同一实例的独立目录")
     active = _active(shared)
@@ -547,10 +587,14 @@ def legacy_copy(version, shared, old):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("inspect", "prepare-rollback"))
+    parser.add_argument("action", choices=("inspect", "prepare-rollback", "init-platform"))
     parser.add_argument("--legacy", type=Path)
     args = parser.parse_args()
     shared = ROOT.parent / "shared"
+    if args.action == "init-platform":
+        init_platform(ROOT, shared)
+        print("已建立纯平台空实例，未启动服务", shared)
+        return
     if args.action == "inspect":
         live = running(ROOT.parent)
         print("运行实例", live[:2] if live else "无进程", "最近成功启动", _active(shared))

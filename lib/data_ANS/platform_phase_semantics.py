@@ -7,6 +7,8 @@
 
 from __future__ import annotations
 
+from app.paths import PLATFORM_ONLY
+
 # 2026-12-22 运维核对（2702736）：
 #   阶段 10，平台阶段名 RL：东左转。
 #   阶段 11，平台阶段名 LL：东左转 + 东右转。
@@ -16,6 +18,10 @@ from __future__ import annotations
 PLATFORM_PHASE_ALIASES = {
     "2702736": {"RL": "RTL", "LL": "RTL"},
 }
+
+
+if PLATFORM_ONLY:
+    PLATFORM_PHASE_ALIASES = {}
 
 
 def canonical_phase(road_id, phase):

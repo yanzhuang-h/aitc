@@ -7,8 +7,9 @@ import json
 from types import MappingProxyType
 from pathlib import Path
 
+from app.paths import PLATFORM_ONLY
 from lib.platform_registration import registered_platform_programs
-from lib.road_groups import TONGZHOU
+from lib.instance_roads import TONGZHOU
 
 # 旧版部署已接入的路口也须经过平台下发校验，即使本地登记缺失。
 PLATFORM_PHASE_ROAD_IDS = TONGZHOU
@@ -95,6 +96,8 @@ def supports_online_experience_growth(road_id):
 
 
 def _load_plan_overrides():
+    if PLATFORM_ONLY:
+        return {}
     try:
         stat = _PLAN_OVERRIDES_PATH.stat()
     except OSError:

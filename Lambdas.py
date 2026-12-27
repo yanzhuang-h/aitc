@@ -1,6 +1,7 @@
 
 import copy
 
+from app.paths import PLATFORM_ONLY
 from lib.intersection_strategy import PLATFORM_PHASE_ROAD_IDS, PLATFORM_ROAD_PROGRAMS
 from lib.platform_registration import build_registry
 
@@ -2068,6 +2069,12 @@ aibi_to_xinkongji={
 }
 
 # 静态模板保留历史口和存量平台口各自的输入契约。登记后一次性生成兼容视图。
+if PLATFORM_ONLY:
+    intersection_list = []
+    location_to_intersection_lambda = {}
+    config_lambda = {kind: [] for kind in config_lambda}
+    aibi_to_xinkongji = {}
+
 static_intersection_ids = tuple(intersection_list)
 static_detector_routes = location_to_intersection_lambda
 static_inputs = config_lambda
@@ -4073,4 +4080,13 @@ eventMap_Overflow_lambda = {
     "distance": '100',
     "state":'1'
 }.copy()
-    
+
+
+if PLATFORM_ONLY:
+    # 这些路段和设备表位于旧模板尾部，不能仅清空 intersection_list。
+    online_data_map_lambda = {}
+    latest_data_map_lambda = {}
+    intersection_to_rid_lambda = {}
+    device_to_location = {}
+    boyan_device_to_location = {}
+    huawei_device_to_location = {}

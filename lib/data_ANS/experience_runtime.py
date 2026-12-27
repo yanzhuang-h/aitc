@@ -17,7 +17,7 @@ from pathlib import Path
 import threading
 
 from app.config import ExperienceReleaseSettings
-from app.paths import CROSS_INFO_PATH, EXPERIENCE_ARTIFACT_DIR, EXPERIENCE_POOL_DIR, LOGS_DIR
+from app.paths import PLATFORM_ONLY, CROSS_INFO_PATH, EXPERIENCE_ARTIFACT_DIR, EXPERIENCE_POOL_DIR, LOGS_DIR
 from lib.intersection_strategy import PLATFORM_PHASE_ROAD_IDS, supports_online_experience_growth
 from lib.platform_flow_coverage import sensor_layout_digest
 from lib.platform_timetable import leading_zero, timetable_periods
@@ -120,6 +120,11 @@ DEFAULT_TABLE_UPDATE_ROAD_IDS = frozenset({
 })
 
 
+if PLATFORM_ONLY:
+    DEFAULT_POOL_COLLECTION_ROAD_IDS = frozenset()
+    DEFAULT_TABLE_UPDATE_ROAD_IDS = frozenset()
+
+
 def _read_bool_env(name, default=False):
     value = os.environ.get(name)
     if value is None:
@@ -139,6 +144,8 @@ def published_experience_path() -> Path:
 
 
 def _configured_road_ids(environment_name, defaults):
+    if PLATFORM_ONLY:
+        return set()
     configured = os.environ.get(environment_name, "").strip()
     if configured:
         return {

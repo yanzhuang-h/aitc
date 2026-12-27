@@ -111,6 +111,8 @@ class Prepared:
 
 def _precheck(road, cross, programs, table, static):
     """逐口核对可用时段。当前时段空缺由正式选方案和逐帧复核拒发，不延长上一时段。"""
+    if paths.PLATFORM_ONLY and road not in static:
+        return "待平台提供本口独立安全边界"
     if road not in cross or road not in programs:
         return "运维补齐 cross_info 与 road_info 后复核"
     try:
