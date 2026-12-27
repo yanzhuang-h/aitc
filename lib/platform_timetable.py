@@ -251,8 +251,8 @@ def _complete_active_program(road, programs, chains, slot, directions, static_pr
 def match_timetable_slot(road, programs, timestamp, snapshot, slot, cross, static_programs):
     """按同一份配置匹配物理阶段及边界。供在线解析和离线时段预检共用。"""
     program = slot["program"]
-    if requires_schedule(road):
-        # 登记仅允许使用核准参考。方向、链或编号相同均不授予自适应权限。
+    if requires_schedule(road) and (program not in programs or not uses_fine_turn(road)):
+        # 新口需有独立动态资格、当前调度及本方案自身边界，不能继承同链方案的资格。
         slot = {**slot, "fixed_only": True}
     stages, greens = slot["stage_numbers"], slot["phase_times"]
     if (str(_number(program, "program")) != program or not 1 <= len(stages) <= 8
@@ -323,7 +323,7 @@ def resolve_timetable(road, programs, timestamp, static_programs=None, *, audit=
         program = slot["program"]
         audit.update(bounds_program=slot.get("bounds_program", program if program in programs else None),
                      adaptive_program=slot.get("adaptive_program"), fixed_only=bool(slot.get("fixed_only")))
-        if program in programs and uses_fine_turn(road) and not requires_schedule(road):
+        if program in programs and uses_fine_turn(road):
             state = matched[program]
             static = (static_programs or {}).get(program)
             phases, lows, highs = phase_bounds(state)

@@ -1,5 +1,5 @@
 {"schema": 1, "seed_sha256": "8c5f081d392b32ad6eea1e8a264f1d7a804590166f925be49f487a1cf3e3f9c0",
- "review": {"base": "daffa57b160f8b075a9d2d5dc78c505f002b9d8d", "ids": ["QA01","QA02","QA03"], "reason": "首次登记已有场景及反例，固定输入批次与身份摘要。四套 discover 只运行一次，同时产出控制与 Agent 两份摘要。"},
+ "review": {"ids": ["REG02", "TIM02", "TIM06", "TIM03"], "reason": "增加无默认号新口动态及仅参考联验，强化 1700269 缺经验版本与质量异常断言，保留原阶段预期。", "base": "388b3d4361a1f8d39dee532b6b6da8e61978d3ea"},
  "scenarios": {
 
   "REG01": {
@@ -19,6 +19,7 @@
     "expected": "范围内配置分批到齐且预检通过，下一完整批次自动登记。无逐口本地号、白名单或重启要求。显式限制继续优先。",
     "pending": "真实启动链引入两个清单外口。同流量同阶段，有动态资格者绿秒须区别于基准且隔离端实收，参考限定者只能给合法参考。禁止改静态集合、直接塞目标或把仅登记当动态授权。",
     "required": {
+      "REG02.08": {"test": "test/test_platform_dynamic_timing.py:DynamicTimingTests.test_tcp_permission_and_observation_discriminate_reference", "kind": "isolated_tcp", "subtests": {"dynamic": 1, "reference": 1}},
       "REG02.01": {"test": "test/test_platform_effective_schedule.py:EffectiveScheduleTests.test_switch_in_one_process_rechecks_old_batch_and_receives_both_real_frames", "kind": "isolated_tcp"},
       "REG02.02": {"test": "test/test_platform_effective_schedule.py:EffectiveScheduleTests.test_gap_direction_conflict_missing_flow_and_bad_sync_are_distinct", "kind": "synthetic"},
       "REG02.03": {"test": "test/test_platform_workday_schedule.py:PlatformWorkdayScheduleTests.test_same_program_changes_with_evidence_and_repeats_identically", "kind": "synthetic"},
@@ -213,6 +214,7 @@
     "expected": "缺测独放守底数，合放一侧缺测不能减时，其他有依据阶段照常调整。整口缺测优先合法参考。",
     "pending": "LR 缺 R、U 有效时 50/35 → 50/49，过期且同批参考仍有效再回 50/35。全口缺测、缺参考、超总绿以及恢复各验一次，检查实际允许发送的秒数。",
     "required": {
+      "TIM02.07": {"test": "test/test_platform_dynamic_timing.py:DynamicTimingTests.test_tcp_permission_and_observation_discriminate_reference", "kind": "isolated_tcp", "subtests": {"dynamic": 1, "reference": 1}},
       "TIM02.01": {"test": "test/test_fine_turn_pilot.py:FineTurnPilotTests.test_missing_peer_protected_and_expiry_revalidates_original_table", "kind": "synthetic"},
       "TIM02.02": {"test": "test/test_fine_turn_pilot.py:FineTurnPilotTests.test_partial_over_capacity_still_requires_current_observations", "kind": "synthetic"},
       "TIM02.03": {"test": "test/test_fine_turn_pilot.py:FineTurnPilotTests.test_missing_repeated_zero_fixed_and_cap", "kind": "synthetic"},
@@ -226,6 +228,7 @@
     "expected": "灯态稳定周期不足只限制依赖它的微调，不得清空质量合格的同批方向目标。超容量只加不减，不冒充阈值命中。",
     "pending": "固定历史切片对应的脱敏输入，调度 2 方案 10 期望 50/38/72/47，禁止整口退回 20/38/25/47。再去掉经验版本或让输入质量失败，禁止盲目加秒。",
     "required": {
+      "TIM03.05": {"test": "test/test_platform_dynamic_timing.py:DynamicLaneProofTests.test_zero_lane_needs_coverage_for_lookup_over_capacity_and_lending", "kind": "synthetic"},
       "TIM03.01": {"test": "test/test_fine_turn_pilot.py:FineTurnPilotTests.test_evening_partial_observation_keeps_over_capacity_targets_across_sparse_round", "kind": "synthetic"},
       "TIM03.02": {"test": "test/test_fine_turn_pilot.py:FineTurnPilotTests.test_insufficient_feedback_keeps_current_experience_only", "kind": "synthetic"},
       "TIM03.03": {"test": "test/test_fine_turn_pilot.py:FineTurnPilotTests.test_cold_feedback_and_experience_each_apply_once", "kind": "synthetic"},
@@ -261,6 +264,7 @@
     "expected": "有需求的受控车道需有覆盖依据。无记录的零槽不同于已实测零。直行、1A 专左各用自身车道，非容量车道排除。",
     "pending": "静态口、原追加口及获动态资格的新口同输入。仅部分覆盖时不能命中、走超容量或借时；补足实测覆盖后允许。只换掩码不换表时旧命中失效。",
     "required": {
+      "TIM06.07": {"test": "test/test_platform_dynamic_timing.py:DynamicTimingTests.test_tcp_permission_and_observation_discriminate_reference", "kind": "isolated_tcp", "subtests": {"dynamic": 1, "reference": 1}},
       "TIM06.01": {"test": "lib/data_ANS/tests/test_flow_time_allocator.py:FlowTimeAllocatorTests.test_partial_points_cannot_supply_threshold_or_over_capacity_time", "kind": "synthetic"},
       "TIM06.02": {"test": "lib/data_ANS/tests/test_flow_time_allocator.py:FlowTimeAllocatorTests.test_explicitly_sampled_zero_lane_can_supply_direction_capacity", "kind": "synthetic"},
       "TIM06.03": {"test": "lib/data_ANS/tests/test_flow_time_allocator.py:FlowTimeAllocatorTests.test_partial_point_cannot_be_borrowed_by_related_or_other_direction", "kind": "synthetic"},

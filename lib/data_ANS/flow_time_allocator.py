@@ -43,8 +43,7 @@ except ModuleNotFoundError:  # Supports direct execution from this directory.
     from platform_phase_semantics import canonical_cross_config, canonical_programs
 
 
-from lib.intersection_strategy import supports_online_experience_growth
-from lib.road_groups import TONGZHOU
+from lib.intersection_strategy import supports_online_experience_growth, uses_lane_coverage
 from lib.platform_timetable import observation_patterns, timetable_periods
 
 DIRECTIONS = ("U", "D", "L", "R", "UTL", "DTL", "LTL", "RTL")
@@ -197,7 +196,7 @@ def _capacity_points(road_id, movement, points, lanes, masks):
     for seconds, vector in points:
         if not any(vector[i] > 0 for i in lanes):
             continue
-        if road_id in TONGZHOU:
+        if uses_lane_coverage(road_id):
             key = f"{road_id}/{movement}/{seconds}"
             if key in masks:
                 if not all(i in masks[key] for i in lanes):

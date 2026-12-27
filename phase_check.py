@@ -23,7 +23,8 @@ from lib.controller_timetable import (
 from lib.cross_info_functions import CROSS_INFO_PATH
 from lib.data_ANS.experience_reader import load_json_cached
 from lib.data_ANS.platform_phase_semantics import canonical_program, canonical_programs
-from lib.intersection_strategy import requires_schedule, uses_platform_phase_timing
+from lib.fine_turn_reference import uses_fine_turn
+from lib.intersection_strategy import get_platform_scope, requires_schedule, uses_platform_phase_timing
 from lib.platform_flow_coverage import sensor_layout_digest
 from safety.coverage import bounds_check
 _config_lock = threading.RLock()
@@ -240,7 +241,7 @@ def _period_phase_rules(states, plan_id, rules, timestamp):
     return effective, period, len(phases)
 
 
-_conflict_cache = (None, frozenset())
+_conflict_cache = (None, frozenset(), frozenset())
 
 
 def _conflicting_detectors(cross_info):
@@ -250,10 +251,16 @@ def _conflicting_detectors(cross_info):
     from lib.platform_registration import platform_detectors
 
     with _config_lock:
-        if _conflict_cache[0] is not cross_info:
+        dynamic = get_platform_scope().dynamic_ids
+        if _conflict_cache[0] is not cross_info or _conflict_cache[2] != dynamic:
             roads = {road for road in intersection_list if uses_platform_phase_timing(road)}
-            _, issues = platform_detectors(roads, cross_info, location_to_intersection_lambda, aibi_to_xinkongji)
-            _conflict_cache = (cross_info, frozenset(road for road in issues if issues[road] == "detector_conflict"))
+            prior, issues = platform_detectors(roads, cross_info, location_to_intersection_lambda, aibi_to_xinkongji)
+            if dynamic:
+                protected = {**location_to_intersection_lambda, **prior}
+                _, conflicts = platform_detectors(dynamic, cross_info, protected, aibi_to_xinkongji)
+                issues.update(conflicts)
+            _conflict_cache = (cross_info, frozenset(r for r, issue in issues.items()
+                                                     if issue == "detector_conflict"), dynamic)
         return _conflict_cache[1]
 
 
@@ -286,7 +293,10 @@ def verify_flow_frame(road, plan, permission, now, *, states=None, static=None):
     if manual != permission.get("manual_program") or (manual is not None and manual != program):
         raise ValueError("manual_program_changed")
     if requires_schedule(road):
-        if permission["mode"] not in ("reference", "configured"):
+        if permission["mode"] not in ("reference", "configured") and (
+            not schedule or program != schedule["program"] or schedule.get("fixed_only")
+            or not uses_fine_turn(road)
+        ):
             raise ValueError("unapproved_adaptive_program")
         if not schedule or program != schedule["program"]:
             if manual != program or permission.get("period", {}).get("mode") != "reference":

@@ -25,6 +25,7 @@ class PlatformScope:
     schedule_ids: MappingProxyType
     zero_ids: frozenset[str]
     revision: str
+    dynamic_ids: frozenset[str] = frozenset()
 
 
 _SCOPE = ContextVar("platform_scope", default=PlatformScope(frozenset(), MappingProxyType({}), frozenset(), ""))
@@ -35,7 +36,7 @@ def get_platform_scope():
 
 
 @contextmanager
-def platform_scope(platform_ids, *, schedule_ids=None, zero_ids=(), revision=""):
+def platform_scope(platform_ids, *, schedule_ids=None, zero_ids=(), revision="", dynamic_ids=()):
     """由实例绑定已核验的身份；身份本身不授予计算或发送权限。"""
     roads = frozenset(map(str, platform_ids))
     selected = {str(road): str(value) for road, value in (schedule_ids or {}).items()}
@@ -44,7 +45,11 @@ def platform_scope(platform_ids, *, schedule_ids=None, zero_ids=(), revision="")
     zero = frozenset(map(str, zero_ids))
     if not zero <= roads:
         raise ValueError("zero stage outside platform scope")
-    scope = PlatformScope(roads, MappingProxyType(selected), zero, str(revision))
+    # 受信源只补充新口能力，不能改变存量策略或单独产生路口身份。
+    dynamic = frozenset(map(str, dynamic_ids)) - PLATFORM_PHASE_ROAD_IDS
+    if not dynamic <= roads:
+        raise ValueError("dynamic capability outside platform scope")
+    scope = PlatformScope(roads, MappingProxyType(selected), zero, str(revision), dynamic)
     token = _SCOPE.set(scope)
     try:
         yield scope
@@ -59,6 +64,11 @@ def uses_platform_phase_timing(road_id):
 def requires_schedule(road_id):
     """仅实例追加的新口须有时段依据。原登记口保留已有人工和自适应兼容路径。"""
     return str(road_id) in _SCOPE.get().platform_ids and str(road_id) not in PLATFORM_PHASE_ROAD_IDS
+
+
+def uses_lane_coverage(road_id):
+    """采用方向底数的存量及新增标准口都须复核车道掩码，未测的零槽不当成零流量。"""
+    return str(road_id) in TONGZHOU or requires_schedule(road_id)
 
 
 def selected_schedule_id(road_id):

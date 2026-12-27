@@ -5,6 +5,7 @@ import os
 
 from lib.controller_timetable import validate_fixed_reference
 from lib.data_ANS.experience_reader import load_json_cached
+from lib.intersection_strategy import get_platform_scope
 from lib.road_groups import TONGZHOU
 
 
@@ -13,7 +14,7 @@ def fine_turn_roads():
 
     旧环境变量 AITC_FINE_TURN_SCOPE 不再收窄范围。
     """
-    return TONGZHOU
+    return TONGZHOU | get_platform_scope().dynamic_ids
 
 
 def uses_fine_turn(road):

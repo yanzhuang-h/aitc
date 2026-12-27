@@ -7,7 +7,7 @@ configured pilot roads. Every error falls back to the legacy schedule.
 
 from lib.road_groups import road_group
 from lib.intersection_strategy import (
-    PLATFORM_PHASE_ROAD_IDS, supports_online_experience_growth, uses_platform_phase_timing,
+    PLATFORM_PHASE_ROAD_IDS, get_platform_scope, supports_online_experience_growth, uses_platform_phase_timing,
 )
 
 from datetime import datetime
@@ -97,9 +97,11 @@ def _configured_road_ids():
 
 def _target_road_ids():
     configured = _configured_road_ids()
+    scope = get_platform_scope()
     if configured is not None:
-        return configured
-    return DEFAULT_TARGET_ROAD_IDS | PLATFORM_PHASE_ROAD_IDS
+        # 已有显式限制仍优先，未获调节资格的新口不能借此启动分配器。
+        return configured - (scope.platform_ids - PLATFORM_PHASE_ROAD_IDS - scope.dynamic_ids)
+    return DEFAULT_TARGET_ROAD_IDS | PLATFORM_PHASE_ROAD_IDS | scope.dynamic_ids
 
 
 def _pilot_mode(road_id=None):
@@ -241,7 +243,7 @@ def record_shadow_comparison(
         "old_schedule": old_vector,
         "runtime_mode": str(runtime_mode),
     }
-    full_detail = bool(record["road_group"])
+    full_detail = bool(record["road_group"]) or road_id in get_platform_scope().dynamic_ids
     platform_timing = uses_platform_phase_timing(road_id)
 
     try:
