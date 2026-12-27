@@ -324,3 +324,78 @@ class GateTests(unittest.TestCase):
         result = gate._audit(old, old, BASE, [FILE], before, weaker)
         self.assertIn("fixture", result["review"])
         self.assertIn("review_required", result["violations"])
+
+    def test_source_roots_compile_on_first_file(self):
+        from contextlib import redirect_stderr, redirect_stdout
+        from tempfile import TemporaryDirectory
+        from tools.compile_sources import compile_sources
+
+        with TemporaryDirectory() as temp, redirect_stdout(StringIO()), redirect_stderr(StringIO()):
+            root = Path(temp)
+            for name in ("app", "datahub", "control", "agents", "models", "safety", "runtime", "infra"):
+                (root / name).mkdir()
+            self.assertTrue(compile_sources(root))
+            for name in ("core", "agent", "qwen", "contracts", "evaluation", "deployment"):
+                with self.subTest(guard=name):
+                    module = root / name / "nested" / "first.py"
+                    module.parent.mkdir(parents=True)
+                    module.write_text("def broken(")
+                    self.assertFalse(compile_sources(root))
+                    module.write_text("value = 1")
+                    self.assertTrue(compile_sources(root))
+            (root / "runtime").rmdir()
+            self.assertFalse(compile_sources(root))
+
+    def test_migration_domains_require_individual_evidence(self):
+        file = "test/test_migrating.py"
+        method = file + ":Query.test_result"
+        body = "\nclass Query:\n    def test_result(self): self.assertTrue(True)"
+        for guard, statement, domain, bucket in (
+            ("pure", "import agents.ops_agent, agent.harness", "non_control", "non_control"),
+            ("core", "from core.queries import flow", "control", "unlinked_control"),
+            ("replay", "from evaluation import core", "control", "unlinked_control"),
+            ("legacy", "from agents import control_agent", "control", "unlinked_control"),
+            ("mixed", "import agent.harness, safety", "mixed", "unlinked_control"),
+            ("reverse", "import agents.ops_agent, core.queries", "mixed", "unlinked_control"),
+            ("http", "import agent, runtime.http_server", "unknown", "unclassified"),
+            ("alias", "from runtime import http_server as shared", "unknown", "unclassified"),
+            ("relative", "from .agents import ops_agent", "unknown", "unclassified"),
+            ("parent", "import agent\nfrom .. import helper", "unknown", "unclassified"),
+            ("contract", "import agent, contracts", "unknown", "unclassified"),
+            ("unknown", "import agent, new_dependency", "unknown", "unclassified"),
+        ):
+            with self.subTest(guard=guard):
+                after = gate._definitions(file, statement + body)
+                self.assertEqual(after[method][3], domain)
+                audit = gate._audit(catalog(), catalog(), BASE, [file], {}, after)
+                self.assertEqual(audit["methods"][bucket], [method])
+                self.assertEqual(audit["violations"], [] if bucket == "non_control" else [bucket])
+
+    def test_migration_roots_have_no_path_exemption(self):
+        for name in ("core", "agent", "qwen", "contracts", "evaluation", "deployment"):
+            with self.subTest(guard=name):
+                audit = gate._audit(catalog(), catalog(), BASE, [name + "/first.py"], {}, {})
+                self.assertTrue(audit["critical"])
+                self.assertIn("review_required", audit["violations"])
+        for entry in ("tools/compile_sources.py", "tools/verify_control.sh"):
+            audit = gate._audit(catalog(), catalog(), BASE, [entry], {}, {})
+            self.assertIn("gate", audit["review"])
+            self.assertIn("review_required", audit["violations"])
+
+    def test_import_drift_and_direct_control_in_mixed_file(self):
+        body = "\nclass Probe:\n    def test_probe(self): self.assertTrue(check())"
+        before = gate._definitions(FILE, "from control import check" + body)
+        after = gate._definitions(FILE, "from core import check" + body)
+        audit = gate._audit(catalog(), catalog(), BASE, [FILE], before, after)
+        self.assertIn("fixture", audit["review"])
+        self.assertIn("review_required", audit["violations"])
+
+        file = "test/test_both.py"
+        method = file + ":Probe.testSecond"
+        after = gate._definitions(file, "import agent" + body +
+                                  "\n    def testSecond(self): import core.queries")
+        doc = catalog()
+        doc["review"] = dict(base=BASE, non_control={method: SECRET})
+        audit = gate._audit(catalog(), doc, BASE, [file], {}, after)
+        self.assertIn(method, audit["methods"]["unlinked_control"])
+        self.assertNotIn(SECRET, json.dumps(audit))
