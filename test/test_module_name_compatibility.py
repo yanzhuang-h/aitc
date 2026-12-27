@@ -38,6 +38,9 @@ MODULE_PAIRS = (
     ("agents.ops_legacy", "agent.ops_legacy"),
     ("agents.ops_mcp", "agent.ops_mcp"),
     ("agents.plan_service", "agent.plan_service"),
+    ("tools.ops_eval", "evaluation.ops_eval"),
+    ("tools.ops_eval_catalog", "evaluation.ops_eval_catalog"),
+    ("tools.ops_investigations", "evaluation.ops_investigations"),
 )
 
 

@@ -25,8 +25,8 @@ from models.schemas import ModelResponse
 from models.usage import model_label
 from tools import eval_ops_agent as frozen
 from tools import eval_ops_planning as planning
-from tools import ops_investigations as extra
-from tools.ops_eval_catalog import LEGACY, SUITES, catalog, fingerprint
+from evaluation import ops_investigations as extra
+from evaluation.ops_eval_catalog import LEGACY, SUITES, catalog, fingerprint
 
 
 GROUPS = {"all": SUITES, "legacy": LEGACY, "planning": SUITES[len(LEGACY):]}
