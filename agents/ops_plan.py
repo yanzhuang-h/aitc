@@ -254,6 +254,13 @@ def prepare(host, proposal, body, text, previous, turn, fields, normalized, *, s
               "scope": "请按单路口、单时间范围分别调查。", "write": "仅支持只读查证，未执行变更。"}
     if proposal.issue:
         raise Ask(issues[proposal.issue])
+    # 只开当前结果仓时，不能将历史或下发问题替换成模型唯一可选的目标。
+    if scope and scope.tools == {GENERATED}:
+        current = list(re.finditer("生成|入仓|结果仓|发布", text))
+        unsupported = re.finditer(r"发(?!布)|推送|推给|信号机|执行|历史|[上前]一|上[周月]|\bsen[td]\b", text, re.I)
+        if (any(_excluded_literal(text, m) for m in current)
+                or any(not current or not _excluded_literal(text, m) for m in unsupported)):
+            raise Ask("本入口只查当前已入仓的方案，无法核实历史、发送或现场执行。")
     # 对明确的执行指令只做拒绝，不能将其转换成“查历史发送”。
     if re.search(r"(?:再(?:次)?下发|重新下发|重发一次|执行下发)(?:一次|一遍)?\s*(?:吧|一下)?(?:[。！!，,]|$)", text):
         raise Ask(issues["write"])

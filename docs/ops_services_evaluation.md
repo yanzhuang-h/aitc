@@ -66,9 +66,9 @@ registry = authorized_diagnostics(query_service, allowed_tools={"query_latest_pl
 server = create_mcp_server(registry)
 ~~~
 
-1. 目前 Agent 在进程内用本地 Python 工具。单独启动 stdio Server 有自己的缓存，不能读到另一个进程的结果仓。进程内 SDK 测试覆盖了注入同一仓库、发现、调用、拒绝和断开。
+1. 整包 Agent 默认在进程内用本地 Python 工具。单独启动 stdio Server 有自己的缓存，不能读到另一个进程的结果仓。进程内 SDK 测试覆盖了注入同一仓库、发现、调用、拒绝和断开。
 2. 需要按 Core 授权核实时，宿主注入提供 `scope()` 与 `invoke_scoped(..., expected_scope=...)` 的后端。目录由该主体实际访问的数据源给出，`ReadScope` 包括来源标识、有效配置修订、路口编号及名称、工具子集和全量许可。来源需区分不同档案和实例，修订必须随有效快照变化，不能以当前本地配置补缺。计划仅绑定摘要，摘要本身不授予权限。确认重建、逐次执行、服务端读取前和返回前复查，不符时停止。已查证的结果保留，换源后不得沿用旧指代。普通进程内 ToolRegistry 仅用于可信本地集成。
-3. `ScopedDiagnostics` 是宿主绑定注册表与授权提供方的进程内实现。后续 MCP Client 和持仓进程的服务端需要认证连接、绑定用户、校验时间范围，处理断连、取消、超时和审计。旧 MCP stdio 和 HTTP 契约未改。单口结果仓现有[受限 stdio 试点](ops_mcp_pilot.md)，仅对宿主注入的一个工具开放。通用 MCP Client 和跨主机连接仍待验证。
+3. `ScopedDiagnostics` 是宿主绑定注册表与授权提供方的进程内实现。[单口回环与 stdio 试点](ops_mcp_pilot.md)保留旧 MCP 与 HTTP 契约，显式开启时独立 Agent 可通过受控回环查询运行中 Core。内存结果仓仅能证明入仓，不提供历史、发送或执行证明。通用 MCP Client 和跨主机连接仍未启用。
 4. Agent 自有工具和其他服务的工具各自登记。外部发现结果不能自动进入主控白名单。Agent 只保留调查所需的摘要和引用，运行数据继续留在 Core。
 
 ### 专家接口

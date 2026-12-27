@@ -62,6 +62,8 @@ PROTECT_ROOT_MODULES = ["Flow_predict.py", "Queue_predict.py", "Lambdas.py", "ph
 # 编译成 .so 后没有 code object，`python -m runtime.replay` 会失败。
 # 做法：实现编译到私有名（runtime._replay），再生成一层极薄的 .py 包装保留 -m 入口。
 ENTRY_WRAPPERS = {
+    "runtime/plan_core.py": ("runtime.plan_core", "runtime._plan_core"),
+    "agents/plan_cli.py": ("agents.plan_cli", "agents._plan_cli"),
     "runtime/replay.py": ("runtime.replay", "runtime._replay"),
     "runtime/capture.py": ("runtime.capture", "runtime._capture"),
     "runtime/safety_audit.py": ("runtime.safety_audit", "runtime._safety_audit"),
@@ -98,13 +100,13 @@ PRUNE_DIR_NAMES = {
     ".venv", "venv", "build", "dist", "logs_data", "tests",
 }
 # ---- 只在顶层删掉的目录 ----
-PRUNE_ROOT_DIRS = {"docs", "todo-done", "test", "logs_data"}
+PRUNE_ROOT_DIRS = {"docs", "todo-done", "test", "logs_data", "requirements"}
 
 # ---- 删掉的文件（按文件名/后缀匹配）----
 PRUNE_FILE_NAMES = {
     ".gitignore", ".gitattributes", ".python-version",
     "requirements.txt", "setup_lib.py", "AGENTS.md", "README.md",
-    "server.log",
+    "server.log", "phase5_probe.py",  # 仅隔离验收使用，依赖已裁掉的测试夹具
 }
 PRUNE_FILE_SUFFIXES = (".pyc", ".pyo", ".log", ".tmp", ".bak", ".egg-info")
 
@@ -124,6 +126,8 @@ CRITICAL_IMPORTS = [
     "runtime.decision_pipeline",
     "runtime.tcp_server",
     "runtime.http_server",
+    "runtime.plan_core",
+    "agents.plan_cli",
     "runtime.replay",
     "runtime.capture",
     "runtime.safety_audit",

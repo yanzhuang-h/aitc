@@ -30,6 +30,30 @@ class ReleaseWorkflowTest(TestCase):
             dest.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(release.REPO / resource, dest)
 
+    def test_split_install_lists_stay_in_source_and_cli_modules_remain_runnable(self):
+        (self.root / "requirements").mkdir()
+        (self.root / "requirements/core.txt").write_text("-c ../requirements.txt\n")
+        (self.root / "requirements.txt").touch()
+        probe = self.root / "tools" / "phase5_probe.py"
+        probe.touch()
+        entries = ["runtime.replay", "agents.mcp_server", "runtime.plan_core", "agents.plan_cli"]
+        for public in entries:
+            path = self.root / (public.replace(".", "/") + ".py")
+            path.parent.mkdir(exist_ok=True)
+            path.touch()
+
+        release.prune(self.root)
+        self.assertFalse(probe.exists())
+        self.assertFalse((self.root / "requirements").exists())
+        self.assertFalse((self.root / "requirements.txt").exists())
+        modules, _ = release.collect_modules(self.root)
+        for public in entries:
+            rel = public.replace(".", "/") + ".py"
+            impl = public.replace(".", "._")
+            self.assertEqual(release.ENTRY_WRAPPERS[rel], (public, impl))
+            self.assertIn((impl, rel), modules)
+            self.assertIn(public, release.CRITICAL_IMPORTS)
+
     def test_only_runtime_markdown_is_kept_under_agents(self):
         docs = ("agents/notes.md", "agents/skills/experimental/SKILL.md")
         for name in docs:

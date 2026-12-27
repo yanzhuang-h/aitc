@@ -1,0 +1,7 @@
+# 版本统一由原整包清单约束，不安装其他条目。
+-c ../requirements.txt
+APScheduler
+chinesecalendar
+numpy
+pydantic
+pydantic-settings
