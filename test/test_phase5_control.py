@@ -79,22 +79,38 @@ def _stall(app, backend, ref, events):
 def _monitor_queries(app, client, backend, ref):
     pipeline = app.decision_pipeline
     cycle = pipeline.run_once
-    jobs = []
+    jobs, samples = [], []
+    read = pipeline.result_warehouse.road_snapshot
+
+    def capture(road):
+        frames, batch = read(road)
+        samples.append((road, batch, frames))
+        return frames, batch
 
     def concurrent_query():
         jobs.append(pool.submit(_read, backend, ref))
         return cycle()
 
-    with ThreadPoolExecutor(1) as pool, patch.object(pipeline, "run_once", concurrent_query):
+    with (ThreadPoolExecutor(1) as pool, patch.object(pipeline, "run_once", concurrent_query),
+          patch.object(pipeline.result_warehouse, "road_snapshot", capture)):
         rows = run(app, client)
-    for i, (row, job) in enumerate(zip(rows, jobs, strict=True)):
+    for i, (row, job, sample) in enumerate(zip(rows, jobs, samples, strict=True)):
+        road, batch, frames = sample
+        assert road == ROAD
         result = row["query"] = job.result()
         assert row["at_ms"]["cycle"] <= result["start"] <= row["at_ms"]["published"]
-        if result["status"] == "no_match":
-            assert i == 0
+        if not frames:
+            # 时段切换会在新批发布前撤下过期参考，核实读仓时确实没有该帧。
+            assert result["status"] == "no_match" and result["batch_id"] is None and result["plan"] is None
+            assert (i == 0 and batch is None) or (
+                i > 0 and rows[i-1]["valid_until"] <= row["input_time"] and batch == rows[i-1]["batch_id"]
+            )
         else:
-            previous = rows[i-1] if i else row
-            _matches(row if row["batch_id"] == result["batch_id"] else previous, result)
+            frame, = frames
+            logic = frame["additional"]["tlLogic"]
+            assert str(logic["id"]) == ROAD and result["batch_id"] == batch
+            assert result["plan"] == dict(program=logic["programID"], greens=[p["duration"] for p in logic["phase"]])
+            _matches(row if batch == row["batch_id"] or not i else rows[i-1], result)
     return rows
 
 
