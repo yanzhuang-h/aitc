@@ -143,7 +143,7 @@ def _own_adjustable(road, cross, programs, table, static):
         monitored = set(cross["jtll_ddbh"].values())
         periods = _road_periods(table, road)
         # 授权粒度为路口。混有借用边界、仅固定或不明时段时保持参考资格。
-        if not periods:
+        if not periods or table.get("issues", {}).get(road):
             return False
         for slot in periods:
             program = slot["program"]
@@ -206,6 +206,8 @@ class RoadAdmission:
         record = config_store.checked_publication(paths.DATA_ROOT)
         if record is None and bootstrap:
             # 只初始化一次。重启始终以已验发布为准，旧启动参数不能重放已撤销授权。
+            if not config_store.current_id():
+                raise ValueError("实例首次绑定需要已提交的配置版本")
             self.publish(1, dedicated_source=True, auto_dynamic=bootstrap == "dedicated_own_bounds")
         elif record is not None:
             inherited = record.pop("inherited_strict", [])

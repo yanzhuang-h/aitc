@@ -51,8 +51,16 @@ class InstanceBindingTests(TestCase):
         self.assertFalse(make(1, dedicated_source=True).auto_dynamic)
         with self.assertRaises(ValueError):
             make(1, dedicated_source=True, auto_dynamic="false")
-        with self.assertRaises(ValueError):
-            RoadAdmission.restore(None, bootstrap="mixed")
+        from app import paths
+        scope = Mock(spec=RoadAdmission)
+        with patch("app.config_store.root_path", return_value=paths.DATA_ROOT / "config"):
+            with self.assertRaises(ValueError):
+                RoadAdmission.restore(scope, bootstrap="mixed")
+            with (patch("app.config_store.checked_publication", return_value=None),
+                  patch("app.config_store.current_id", return_value=None),
+                  self.assertRaisesRegex(ValueError, "已提交")):
+                RoadAdmission.restore(scope, bootstrap="dedicated_own_bounds")
+            scope.publish.assert_not_called()
         road = "9900851"
         cross = {"jtll_ddbh": {"901": "U"}, "LaneNo": {"U": {"1": "1B"}}}
         program = {"phase": ["U"], "min_pass_time": [25], "max_pass_time": [90]}
@@ -63,6 +71,11 @@ class InstanceBindingTests(TestCase):
         with platform_scope({road}):
             def eligible(**changes):
                 return _own_adjustable(road, cross, {"4": {**program, **changes}}, table, {})
+            self.assertTrue(eligible())
+            # 另一时段的方案编译失败，留下的合法时段不能单独证明全口动态资格。
+            table["issues"] = {road: {"12:00": "missing plan 7"}}
+            self.assertFalse(eligible())
+            table["issues"] = {"9900852": {"12:00": "missing plan 7"}}
             self.assertTrue(eligible())
             self.assertFalse(eligible(min_pass_time=[]))
             self.assertFalse(eligible(min_pass_time=[90]))
