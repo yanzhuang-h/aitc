@@ -149,3 +149,47 @@ class GateTests(unittest.TestCase):
                 with t.subTest(guard="reference"):
                     t.assertTrue(True)
             self.assertEqual(trial(reference_only, subtests=wanted)["status"], "sample_mismatch")
+
+    def test_guard_needs_its_own_assertion(self):
+        def exercise(t, mode):
+            t.assertTrue(True)
+            with t.subTest(guard="reference"):
+                t.assertTrue(True)
+            with t.subTest(guard="dynamic", note=SECRET):
+                if mode == "nested":
+                    with t.subTest(guard="other"):
+                        t.assertTrue(True)
+
+        for mode in ("empty", "nested", "count_only"):
+            with self.subTest(guard="blank", mode=mode):
+                fields = {"count": 2} if mode == "count_only" else {"subtests": {"reference": 1, "dynamic": 1}}
+                row = trial(lambda t: exercise(t, mode), **fields)
+                self.assertEqual(row["status"], "empty_subtest")
+                self.assertFalse(row["reached"].get("dynamic"))
+                self.assertNotIn(SECRET, json.dumps(row))
+
+    def test_verify_rebuilds_success_from_git_contract(self):
+        original = gate._initial(BASE, HEAD, catalog(subtests={"dynamic": 1}))
+        original.update(catalog_sha256="data", audit={"enrolled": [], "violations": []})
+        report = deepcopy(original)
+        report["cases"][KEY].update(status="passed", observed=1, assertions=1, reached={"dynamic": 1})
+        for suite in report["suites"].values():
+            suite.update(status="passed", ran=1, skipped=0, errors=0, failures=0)
+        self.assertTrue(gate._finish(report, BASE, HEAD, "data"))
+        self.assertTrue(gate._verify_pass(report, deepcopy(original)))
+        for target, fields in (
+            ("case", {"test": TARGET + "_other"}),
+            ("case", {"required": {}, "reached": {}}),
+            ("case", {"observed": True}),
+            ("case", {"note": SECRET}),
+            ("suite", {"ran": 0}),
+            ("suite", {"status": "not_run"}),
+            ("report", {"commit": BASE}),
+            ("report", {"scenarios": {}}),
+            ("report", {"stage": "discover"}),
+        ):
+            with self.subTest(guard="drift", target=target):
+                other = deepcopy(report)
+                parts = {"case": other["cases"][KEY], "suite": other["suites"]["test"], "report": other}
+                parts[target].update(fields)
+                self.assertFalse(gate._verify_pass(other, deepcopy(original)))

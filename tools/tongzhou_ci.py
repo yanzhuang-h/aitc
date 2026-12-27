@@ -2,6 +2,7 @@
 import argparse
 import ast
 from collections import Counter
+from contextlib import contextmanager
 from functools import wraps
 import hashlib
 import json
@@ -161,7 +162,8 @@ def _prepare(path, ref):
     report = _initial(base, head, doc)
     report["catalog_sha256"] = _sha(raw)
     report["status"] = "interrupted"
-    _write(path, report)
+    if path is not None:
+        _write(path, report)
     if head == base or _git("merge-base", base, head).decode().strip() != base:
         raise ValueError("基点必须是待测版本之前的提交")
     listed = _git("ls-tree", "--name-only", base, "--", CATALOG)
@@ -193,7 +195,8 @@ def _prepare(path, ref):
             audit["violations"].append("source_mismatch")
             break
     report.update(status="not_run", stage="discover")
-    _write(path, report)
+    if path is not None:
+        _write(path, report)
     return report
 
 
@@ -217,6 +220,7 @@ class ControlResult(unittest.TextTestResult):
             return
         self.checks = self.subcases = 0
         self.labels = Counter()
+        self.samples = []
         self.counts = [len(values) for values in self._outcomes()]
         for row in self.matches:
             row["status"] = "interrupted" if row["status"] == "not_run" else "duplicate"
@@ -227,14 +231,29 @@ class ControlResult(unittest.TextTestResult):
         @wraps(bound)
         def measure(*args, **kwargs):
             # setUp 和 tearDown 的通用断言不能代替业务断言。
-            saved = {}
+            saved = {"subTest": test.__dict__.get("subTest")}
+            original_subtest = test.subTest
+
+            @contextmanager
+            def sample(*a, **kw):
+                # 只有本子项内执行的断言有效；嵌套子项不继承外层名称或借用兄弟的断言。
+                self.samples.append([kw.get("guard"), False])
+                try:
+                    with original_subtest(*a, **kw):
+                        yield
+                finally:
+                    self.samples.pop()
+
             def counted(fn):
                 @wraps(fn)
                 def checked(*a, **kw):
                     self.checks += 1
+                    if self.samples:
+                        self.samples[-1][1] = True
                     return fn(*a, **kw)
                 return checked
             try:
+                test.subTest = sample
                 for attr in dir(unittest.TestCase):
                     if attr.startswith("assert"):
                         saved[attr] = test.__dict__.get(attr)
@@ -249,11 +268,16 @@ class ControlResult(unittest.TextTestResult):
         setattr(test, name, measure)
 
     def addSubTest(self, test, subtest, err):
-        if self.matches and err is None:
-            self.subcases += 1
-            label = subtest.params.get("guard")
-            if isinstance(label, str):
-                self.labels[label] += 1
+        if self.matches and err is None and self.samples:
+            label, checked = self.samples[-1]
+            if checked:
+                self.subcases += 1
+                if isinstance(label, str):
+                    self.labels[label] += 1
+            else:
+                for row in self.matches:
+                    if row["expected"] > 1 or (isinstance(label, str) and label in row["required"]):
+                        row["status"] = "empty_subtest"
         super().addSubTest(test, subtest, err)
 
     def _outcomes(self):
@@ -336,6 +360,24 @@ def _finish(report, base, head, digest):
     return report["status"] == "passed"
 
 
+def _verify_pass(report, expected):
+    """从 Git 的基点和受检提交重建契约，只接收实际计数，复核完整通过报告。"""
+    for root, suite in expected["suites"].items():
+        actual = report["suites"][root]
+        ran, skipped = actual["ran"], actual["skipped"]
+        if type(ran) is not int or ran < 1 or type(skipped) is not int or skipped < 0:
+            return False
+        suite.update(status="passed", ran=ran, skipped=skipped, failures=0, errors=0)
+    for key, row in expected["cases"].items():
+        checks = report["cases"][key]["assertions"]
+        if type(checks) is not int or checks < max(row["expected"], sum(row["required"].values())):
+            return False
+        row.update(status="passed", observed=row["expected"], reached=row["required"], assertions=checks)
+    ok = _finish(expected, expected["base"], expected["commit"], expected["catalog_sha256"])
+    # 严格比较 JSON 类型、实际方法、来源、必达标签、Git 依据和逐场景汇总，拒绝额外原文。
+    return ok and json.dumps(report, sort_keys=True) == json.dumps(expected, sort_keys=True)
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, required=True)
@@ -349,15 +391,14 @@ def main(argv=None):
         return _suite(args.suite, path)
     head, base = _revision("HEAD"), _revision(args.base)
     if args.verify:
-        report = json.loads(path.read_bytes())
-        raw = _git("show", f"{head}:{CATALOG}")
-        expected = _cases(_catalog(raw))
-        if (report["status"] != "passed" or report["stage"] != "finished"
-                or set(report["cases"]) != set(expected)
-                or not _finish(report, base, head, _sha(raw))):
-            print("通州控制回归未通过或未执行", file=sys.stderr)
-            return 1
-        return 0
+        try:
+            report = json.loads(path.read_bytes(), object_pairs_hook=_object)
+            if report["status"] == "passed" and _verify_pass(report, _prepare(None, args.base)):
+                return 0
+        except (OSError, ValueError, KeyError, TypeError):
+            pass
+        print("通州控制回归未通过、未执行或报告不符", file=sys.stderr)
+        return 1
     _write(path, dict(schema=SCHEMA, base=base, commit=head, status="interrupted", stage="catalog"))
     initial = _prepare(path, args.base)
     if args.init:
