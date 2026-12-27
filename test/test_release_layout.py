@@ -59,3 +59,35 @@ assert release.REPO == root and release.collect_modules is release_layout.collec
             self.assertNotEqual(missing.returncode, 0)
             self.assertIn("缺少本版本 deployment", missing.stderr)
             self.assertFalse((root.parent / "releases").exists())
+
+    def test_replay_comparator_survives_prune_without_checkout(self):
+        from lib import road_groups
+
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve() / "delivery"
+            entry = "tools/compare_release_replays.py"
+            implementation = "evaluation/core/compare_release_replays.py"
+            # 同时适用源码与编译后的路口分组模块。
+            group = Path(road_groups.__file__).resolve().relative_to(release.REPO)
+            for rel in (entry, implementation, "evaluation/__init__.py",
+                        "evaluation/core/__init__.py", "lib/__init__.py", group):
+                (root / rel).parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(release.REPO / rel, root / rel)
+            release.prune(root)
+
+            def launch():
+                return subprocess.run(
+                    [sys.executable, "-B", "-I", root / entry, "--help"], cwd=tmp,
+                    env={"PATH": os.defpath}, text=True, capture_output=True, timeout=10,
+                )
+
+            with self.subTest(guard="delivered"):
+                result = launch()
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn("--baseline", result.stdout)
+                self.assertIn("--candidate", result.stdout)
+            with self.subTest(guard="missing"):
+                (root / implementation).unlink()
+                result = launch()
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("evaluation.core.compare_release_replays", result.stderr)

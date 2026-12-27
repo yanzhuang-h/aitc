@@ -1,5 +1,5 @@
 {"schema": 1, "seed_sha256": "8c5f081d392b32ad6eea1e8a264f1d7a804590166f925be49f487a1cf3e3f9c0",
- "review": {"ids": ["OPS01"], "reason": "交付清单与部署内部检查迁入 deployment，旧脚本保留参数与入口。增加跨目录、来源隔离和缺件反例。", "base": "557eca69dcbe1a9dded22d52eaff88f575cc4170"},
+ "review": {"ids": ["OPS01"], "reason": "逐项验证发布裁剪后旧日包对照命令能定位实现，并拒绝只在源码树中可见的缺件。", "base": "4101e8887159ff6b15546cc06863961176dd9e33"},
  "scenarios": {
 
   "QA04": {
@@ -469,6 +469,7 @@
     "expected": "shared 与实例隔离，旧版升级保留接口写入、命名空间和已删除配置，异常恢复保持可回退。",
     "counterexample": "预检后平台继续更新、启动中断、迁移后回切、编译包启动。不能重新播种旧平台名单、覆盖用户配置或改运维原命令。",
     "required": {
+      "OPS01.15": {"test": "test/test_release_layout.py:ReleaseLayoutTests.test_replay_comparator_survives_prune_without_checkout", "kind": "synthetic", "count": 2, "subtests": {"delivered": 1, "missing": 1}},
       "OPS01.13": {"test": "test/test_release_layout.py:ReleaseLayoutTests.test_public_api_and_target_root", "kind": "synthetic"},
       "OPS01.14": {"test": "test/test_release_layout.py:ReleaseLayoutTests.test_isolated_export_from_foreign_cwd", "kind": "synthetic"},
       "OPS01.12": {"test": "test/test_release_workflow.py:ReleaseWorkflowTest.test_only_runtime_markdown_is_kept_under_agents", "kind": "synthetic", "count": 2},
