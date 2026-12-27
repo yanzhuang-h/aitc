@@ -96,6 +96,63 @@ class NoFlowPreflightTests(unittest.TestCase):
         return audit_no_flow(schedule, plans or plan([60, 50]), cross, roads or road_info(),
                              date(2026, 12, 8), roads=[ROAD], static_rules=static or {})
 
+    def test_snapshot_keeps_adjacent_failed_switches_and_gaps(self):
+        from lib.platform_timetable import compile_timetable
+        schedule = {ROAD: {"1": {"00:00": "2", "19:00": "255", "22:00": "255"}}}
+        snapshot = compile_timetable(plan([60, 50]), schedule)
+
+        def inspect():
+            return audit_no_flow(None, None, CROSS, road_info(), date(2026, 12, 24),
+                                 roads=[ROAD], static_rules={}, timetable=snapshot)
+        report = inspect()
+        self.assertEqual(report["summary"]["blocked_roads"], [ROAD])
+        self.assertEqual(report["summary"]["reasons"], {"missing plan 255": 2})
+        self.assertEqual([(s["start"], s["end"], s["program"]) for s in report["slots"]],
+                         [("00:00", "19:00", "2"), ("19:00", "22:00", "255"), ("22:00", "24:00", "255")])
+        del snapshot["issues"][ROAD]["19:00"]
+        row = inspect()["slots"][1]
+        self.assertIsNone(row["program"])
+        self.assertEqual(row["reason"], "schedule_gap")
+        snapshot["roads"][ROAD][0]["end"] = "23:00"
+        with self.assertRaisesRegex(ValueError, "重叠"):
+            inspect()
+        snapshot["roads"][ROAD][0]["schedule_id"] = "2"
+        with self.assertRaisesRegex(ValueError, "调度"):
+            inspect()
+
+    def test_blocked_proof_keeps_fixed_limits_and_missing_stage_ids(self):
+        plans = plan([15, 15])
+        info = road_info()
+        del info[ROAD]["2"]
+        del plans[ROAD]["3"]
+        row = self.inspect(plans=plans, roads=info)["slots"][0]
+        self.assertEqual(row["status"], "blocked")
+        self.assertTrue(row["fixed_only"])
+        self.assertEqual((row["raw_total"], row["effective_max_total"], row["shortfall"]), (30, 30, 30))
+        limited = self.inspect(roads=road_info(min_pass_time=[10, 10]),
+                               static={ROAD: {"2": {"0": [10, 25], "1": [10, 30]}}})["slots"][0]
+        self.assertEqual((limited["effective_max_total"], limited["shortfall"]), (55, 5))
+        self.assertFalse(limited["fixed_only"])
+        missing = self.inspect(cross={ROAD: {"phase": {"2": "UD"}}})["slots"][0]
+        self.assertEqual(missing["missing_stages"], ["1"])
+        self.assertEqual(missing["reason"], "missing_stage_mapping")
+
+    def test_snapshot_cli_does_not_mix_sources_or_modify_config(self):
+        from lib.platform_timetable import compile_timetable
+        with tempfile.TemporaryDirectory() as folder:
+            args = ["--no-flow-date", "2026-12-24", "--roads", ROAD, "--json"]
+            for name, obj in (("timetable", compile_timetable(plan([60, 50]), SCHEDULE)),
+                              ("cross-info", CROSS), ("road-info", road_info())):
+                path = Path(folder) / name
+                path.write_text(json.dumps(obj))
+                args.extend(["--" + name, str(path)])
+            with redirect_stdout(io.StringIO()) as out:
+                self.assertEqual(main(args), 0)
+            self.assertEqual(json.loads(out.getvalue())["summary"]["same"], 2)
+            with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                main(args + ["--plans", str(path)])
+            self.assertEqual(path.read_text(), json.dumps(road_info()))
+
     def test_repeated_stage_number_requires_review_without_collapsing_order(self):
         plans = plan([60, 50])
         plans[ROAD]["2"][1]["stageNo"] = "1"

@@ -22,6 +22,7 @@
 5. 阶段字段或顺序号无效。
 
 加 --no-flow-date YYYY-MM-DD 时，按所选调度的每个切换点查验平台缺流参考。
+可用 --timetable controller_timetable.json 代替两张原表，保留编译失败的切换点。
 只读，不修改配置；输出 JSON 便于贴进排查记录。
 """
 
@@ -31,6 +32,8 @@ import argparse
 from collections import Counter
 from datetime import date, datetime
 import json
+import math
+import re
 from pathlib import Path
 import sys
 from zoneinfo import ZoneInfo
@@ -144,7 +147,57 @@ def summarize(report):
     return "\n".join(lines)
 
 
-def audit_no_flow(schedule, plans, cross_info, road_info, day, *, roads=None, static_rules=None):
+def _snapshot_schedule(snapshot, road):
+    """重建检查区间。只读取当前调度，坏时段不能沿用上一条成功记录。"""
+    from lib.platform_timetable import _CLOCK, _road_periods
+
+    issues = snapshot["issues"].get(road, {})
+    if not isinstance(issues, dict) or not isinstance(snapshot["roads"].get(road, []), list):
+        raise ValueError(f"{road} 无效的时段快照")
+    if "schedule" in issues:
+        return {}, {}
+    periods = _road_periods(snapshot, road)
+    if len(periods) != len(snapshot["roads"].get(road, [])):
+        raise ValueError(f"{road} 快照调度与当前选择不符，需同期配置")
+    table, compiled = {}, {}
+    for item in periods:
+        start, end = item["start"], item["end"]
+        if (not _CLOCK.fullmatch(start) or not (end == "24:00" or _CLOCK.fullmatch(end))
+                or start >= end or start in compiled or start in issues):
+            raise ValueError(f"{road} 无效或冲突的时段边界")
+        compiled[start] = item
+        table[start] = item["program"]
+        if end != "24:00":
+            table.setdefault(end, None)
+    for start, reason in issues.items():
+        if not _CLOCK.fullmatch(start):
+            raise ValueError(f"{road} 无效的时段问题起点")
+        # 只在编译器明确记录了编号时还原，其他错误保留未知。
+        missing = re.fullmatch(r"missing plan ([0-9]+)", reason)
+        table[start] = missing[1] if missing else None
+    starts = sorted(table)
+    for start, end in zip(starts, starts[1:] + ["24:00"]):
+        if start in compiled and compiled[start]["end"] != end:
+            raise ValueError(f"{road} 快照时段重叠")
+    return table, compiled
+
+
+def _green_evidence(state, active, static, now):
+    """与参考配时使用同一组有效整数边界，区分原值偏短和边界内无法补足。"""
+    from lib.controller_timetable import controller_period_at, effective_period_bounds
+    from lib.control_functions.global_processors.phase_adapter import MINIMUM_TOTAL_GREEN_SECONDS, phase_bounds
+
+    phases, lows, highs = phase_bounds(state)
+    local = controller_period_at(state["controller_periods"], len(phases), now) if state.get("controller_periods") else {}
+    lows, highs = effective_period_bounds(lows, highs, static, (local or {}).get("min_phase_times"))
+    maximum = sum(math.floor(value) for value in highs)
+    return {"raw_total": sum(active["phase_times"]), "effective_max_total": maximum,
+            "minimum_total": MINIMUM_TOTAL_GREEN_SECONDS,
+            "shortfall": max(0, MINIMUM_TOTAL_GREEN_SECONDS - maximum)}
+
+
+def audit_no_flow(schedule, plans, cross_info, road_info, day, *, roads=None, static_rules=None,
+                  timetable=None):
     """按平台实际切换点预检整口缺流的参考基准，不接入服务或执行发送。"""
     from lib.fine_turn_reference import reference_signature
     from lib.intersection_strategy import (PLATFORM_PHASE_ROAD_IDS, get_platform_scope, program_id_override,
@@ -159,7 +212,9 @@ def audit_no_flow(schedule, plans, cross_info, road_info, day, *, roads=None, st
     selected = allowed if roads is None else set(roads)
     if not selected or not selected <= allowed:
         raise ValueError("仅支持已登记的平台路口")
-    snapshot = compile_timetable(plans, schedule)
+    snapshot = compile_timetable(plans, schedule) if timetable is None else timetable
+    if not isinstance(snapshot, dict) or not all(isinstance(snapshot.get(k), dict) for k in ("roads", "issues")):
+        raise ValueError("无效的时段快照")
     rows, missing = [], []
     for road in sorted(selected):
         schedule_id = selected_schedule_id(road)
@@ -169,18 +224,22 @@ def audit_no_flow(schedule, plans, cross_info, road_info, day, *, roads=None, st
         default = str(override) if override is not None else None
         if default is not None and (not isinstance(programs, dict) or default not in programs):
             missing.append(road)
-        dispatch = schedule.get(road)
-        table = dispatch.get(schedule_id) if isinstance(dispatch, dict) else None
-        signature = reference_signature([road, schedule_id, table, plans.get(road),
-                                         cross, programs, default, static])
         issues = snapshot["issues"].get(road, {})
-        compiled = {s["start"]: s for s in snapshot["roads"].get(road, [])}
-        # 未配置或无效的调度也须报告。首个切换点晚于零点时，不借用前一天的方案。
+        if timetable is None:
+            dispatch = schedule.get(road)
+            table = dispatch.get(schedule_id) if isinstance(dispatch, dict) else None
+            source = plans.get(road)
+            compiled = {s["start"]: s for s in snapshot["roads"].get(road, [])}
+        else:
+            table, compiled = _snapshot_schedule(snapshot, road)
+            source = [compiled, issues, snapshot.get("stage_chains", {}).get(road)]
+        signature = reference_signature([road, schedule_id, table, source,
+                                         cross, programs, default, static])
         if not table or "schedule" in issues:
             table = {}
         starts = sorted(set(table) | {"00:00"})
         for start, end in zip(starts, starts[1:] + ["24:00"]):
-            program = str(table[start]).partition("_")[0] if start in table else None
+            program = str(table[start]).partition("_")[0] if table.get(start) is not None else None
             slot = compiled.get(start)
             row = {"road": road, "schedule": schedule_id, "start": start, "end": end,
                    "program": program, "default_program": default, "config_sha256": signature,
@@ -189,7 +248,7 @@ def audit_no_flow(schedule, plans, cross_info, road_info, day, *, roads=None, st
             rows.append(row)
             if not slot:
                 row["reason"] = issues.get(start) or issues.get("schedule") or (
-                    "missing_schedule" if not table else "no_period_at_midnight")
+                    "missing_schedule" if not table else "no_period_at_midnight" if start == "00:00" else "schedule_gap")
                 continue
             # 顺序号必须唯一。重复放行由现场阶段链确认，不能直接删段或推断为错配。
             if len(set(row["stage_chain"])) != len(row["stage_chain"]):
@@ -201,11 +260,13 @@ def audit_no_flow(schedule, plans, cross_info, road_info, day, *, roads=None, st
                 row["reason"] = "missing_stage_mapping"
                 continue
             row["platform_directions"] = [cross["phase"].get(n) for n in row["stage_chain"]]
+            row["missing_stages"] = [n for n in row["stage_chain"] if n not in cross["phase"]]
             local = programs.get(program, {}).get("phase")
             row["local_directions"] = _non_zero(local) if isinstance(local, list) else None
             now = datetime.fromisoformat(f"{day}T{start}").replace(tzinfo=ZoneInfo("Asia/Shanghai")).timestamp()
             try:
                 states, active = match_timetable_slot(road, programs, now, snapshot, slot, cross, static)
+                row.update(bounds_program=active.get("bounds_program"), fixed_only=active.get("fixed_only", False))
                 proof = flow_dispatch_permission(program, states[program], {}, now,
                                                  schedule=active, static=static.get(program))
             except (KeyError, IndexError, TypeError, ValueError, NotImplementedError) as error:
@@ -213,24 +274,26 @@ def audit_no_flow(schedule, plans, cross_info, road_info, day, *, roads=None, st
                 continue
             if proof["mode"] != "reference":
                 row["reason"] = proof.get("detail") or proof.get("reason", proof["mode"])
+                if row["reason"] == "phase limits cannot meet the minimum total green":
+                    row.update(_green_evidence(states[program], active, static.get(program), now))
                 continue
             row["checked_green"] = proof["period"]["phase_times"]
             row["status"] = "same" if row["checked_green"] == row["raw_green"] else "adjusted"
-            row["bounds_program"] = active.get("bounds_program")
-            row["fixed_only"] = active.get("fixed_only", False)
     counts = Counter(row["status"] for row in rows)
+    blocked = sorted({r["road"] for r in rows if r["status"] == "blocked"})
     return {"date": str(day), "scope": "平台切换点整口缺流基准预检，不代表已发送或执行",
             "summary": {"roads": len(selected), "slots": len(rows), "same": counts["same"],
                         "adjusted": counts["adjusted"], "blocked": counts["blocked"],
-                        "missing_default_roads": missing,
+                        "blocked_roads": blocked, "missing_default_roads": missing,
                         "reasons": dict(Counter(r["reason"] for r in rows if r["status"] == "blocked"))},
             "slots": rows}
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description="核对 Nacos 时段表与本地配置")
-    parser.add_argument("--schedule", required=True, help="crossScheduleConfig.json")
-    parser.add_argument("--plans", required=True, help="crossPlanConfig.json")
+    parser.add_argument("--schedule", help="crossScheduleConfig.json")
+    parser.add_argument("--plans", help="crossPlanConfig.json")
+    parser.add_argument("--timetable", help="运行时 controller_timetable.json，仅缺流预检")
     parser.add_argument("--cross-info", default="lib/cross_info.json")
     parser.add_argument("--road-info", default="lib/road_info.json")
     parser.add_argument("--json", action="store_true", help="输出完整 JSON")
@@ -239,17 +302,25 @@ def main(argv=None):
     args = parser.parse_args(argv)
     if args.roads is not None and not args.no_flow_date:
         parser.error("--roads 必须与 --no-flow-date 同用")
+    if args.timetable:
+        if args.schedule or args.plans or not args.no_flow_date:
+            parser.error("--timetable 限缺流预检，不能混用原表")
+    elif not (args.schedule and args.plans):
+        parser.error("需要 --schedule 和 --plans")
     try:
-        data = [load(path) for path in (args.schedule, args.plans, args.cross_info, args.road_info)]
+        snapshot = load(args.timetable) if args.timetable else None
+        if args.timetable and not isinstance(snapshot, dict):
+            raise ValueError("无效的时段快照")
+        data = [load(path) if path else {} for path in (args.schedule, args.plans, args.cross_info, args.road_info)]
         if not all(isinstance(item, dict) for item in data):
             raise ValueError("所有配置顶层必须是 JSON 对象")
         _validate_schedule(data[0])
         if args.no_flow_date:
             roads = {s.strip() for s in args.roads.split(",")} if args.roads is not None else None
-            report = audit_no_flow(*data, args.no_flow_date, roads=roads)
+            report = audit_no_flow(*data, args.no_flow_date, roads=roads, timetable=snapshot)
             print(json.dumps(report if args.json else report["summary"], ensure_ascii=False, indent=2))
             return int(bool(report["summary"]["blocked"]))
-    except (OSError, ValueError) as error:
+    except (OSError, ValueError, TypeError, KeyError, AttributeError) as error:
         parser.error(str(error))
     report = audit(*data)
     print(json.dumps(report, ensure_ascii=False, indent=2) if args.json
