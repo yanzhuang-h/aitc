@@ -216,9 +216,14 @@ def _registration(app, day):
 
     roads = set(app.decision_pipeline.lambdas.intersection_list)
     prefix = 'Time_schedule_' if is_workday(day) else 'Time_schedule_weekend_'
-    historical = sorted(road for road in roads if not uses_platform_phase_timing(road))
+    view = getattr(app.decision_pipeline, 'admission', None)
+    active = view.active if view else None
+    historical = sorted(road for road in roads if not (road in active.registry.platform_ids
+                        if active else uses_platform_phase_timing(road)))
     return {
         'registered_count': len(roads),
+        **({'publication_revision': active.registry.revision, 'registration_issues': dict(active.issues)}
+           if active is not None else {}),
         'missing_historical_schedules': [road for road in historical
                                          if not (paths.SCHEDULE_DIR / f'{prefix}{road}.json').is_file()],
         'unregistered_platform_roads': sorted(PLATFORM_ROAD_PROGRAMS.keys() - roads),
@@ -262,6 +267,10 @@ def _batch_evidence(app, result, traces, summary, historical_batch_id, focus):
                       'formatted_plan',
                       'plan_sha256', 'status', 'publication_target', 'fallback_reason', 'flow_dispatch')
             roads[road] = {**{key: trace.get(key) for key in fields}, **permission}
+    if focus is not None and focus not in roads and app.decision_pipeline.admission.active is not None:
+        view = app.decision_pipeline.admission.active
+        roads[focus] = dict(status='not_registered', send_allowed=False,
+                            fallback_reason=[view.issues.get(focus, 'outside_recorded_scope')])
     summary.update(historical_batch_id=historical_batch_id, replay_batch_id=replay_batch_id,
                    send_allowed_count=allowed, send_blocked_count=len(frames) - allowed)
     return dict(round=summary['round'], decision_time=summary['decision_time'],
@@ -334,7 +343,9 @@ def run_worker(options, mode):
     logger = logging.Logger(f'replay.{mode}', level=logging.INFO)
     logger.addHandler(sink)
     random.seed(options['seed'])
-    app = create_application(settings=settings, logger=logger)
+    # 首次装配也使用历史批次的时间，防止今天已过期的授权影响当时接收。
+    with patch('time.time', new=lambda: stamps[0]):
+        app = create_application(settings=settings, logger=logger)
     app.decision_pipeline.worker_count = 1
     rounds, cursor, published, gaps = [], 0, 0, set()
     bounds = PublishedBounds()
@@ -344,7 +355,8 @@ def run_worker(options, mode):
                 stack.callback(records.close)
                 evidence = stack.enter_context((root / 'batch_evidence.jsonl').open('x', encoding='utf-8'))
                 registration = _registration(app, datetime.fromtimestamp(stamps[0], zone).date())
-                if focus is not None and focus not in app.decision_pipeline.lambdas.intersection_list:
+                if (focus is not None and focus not in app.decision_pipeline.lambdas.intersection_list
+                        and 'publication_revision' not in registration):
                     raise ReplayError('Selected road is not registered in replay configuration')
                 # 保留原分类、质量检查和窗口更新，避免再次复制全部原始上报或生产训练样本。
                 writer = app.tcp_server.ingestor.receiver.writer

@@ -14,7 +14,10 @@ def flow_pre_json_gen(intersection_flow_duration1, intersection_flow_duration2, 
         'time': formatted_time,
         'flow_data': {}
     }
-    for intersection_id in Lambdas.intersection_list:
+    # 两个窗口来自本轮同一注册快照。撤销和新登记后不能再索引启动名单。
+    if intersection_flow_duration1.keys() != intersection_flow_duration2.keys():
+        raise ValueError("FLOW prediction window road sets differ")
+    for intersection_id in intersection_flow_duration1:
         flow_data = {
             'flow_dur1': intersection_flow_duration1[intersection_id],
             'flow_dur2': intersection_flow_duration2[intersection_id]

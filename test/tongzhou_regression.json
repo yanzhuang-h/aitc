@@ -1,5 +1,5 @@
 {"schema": 1, "seed_sha256": "8c5f081d392b32ad6eea1e8a264f1d7a804590166f925be49f487a1cf3e3f9c0",
- "review": {"ids": ["REG02", "TIM02", "TIM06", "TIM03"], "reason": "增加无默认号新口动态及仅参考联验，强化 1700269 缺经验版本与质量异常断言，保留原阶段预期。", "base": "388b3d4361a1f8d39dee532b6b6da8e61978d3ea"},
+ "review": {"ids": ["REG03", "REG04", "CTL01", "OPS02", "CFG02"], "reason": "撤销至写入前复核，按批次登记生成预测，持久化撤下覆盖后的调度校验要求。", "base": "a29dc08660d3232cfb0bfe92141099a840229131"},
  "scenarios": {
 
   "REG01": {
@@ -34,6 +34,8 @@
     "expected": "范围只变而文件内容不变也要生效。未通知、暂时同步失败与明确撤销是三件事。确认撤销后，未发送的参考、动态、人工、微调及已选回退帧全部失效。",
     "pending": "两客户端慢广播，取帧后、复核中、换批前撤销，再同号重登。不能靠删平台身份放行，旧尝试不得复活。已写入的帧单独记录。连续验证恢复首批及重启。",
     "required": {
+      "REG03.09": {"test": "test/test_platform_lifecycle.py:PlatformLifecycleTests.test_real_core_same_pid", "kind": "isolated_tcp", "subtests": {"rows": 1, "dedicated_source_rows": 1}},
+      "REG03.10": {"test": "test/test_publication_history.py:PublicationHistoryTests.test_revoke_between_check_and_write_also_blocks_late_batch", "kind": "synthetic"},
       "REG03.01": {"test": "test/test_detector_rebinding.py:DetectorRebindingTests.test_pending_publication_cannot_restore_permission_after_rebind", "kind": "synthetic"},
       "REG03.02": {"test": "test/test_platform_flow_coverage.py:PlatformFlowCoverageTests.test_resend_checks_updated_bounds_and_withdrawal_during_validation", "kind": "synthetic"},
       "REG03.03": {"test": "test/test_platform_flow_coverage.py:PlatformFlowCoverageTests.test_sender_revokes_old_batch_and_reference_must_still_match", "kind": "synthetic"},
@@ -49,6 +51,8 @@
     "expected": "检测器归属唯一，保留原有合法路由。候选冲突不能由编号顺序裁决。换绑清旧车流、排队、溢出、最近经验和过期许可，保留邻口。",
     "pending": "两个新口争同一设备，交换编号、冷启动、热增与重启都得出相同归属结论。仅换实例范围且沿用同一 cross_info 对象再验。新口不抢已确认的老口设备。",
     "required": {
+      "REG04.06": {"test": "test/test_platform_lifecycle.py:PlatformLifecycleTests.test_real_core_same_pid", "kind": "isolated_tcp", "subtests": {"rows": 1, "dedicated_source_rows": 1}},
+      "REG04.07": {"test": "test/test_publication_history.py:PublicationHistoryTests.test_restart_rollback_and_damage", "kind": "synthetic"},
       "REG04.01": {"test": "test/test_detector_rebinding.py:DetectorRebindingTests.test_active_detector_swap_quarantines_old_inputs_and_keeps_neighbor", "kind": "synthetic"},
       "REG04.02": {"test": "test/test_detector_rebinding.py:DetectorRebindingTests.test_inflight_message_cannot_follow_moved_detector_or_return_to_old_revision", "kind": "synthetic"},
       "REG04.03": {"test": "test/test_detector_rebinding.py:DetectorRebindingTests.test_neighbor_claim_voids_old_permission_even_when_local_config_unchanged", "kind": "synthetic"},
@@ -87,6 +91,7 @@
     "expected": "按北京时间左闭右开，每天取约定工作日调度，1700269 保留调度 2。不可按数组顺序猜，不影响海淀、人工日历和学习日历。",
     "pending": "唯一调度变为多套且缺选择依据，分别构造单独坏口和含健康邻口。检查同步报错至下次成功之前的决策和旧帧。区分暂时读失败、已知失配、正式撤销，补恢复与跨午夜。",
     "required": {
+      "CFG02.07": {"test": "test/test_publication_history.py:PublicationHistoryTests.test_removed_schedule_stays_strict_after_restart", "kind": "synthetic"},
       "CFG02.01": {"test": "test/test_platform_workday_schedule.py:PlatformWorkdayScheduleTests.test_workday_weekend_and_national_day_keep_road_specific_workday_selection", "kind": "synthetic"},
       "CFG02.02": {"test": "test/test_platform_timetable.py:PlatformTimetableTests.test_registered_schedule_two_drives_decision_and_rejects_a_stale_schedule_one", "kind": "synthetic"},
       "CFG02.03": {"test": "test/test_platform_timetable.py:PlatformTimetableTests.test_schedule_one_sorts_sequence_and_keeps_boundaries_of_invalid_slots", "kind": "synthetic"},
@@ -329,6 +334,7 @@
     "expected": "已证明局限于单口的异常须保留诊断和原有合法处置，健康口继续协调、复核、回送。涉及全局快照或安全完整性失败保留原整批保护。",
     "pending": "海淀、通州两组及新增口同批，在构建请求前和计算中分别制造局部失败。检查坏口撤帧、健康口实收、协调未被长度判断跳过。保留全局失败反例和恢复首批。",
     "required": {
+      "CTL01.06": {"test": "test/test_platform_lifecycle.py:PlatformLifecycleTests.test_real_core_same_pid", "kind": "isolated_tcp", "subtests": {"rows": 1, "dedicated_source_rows": 1}},
       "CTL01.01": {"test": "test/integration/test_decision_tracing.py:DecisionTracingIntegrationTest.test_worker_failure_before_request_build_is_not_missing_from_trace", "kind": "synthetic"},
       "CTL01.02": {"test": "test/integration/test_decision_tracing.py:DecisionTracingIntegrationTest.test_concurrent_workers_keep_road_identity_and_candidate_isolation", "kind": "synthetic"},
       "CTL01.03": {"test": "test/test_fixed_control_integration.py:FixedControlIntegrationTest.test_fixed_control_preserves_selector_failure_default_result_without_retry", "kind": "synthetic"},
@@ -404,6 +410,7 @@
     "expected": "需随批次保存当时生效的实例范围、选择策略、核准底数、经验与车道掩码。日包仍是一条命令，旧包不要求补传。",
     "pending": "同日先后两版核准底数、跨半小时、配置换绑，宿主故意放不同表。回放只读包内快照。明确未启用、未匹配和版本缺失，最后一种不得判可比。",
     "required": {
+      "OPS02.06": {"test": "test/test_publication_history.py:PublicationReplayTests.test_day_obeys_old_scope_and_revoke", "kind": "synthetic"},
       "OPS02.01": {"test": "test/test_fine_turn_pilot.py:FineTurnPilotTests.test_published_baseline_matches_stage_layout_and_expires_at_half_hour", "kind": "synthetic"},
       "OPS02.02": {"test": "test/test_replay_config_sources.py:ReplaySourcesTest.test_same_table_different_published_lane_coverage_is_not_the_same_input", "kind": "synthetic"},
       "OPS02.03": {"test": "test/test_daily_sources.py:DailySourcesTests.test_boot_change_pool_switch_and_midnight_boundary", "kind": "synthetic"},

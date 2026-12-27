@@ -156,7 +156,11 @@ def _run_segment(code, work, data, group, output, road, midnight):
     shutil.copyfile(table, runtime / table.name)
     versions = state / "config_versions"
     versions.mkdir()
-    _write(versions / "active.json", {"id": group["config_id"]})
+    from app import config_store
+    hashes = _read(config.parent / "manifest.json")
+    if config_store.PUBLICATION in hashes:
+        shutil.copyfile(config / config_store.PUBLICATION, state / config_store.PUBLICATION)
+    _write(versions / "active.json", {"id": group["config_id"], "files": hashes})
     flags = {k: str(v) for k, v in boot["flags"].items() if k in {
         "AITC_FLOW_ALLOCATOR_PILOT_MODE", "AITC_FLOW_ALLOCATOR_PILOT_ROADS",
         "AITC_FLOW_ALLOCATOR_SHADOW_ENABLED", "AITC_FLOW_ALLOCATOR_SHADOW_ROADS",

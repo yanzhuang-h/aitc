@@ -129,7 +129,7 @@ def _snapshots(root, files):
                      "快照内容和引用 ID 不一致")
             if kind == CONFIG:
                 _require(set(config_store.REQUIRED).issubset(hashes) and all(
-                    n in (*config_store.FILES, config_store.CONTROLLER)
+                    n in (*config_store.FILES, *config_store.RUNTIME_FILES)
                     or (str(Path(n).parent) == config_store.SCHEDULE and n.endswith(".json"))
                     for n in hashes), "配置快照缺少必要资源或含未知资源")
                 config_store.validate(folder / "files")

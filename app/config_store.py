@@ -22,6 +22,8 @@ FILES = REQUIRED + (
 )
 SCHEDULE = "time_schedule/schedule_json"
 CONTROLLER = "datahub/runtime/controller_timetable.json"
+PUBLICATION = "datahub/runtime/control_scope.json"
+RUNTIME_FILES = (CONTROLLER, PUBLICATION)
 _local = threading.local()
 
 
@@ -42,8 +44,8 @@ def config_path(relative, legacy):
 
 def _paths(root, data_root):
     schedule = root / SCHEDULE
-    for name in (*FILES, SCHEDULE, CONTROLLER):
-        path = (data_root if name == CONTROLLER else root) / name
+    for name in (*FILES, SCHEDULE, *RUNTIME_FILES):
+        path = (data_root if name in RUNTIME_FILES else root) / name
         if path.resolve() != path.absolute():
             raise ValueError(f"配置路径包含链接 {name}")
         if name == SCHEDULE:
@@ -280,7 +282,7 @@ def _restore(root, data_root, history, version):
         raise ValueError("恢复快照校验失败")
     current = dict(_paths(root, data_root))
     for name, data in contents.items():
-        path = (data_root if name == CONTROLLER else root) / name
+        path = (data_root if name in RUNTIME_FILES else root) / name
         if name not in current or current[name].read_bytes() != data:
             _atomic(path, data)
     for name in current.keys() - hashes.keys():
@@ -349,3 +351,44 @@ def last_sources():
 
 def http_changes():
     return {k for k, v in last_sources().items() if v.startswith("http")}
+
+
+# 受信接管发布只在启用配置历史的独立实例里持久化。与控制器双表共用同一修订、事务和恢复。
+def checked_publication(data_root):
+    history = Path(data_root) / "config_versions"
+    pointer = _previous(history)
+    expected = pointer.get("files", {}).get(PUBLICATION)
+    path = Path(data_root) / PUBLICATION
+    if path.resolve() != path.absolute():
+        raise ValueError("平台授权路径异常")
+    if expected is None and not path.exists():
+        return None
+    if not expected or not path.is_file():
+        raise ValueError("平台授权与版本记录不一致")
+    data = path.read_bytes()
+    if _digest(data) != expected:
+        raise ValueError("平台授权与版本记录不一致")
+    record = json.loads(data)
+    if not isinstance(record, dict) or record.get("schema") != 1 or not isinstance(record.get("publication"), dict):
+        raise ValueError("平台授权记录格式错误")
+    return record["publication"]
+
+
+def save_publication(record):
+    if root_path() is None:
+        return
+    with transaction("platform.publication"):
+        root = _history().parent
+        current = checked_publication(root)
+        if current is not None:
+            if current == record:
+                return
+            if current["revision"] >= record["revision"]:
+                raise ValueError("平台授权修订回退或冲突")
+        payload = dict(schema=1, accepted_ns=time.time_ns(), publication=record)
+        _atomic(root / PUBLICATION, json.dumps(payload, sort_keys=True, allow_nan=False).encode())
+
+
+def publication_lock():
+    """锁内提交已准备好的修订，写盘失败时不激活未经确认的接管范围。"""
+    return _lock(_history(), True)

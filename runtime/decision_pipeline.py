@@ -179,6 +179,18 @@ class PeriodicDecisionPipeline(LoggingMixin):
                 trace.emit(logger, finished_ns=finished_ns)
 
     def _finalize_batch(self, current_result, online_map, overflow_map, extend_map, traces):
+        # 线程异常或捕获后只返回空模板的单口，不能拖垮同批其他口，也不能复用旧许可。
+        failed = {road for road, trace in traces.items() if trace.errors and uses_platform_phase_timing(road)}
+        if failed:
+            self.result_warehouse.withdraw_platform(failed)
+            for road in failed:
+                current_result.pop(road, None)
+                self.last_coordinate_set[road] = {}
+                trace = traces[road]
+                trace.status = "withheld"
+                trace.publication_target = None
+                trace.flow_dispatch = {"mode": "withheld", "reason": "platform_worker_failed"}
+                trace.fallback_reason.append("platform_worker_failed")
         action = {
             intersection_id: result["result_action"]
             for intersection_id, result in current_result.items()
@@ -191,7 +203,7 @@ class PeriodicDecisionPipeline(LoggingMixin):
                 batch = stream.begin(decision_batch_id.get(), int(time.time() * 1000), extend_map)
             except Exception as error:
                 self._warning("corridor_input_failed batch_id=%s error=%s", decision_batch_id.get(), type(error).__name__)
-        if len(current_result) == len(self.lambdas.intersection_list):
+        if len(current_result) + len(failed) == len(self.lambdas.intersection_list):
             with trace_stage(traces.values(), "control_snapshot_write"):
                 self._save_control_input_snapshot(
                     action, self.last_coordinate_set, online_map, overflow_map, extend_map
@@ -288,8 +300,11 @@ class PeriodicDecisionPipeline(LoggingMixin):
                     traces[intersection_id].formatted_plan = trace_value(tl_logic)
                     traces[intersection_id].plan_sha256 = plan_fingerprint(tl_logic)
         with trace_stage(traces.values(), "publish"):
-            self.result_warehouse.replace(results_to_send, batch_id=decision_batch_id.get(),
-                                          flow_permissions=flow_permissions)
+            if self.admission is None:
+                self.result_warehouse.replace(results_to_send, batch_id=decision_batch_id.get(),
+                                              flow_permissions=flow_permissions)
+            else:
+                self.admission.commit_batch(results_to_send, flow_permissions, decision_batch_id.get(), traces)
         for trace in traces.values():
             if trace.status != "withheld":
                 trace.status = "published"

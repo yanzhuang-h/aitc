@@ -358,6 +358,7 @@ def handover(version, shared):
         if root != dest:
             raise ValueError("共享配置有未闭合事务，禁止跨布局接续")
         config_store.recover(root, shared)
+    config_store.checked_publication(shared)
     stage, files = _stable(root, state, plan["overrides"])
     _verify_base(stage, version)
     changes = _changes(plan["before"], files)
@@ -497,6 +498,8 @@ def legacy_copy(version, shared, old):
         raise ValueError("请从已确认的当前版本执行回切预演")
     if running(version.parent):
         raise ValueError("服务仍在运行，不能冻结回切副本")
+    if config_store.checked_publication(shared) is not None:
+        raise ValueError("旧版无法执行平台接管和撤销，禁止有损回退")
     old_info = _release(old)
     if old_info["commit"] != "38ae026599f8bd91b5d458287850893705fc4ee3":
         raise ValueError("此旧版尚无可验证的兼容规则，已阻止降级")
