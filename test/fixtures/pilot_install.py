@@ -18,7 +18,7 @@ from tempfile import TemporaryDirectory
 import time
 
 from agents.plan_bridge import PlanBackend
-from test.test_plan_bridge import DIRECT, GENERATED, ROAD, live_core
+from test.test_plan_bridge import ASK, DIRECT, GENERATED, ROAD, live_core
 
 
 def wait_for(check, seconds=20):
@@ -150,24 +150,28 @@ def agent(root, sha, base, previous, wheels):
                     wait_for(ready)
                     row = core(2 * index)
                     start = core("counts")
-                    for status in (200, 200, 503):
+                    for kind, status in (("first", 200), ("next", 200), ("dialog", 200), ("revoked", 503)):
                         if status == 503:
                             core("revoke")
                         with closing(HTTPConnection("127.0.0.1", ports["port"], timeout=10)) as conn:
-                            conn.request("POST", "/api/agent/query", json.dumps(DIRECT),
+                            conn.request("POST", "/api/agent/query", json.dumps(ASK if kind == "dialog" else DIRECT),
                                          {"Content-Type": "application/json", "Authorization": "Bearer " + token})
                             result = conn.getresponse()
                             assert result.status == status
                             answer = json.load(result)
                         trace, counts = answer["meta"]["trace"], core("counts")
                         assert trace["model_usage"]["calls"] == 0
-                        if status == 200:
+                        if kind == "dialog":
+                            # 直查不会打开会话库。无模型的自然语言补问才验证私有 SQLite。
+                            assert answer["data"]["status"] == "clarify"
+                        elif status == 200:
                             assert answer["data"]["batch_id"] == row["batch_id"]
                             assert answer["data"]["plan"]["greens"] == row["greens"]
                         else:
                             assert row["batch_id"] not in json.dumps(answer)
-                        print(json.dumps(dict(version=dst.name[:8], status=status, host_ms=trace["host_ms"],
-                                              directories=counts["catalog"] - start["catalog"],
+                        print(json.dumps(dict(version=dst.name[:8], kind=kind, status=status, host_ms=trace["host_ms"],
+                                              scope_ms=[s["elapsed_ms"] for s in trace["steps"] if s.get("operation") == "scope"],
+                                              cumulative_directories=counts["catalog"] - start["catalog"],
                                               reads=counts["reads"] - start["reads"])), flush=True)
                     assert counts["reads"] - start["reads"] == 2
                     assert memory.is_file() and not (memory.stat().st_mode & 0o077)
