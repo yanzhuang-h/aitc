@@ -136,9 +136,11 @@ CRITICAL_IMPORTS = [
     "app.config",
     "control",
     "control.policies",
+    "control.schemas",
     "safety",
     "safety.service",
     "datahub",
+    "datahub.traffic_schemas",
     "models",
     "agents",
     "agents.qwen_agent",
@@ -165,23 +167,27 @@ VERSION_RE = re.compile(r"^\d+\.\d+\.\d{4}\.\d+$")
 BASE_VERSION_RE = re.compile(r"^\d+\.\d+$")
 
 SMOKE_SCRIPT = """
-import importlib, importlib.util, sys
+import importlib, sys
+from pathlib import Path
+root = Path.cwd()
+sys.path.insert(0, str(root))
 mods = {mods!r}
 bad = []
 for name in mods:
     try:
-        importlib.import_module(name)
+        module = importlib.import_module(name)
+        origin = getattr(module, "__file__", None)
+        # agents 是命名空间包。来源必须全部位于本次解压目录，不能从源码树补缺件。
+        locations = [origin] if origin else list(getattr(module, "__path__", ()))
+        if not locations or not all(Path(path).resolve().is_relative_to(root) for path in locations):
+            raise ImportError("模块来源不属于交付目录")
+        if name in ("app.config", "control.schemas", "datahub.traffic_schemas", "lib.AITC_tool"):
+            if not origin or not origin.endswith(".so"):
+                raise ImportError("模块没有编译")
     except Exception as exc:
         bad.append((name, type(exc).__name__, str(exc)))
 for name, kind, msg in bad:
     print("IMPORT-FAIL %s: %s: %s" % (name, kind, msg))
-# 抽查是否真的加载的是 .so 而不是源码（包本身的 __init__.py 保持源码，故查具体模块）
-for name in ("app.config", "control.schemas", "datahub.traffic_schemas", "lib.AITC_tool"):
-    spec = importlib.util.find_spec(name)
-    origin = getattr(spec, "origin", "") or ""
-    if not origin.endswith(".so"):
-        print("NOT-COMPILED %s -> %s" % (name, origin))
-        bad.append((name, "NotCompiled", origin))
 print("SMOKE-RESULT %d" % len(bad))
 sys.exit(1 if bad else 0)
 """
@@ -385,8 +391,11 @@ def prepare_delivery(root: Path, version: str, commit: str) -> None:
         "export_daily.sh", "daily_export.py", "daily_sources.py", "daily_logs.py",
     )
     for resource in sorted(RUNTIME_MARKDOWN):
-        if not (root / resource).is_file():
+        path = root / resource
+        if not path.is_file() or path.resolve() != path or not path.stat().st_size:
             raise ReleaseError(f"发布包缺少 {resource}，请核对总控提示词是否已归档")
+        if any(other != path for other in root.rglob(resource.partition("/")[2])):
+            raise ReleaseError(f"发布包存在重复资源 {resource}")
     for name in scripts:
         path = root / "tools" / name
         if not path.is_file():
@@ -530,11 +539,47 @@ def collect_modules(root: Path) -> tuple[list[tuple[str, str]], list[tuple[str, 
     return modules, renamed
 
 
+def _check_compile_plan(root: Path, modules: list[tuple[str, str]]) -> None:
+    # 不允许先丢失入口再由生成器补出一个无法执行的空壳。
+    if not (root / "Server_AITC.py").is_file():
+        raise ReleaseError("缺少启动入口 Server_AITC.py")
+    names = {name for name, _ in modules}
+    if len(names) != len(modules):
+        raise ReleaseError("编译模块名重复，请检查改名或入口实现冲突")
+    sources = {rel: name for name, rel in modules}
+    for rel in PROTECT_ROOT_MODULES:
+        if sources.get(rel) != Path(rel).stem:
+            raise ReleaseError(f"缺少根模块 {rel}")
+    for rel, (public, impl) in ENTRY_WRAPPERS.items():
+        expected = ".".join(Path(rel).with_suffix("").parts)
+        prefix, _, leaf = expected.rpartition(".")
+        if (public != expected or impl != f"{prefix}._{leaf}"
+                or public in names or sources.get(rel) != impl):
+            raise ReleaseError(f"入口缺失或模块名错误 {rel}")
+
+
+def _check_extensions(root: Path, modules: list[tuple[str, str]]) -> None:
+    # 总数相同不能证明各模块都在正确位置，按当前解释器可以解析的真实后缀逐个核对。
+    def extensions(name):
+        path = root.joinpath(*name.split("."))
+        paths = (path.with_name(path.name + ext) for ext in importlib.machinery.EXTENSION_SUFFIXES)
+        return [item for item in paths if item.is_file()]
+
+    for name, _ in modules:
+        matches = extensions(name)
+        if len(matches) != 1 or matches[0].resolve() != matches[0]:
+            raise ReleaseError(f"编译产物缺失或重复 {name}")
+    for name in ["Server_AITC", *(public for public, _ in ENTRY_WRAPPERS.values())]:
+        if extensions(name):
+            raise ReleaseError(f"编译产物遮蔽源码入口 {name}")
+
+
 def protect(root: Path, jobs: int) -> dict:
     step("5/8 Cython 编译加密")
     modules, renamed = collect_modules(root)
     if not modules:
         raise ReleaseError("没有找到需要编译的模块，检查 PROTECT_DIRS")
+    _check_compile_plan(root, modules)
     log("  待编译 %d 个模块（%s）" % (len(modules), ", ".join(PROTECT_DIRS)))
     for src, new in renamed:
         log("  ! 文件名不是合法模块名，编译为：%s -> %s" % (src, new))
@@ -587,6 +632,8 @@ def protect(root: Path, jobs: int) -> dict:
         raise ReleaseError(describe_compile_failure(log_path_text, len(modules), elapsed))
 
     log("  编译通过，用时 %.0fs" % elapsed)
+
+    _check_extensions(root, modules)
 
     # 清掉编译中间产物与源码
     setup_py.unlink(missing_ok=True)
@@ -674,11 +721,9 @@ def verify(root: Path, build: dict) -> dict:
 
     # 真正的导入冒烟测试：用本环境的 Python 3.11 加载编译产物
     env = dict(os.environ)
-    env["PYTHONPATH"] = str(root)
-    env.pop("PYTHONDONTWRITEBYTECODE", None)
     smoke_path = root.parent / "_smoke.py"
     smoke_path.write_text(SMOKE_SCRIPT.format(mods=CRITICAL_IMPORTS), encoding="utf-8")
-    proc = subprocess.run([sys.executable, str(smoke_path)], cwd=str(root),
+    proc = subprocess.run([sys.executable, "-I", "-B", str(smoke_path)], cwd=str(root),
                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                           text=True, env=env, timeout=300)
     smoke_path.unlink(missing_ok=True)
