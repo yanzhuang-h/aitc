@@ -71,7 +71,7 @@ class ReleaseWorkflowTest(TestCase):
             path.touch()
         release.prune(self.root)
         self.assertEqual({p.relative_to(self.root).as_posix() for p in self.root.rglob("*.md")}, {
-            "agents/ops_prompts.md", "agents/skills/aitc-timing-evidence/SKILL.md",
+            "agent/ops_prompts.md", "agent/skills/aitc-timing-evidence/SKILL.md",
         })
         for name in release.RUNTIME_MARKDOWN:
             with self.subTest(name=name):

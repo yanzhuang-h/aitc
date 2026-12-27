@@ -132,7 +132,9 @@ def install(root, src, version, wheels):
             raise ValueError("独立清单只允许 Agent 源码和资源")
     # 只校验新安装清单的资源位置。已安装旧版本仍按自己的收据复核和回切。
     resources = {name for name in files if name.endswith(".md")}
-    if resources != {"agents/ops_prompts.md", "agents/skills/aitc-timing-evidence/SKILL.md"}:
+    # 兼容使用现行安装器复核旧版源码的回退演练。两个目录不可混用。
+    owner = "agent" if (Path(src) / "agent/ops_prompts.py").is_file() else "agents"
+    if resources != {f"{owner}/ops_prompts.md", f"{owner}/skills/aitc-timing-evidence/SKILL.md"}:
         raise ValueError("独立清单应只包含总控提示词与技能两份资源")
     return _prepare(root, src, version, wheels, files)
 
