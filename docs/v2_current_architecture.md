@@ -21,28 +21,49 @@ flowchart TB
     Shadow --> Logs["只读对照记录"]
 
     subgraph Ops["总控只读查询"]
-        Request["HTTP 查询或 MCP 诊断工具"] --> Route{"核对意图和条件"}
-        Route -->|条件缺失或冲突| Ask["补问"]
-        Route -->|明确查询| Tools["只读工具"]
-        Route -->|需要选工具| Agent["LangChain create_agent"]
-        Agent --> Tools
-        Tools -. "同批证据可续查" .-> Agent
+        Request["HTTP 自然语言请求"] --> Plan["模型提议调查计划"]
+        Plan --> Check{"宿主核对范围与条件"}
+        Check -->|缺失或冲突| Ask["补问"]
+        Check -->|条件齐全| Gate["用户确认，服务端核验并认领"]
+        Gate --> Agent["LangChain create_agent"]
+        Agent --> Tools["校验参数与只读权限后查证"]
+        Explicit["显式工具请求或 MCP"] --> Tools
+        Tools -. "同一授权范围内续查" .-> Agent
         Tools --> Answer["查询结果与追踪记录"]
     end
     Data -. "运行数据与归档" .-> Tools
     Logs -. "按批次核对" .-> Tools
 ```
 
-- **总控编排**　[HTTP 查询入口](../agents/harness.py)与 [MCP 诊断工具](../agents/mcp_server.py)共用[条件解析](../agents/ops_routing.py)。明确请求直调工具。需要模型选择工具或续查时，[OpsAgent](../agents/ops_agent.py) 使用 LangChain `create_agent`，宿主限定可用工具和参数，每轮调查最多调用 4 次工具。模型在查证后出错时保留已有结果。
-- **查证范围**　[轮次诊断](../agents/round_diagnosis.py)用普通 Python 函数处理。只问发送就查发送记录，查原因时按批次对照候选、入仓和发送。[学习证据](../datahub/learning_evidence.py)分开核对日任务、经验版本和单批使用情况。[会话追问](../agents/ops_conversation.py)可沿用查证条件，每次重新读取证据。
+- **总控编排**　[HTTP 宿主](../runtime/http_server.py)通过 [Harness](../agent/harness.py) 接收请求。自然语言先规划，在可信会话中确认后由 [OpsAgent](../agent/ops_agent.py) 按授权范围查证。显式只读请求和 [MCP 入口](../agents/mcp_server.py)沿用确定性调用。每次调查最多四项目标，模型出错时保留已取证结果。
+- **查证范围**　[轮次诊断](../agents/round_diagnosis.py)用普通 Python 函数处理。只问发送就查发送记录，查原因时按批次对照候选、入仓和发送。[学习证据](../datahub/learning_evidence.py)分开核对日任务、经验版本和单批使用情况。[会话追问](../agent/ops_conversation.py)可沿用查证条件，每次重新读取证据。
 - **正式配时**　[周期管线](../runtime/decision_pipeline.py)调用[固定策略](../control/policies/baseline.py)生成候选并协调，经[安全门](../safety/service.py)校验、格式化后入仓。[发送器](../datahub/result_sender.py)按发送许可选择报文。入仓、发送端写入和信号机执行需要分别取证。
 - **协调旁路**　[绿波旁路](../runtime/green_wave_shadow.py)在入仓后异步调用[策略调度](../control/dispatch/scheduler.py)。区域建议器需单独注入，默认未注册。[逐口复核](../safety/coordination.py)与[整组仲裁](../control/dispatch/coordination_shadow.py)只产出对照记录，不改写结果仓或发送许可。
 
 LangGraph 仍是 LangChain 的运行依赖。总控已移除轮次诊断中手写的状态图，后续如需持久化暂停与恢复，再评估显式编图。
 
+## 第 8 阶段目录与入口
+
+现有整包从 `Server_AITC.py` 启动。下表按维护任务列出实现和调用入口。目录划分不改变部署方式。
+
+| 要查什么 | 实现位置 | 调用与限制 |
+| --- | --- | --- |
+| 配时、协调、发送 | `runtime/`、`control/`、`lib/`、`datahub/`、`safety/` | 保留原装配和业务目录。周期任务无需等待模型、Agent 或 MCP |
+| 单口入仓结果 | [仓库快照与投影](../core/queries/plans.py)、[只读 MCP 授权](../core/mcp/plans.py) | `core/` 只承接这条只读路径。原 `agents.plan_bridge`、`agents.mcp_server` 和 `agents.tools` 保留入口与业务装配。查询需核对读权限，入仓结果不能证明发送或执行 |
+| 观测报文与工具字段 | [contracts/observation.py](../contracts/observation.py) | 复用数据类型、观测标识和工具参数契约。业务取数仍由宿主提供 |
+| 调查计划、确认、查证与追踪 | [agent/](../agent/)、[模型客户端](../agent/models/)、[单口客户端](../agent/ops_mcp.py) | 使用 `/api/agent/query` 或原 `agents.plan_cli`。宿主身份仍归 `runtime.ops_session`。`agents/` 保留旧导入、桥、工具和未迁业务，`models/` 保留旧客户端导入 |
+| 提示词与证据查证技能 | [提示词](../agent/ops_prompts.md)、[Skill](../agent/skills/aitc-timing-evidence/SKILL.md) | 每份资源只有一份正文。历史指纹沿用 `agents/` 开头的逻辑键，不能据此拼装磁盘路径 |
+| 本地模型冒烟 | [qwen/](../qwen/README.md) | 历史 0.6B 脚本保留 `infra/model/qwen/main.py` 入口和原权重定位。外部推理服务另行部署和验收 |
+| 离线评测与版本对照 | [评测执行器](../evaluation/ops_eval.py)、[统计](../evaluation/ops_metrics.py)、[跨版比较](../evaluation/core/compare_release_replays.py) | `python -m tools.ops_eval`、`python tools/compare_release_replays.py` 继续可用。实际日回放沿用 `tools/replay_day.py`，在线监控独立读取脱敏报告 |
+| 编译与交付清单 | [deployment/release_layout.py](../deployment/release_layout.py) | `tools/release.py` 保留命令和版本流程。`tools/deploy.sh`、`tools/start.sh` 和 `tools/export_daily.sh` 调用位置不变，保留 `shared/export_daily.sh` |
+
+新增同类实现优先改表中的归属模块。保留旧入口时，模块别名指向同一实现，避免拆成两份缓存、用量上下文或熔断状态。退出兼容前先核实整包、独立安装、回放、脚本和外部调用者全部迁移，再单独评审移除。运行配置、日志及经验继续由各实例分别管理。
+
+**后续迁移条件**　控制类模块保持原位。后续若移动其中一项，先列明数据源、生命周期、锁和单例归属，排除对 Agent 与评测代码的反向依赖。保留调用路径和独立撤回点，执行[逐口控制对照](CONTRIBUTING.md)与[联合协调验证](coordination_handoff.md)。候选、拒发理由、仓内结果、许可或实收帧出现差异时暂停该项。
+
 ## 第 8 阶段迁移前的兼容面
 
-读取本表时，旧路径指阶段开始时的调用契约，目标列是实现归属。目标目录随实际迁入创建。回退采用反向依赖顺序，逐个撤销迁移 PR 中的实现、导入、资源定位和清单，不回写运行目录。表中测试名省略 `test/test_` 和 `.py`。
+读取本表时，旧路径指阶段开始时的调用契约，目标列是实现归属。当前实际范围以上表为准。回退采用反向依赖顺序，逐个撤销迁移 PR 中的实现、导入、资源定位和清单，不回写运行目录。表中测试名省略 `test/test_` 和 `.py`。
 
 | 旧入口与实际调用者 | 归属与资源、安装或编译约束 | 保护测试 | 目标与回退点 |
 | --- | --- | --- | --- |

@@ -7,8 +7,8 @@
 ### 总控入口与工具边界
 
 1. HTTP 层接收 JSON 和宿主绑定的会话。无状态请求由 `AgentHarness.handle_query` 接收，默认使用 `ops_query`。带 `memory` 的请求须明确给出 `intent: ops_query`。旧客户端若通过 `/api/agent/query` 使用通用路由，应改用独立的 `/api/agent/tools`。未知或非诊断意图、参数类型错误返回 HTTP 400。
-2. `agents/ops_routing.py` 统一核对显式条件、自然语言和上轮待补字段。条件缺失、冲突或工具不支持给定筛选条件时返回 `data.status=clarify`。换路口或换批次时重新定位，不能直接沿用上一轮证据。
-3. `OpsAgent` 执行明确的只读查询，只有需要选工具或继续查证时才进入有界模型循环。工具失败时返回 `status=error` 并在 Trace 记录异常类型，内部异常原文不进入响应。查证成功后的模型故障保留工具结果。客户端读取 `summary`、`data` 和 `meta.trace`，不依赖旧通用路由的外层字段。
+2. 自然语言请求先由模型提出计划，`agent/ops_plan.py` 与 `agent/ops_routing.py` 校验条件，可信会话确认后才允许取证。条件缺失、冲突或工具不支持给定筛选条件时返回 `data.status=clarify`。换路口或换批次时重新定位，不能直接沿用上一轮证据。
+3. 显式查询直接走只读工具。`OpsAgent` 在已确认范围内调查，条件追查由有界模型循环处理。工具失败时返回 `status=error` 并在 Trace 记录异常类型，内部异常原文不进入响应。查证成功后的模型故障保留工具结果。客户端读取 `summary`、`data` 和 `meta.trace`，不依赖旧通用路由的外层字段。
 
 ### 查一轮
 
@@ -26,7 +26,7 @@ curl -s http://127.0.0.1:8088/api/agent/query -H 'Content-Type: application/json
   -d '{"intent":"diagnose_round","cross_id":"1700035","date":"2026-11-25","time":"08:00","batch_id":"00000000000000000000000000000001"}'
 ```
 
-总控优先使用 LangChain 的 `create_agent` 循环，模型在每轮可用工具中选择下一步或结束。宿主锁定范围、参数、时限和调用次数，明确的查询直调 Python 工具。单轮定位和核对在工具内完成，无需手写状态图。LangGraph 仍是 LangChain 的运行依赖。只有需要持久化暂停、恢复等能力时才考虑显式编图。
+总控优先使用 LangChain 的 `create_agent` 循环，必查项依照已确认的次序执行，条件追查允许模型在授权内选择继续或结束。宿主锁定范围、参数、时限和调用次数，显式工具请求沿用 Python 直调。单轮定位和核对在工具内完成，无需手写状态图。LangGraph 仍是 LangChain 的运行依赖。只有需要持久化暂停、恢复等能力时才考虑显式编图。
 
 显式 `query_round_send` 或明确问发送，只查 send。问原因才查候选和发布，按批次对照发送，满足条件时复算。返回 `data.files_checked` 区分缺文件、读取失败、坏行、读取成功零匹配和命中；有坏行时保留可独立核实的记录。遇到多个批次，按返回的秒或批次继续查。信号机执行需现场回读。
 
@@ -50,11 +50,11 @@ curl -s http://127.0.0.1:8088/api/agent/query -H 'Content-Type: application/json
 
 FLOW 窗口的计入条数与截止时间分别取证。优先读 `accepted`。旧记录只有在同时具备标识列表和未标识条数时才能据此合计。截止点缺失时明确标为未知，不能由此推断为零流量。隔离回放的 baseline 和 v2 工作进程在校验配置前禁用模型，回放不需要云模型密钥。实际服务启用 DeepSeek 时仍须提供有效配置。
 
-自然语言调查走 `ops_query`。路口、时间、批次或 FLOW 标识有歧义时，先补问。明确的单项请求直接查工具。需要选择下一步时使用 LangChain `create_agent`，每次从只读诊断工具中给出本轮条件允许的选项。模型只能选择工具名，程序从请求和已经核验的结果中取参数。历史轮次和截至某时的最近记录分别查询。总控诊断不开放写操作，旧通用路由保留在 `/api/agent/tools`。
+自然语言调查走 `ops_query`。路口、时间、批次或 FLOW 标识有歧义时，先补问。单项自然语言请求也须先确认。模型提议目标和参数，宿主核验范围、绑定工具，从请求和已核验结果中取证据标识。历史轮次和截至某时的最近记录分别查询。总控诊断不开放写操作，旧通用路由保留在 `/api/agent/tools`。
 
 例如询问“先核对这一轮发送，再查依据和该分钟过车，核实是否计入本批”，可依次查发送、查原因、查过车、核实单条 FLOW。取得唯一批次和唯一稳定的 FLOW 接收标识后，才能自动关联。过车记录不唯一、缺少明细、无法关联、工具错误或模型超时都会保留现有证据。工具最多执行四次，每个工具最多一次。循环在 24 秒后不再追加调用，已启动的日志扫描可继续完成。多步响应的 `data` 保留最后一个工具的结果，`meta.evidence` 保存各步摘要，`meta.trace.steps` 记录工具参数、来源及返回时的 `stop_reason`。
 
-配置了 `AITC_OPS_FALLBACK_MODEL` 和 `AITC_OPS_FALLBACK_BASE_URL` 后，选工具失败可尝试备用模型，可选密钥变量为 `AITC_OPS_FALLBACK_API_KEY`。摘要模型只能排列已核验的证据句，超时或输出不合规时直接交付工具摘要。定向回归使用 `.venv/bin/python -m unittest test.test_ops_evidence_loop`。只读工具集也可用 MCP stdio 独立启动。
+配置了 `AITC_OPS_FALLBACK_MODEL` 和 `AITC_OPS_FALLBACK_BASE_URL` 后，选工具失败可尝试备用模型，可选密钥变量为 `AITC_OPS_FALLBACK_API_KEY`。已确认调查直接保留工具证据与摘要，条件续查失败时不重新执行成功项。历史摘要流程的定向回归使用 `.venv/bin/python -m unittest test.test_ops_evidence_loop`。只读工具集也可用 MCP stdio 独立启动。
 
 ```bash
 .venv/bin/python -m agents.mcp_server --diagnostics-only

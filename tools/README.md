@@ -108,6 +108,15 @@ bash tools/start.sh       # 确认旧服务已停后执行，新服务在后台�
 - `warning` 是待核对疑点；重复相位、循环起点差异和历史专用相位不直接视为错误；逐方案覆盖提示须核对分时/专用方案含义。退出码：0 为没有结构错误（仍可能有警告），1 为发现结构错误，2 为输入不完整或报告写入失败。默认扫描包含尚未注册的上线清单项，不能把全部结果等同于在用方案故障。
 - 三类调用链、保留规则及现场待核对事项统一沉淀到飞书 AITC 页面。生产补训仍使用对应日期的 `flow.txt` 与 `extend.txt`，本工具不替代补训或配时效果验证。
 
+## 维护入口和实现位置
+
+| 沿用入口 | 实现与边界 |
+| --- | --- |
+| `bash tools/verify_control.sh` | 在短分支推送后从受托开发机发起测试机隔离验证。预先核对[协作流程](../docs/CONTRIBUTING.md)和测试机 Git 源 |
+| `python -m tools.ops_eval` | [离线评测执行器](../evaluation/ops_eval.py)。主测试已含默认矩阵，每个 CI 作业只执行一次 |
+| `python tools/compare_release_replays.py` | [跨版比较](../evaluation/core/compare_release_replays.py)。只读取两侧的回放输出 |
+| `tools/release.py` | [发布清单](../deployment/release_layout.py)与原命令配合。正式出包另行授权 |
+
 ## 生产基线回放结果对比
 
 两个版本分别使用相同输入、决策时间、随机种子和配置回放后，比较其单模式输出目录：
@@ -143,4 +152,4 @@ python tools/fine_turn_candidates.py --min-days 3 /path/to/day1/server.log /path
   `config_check.py` 与 `gen_online_config.py` 读取的 `lib/*.json` 仍按进程工作目录解析，
   所以推荐在仓库根目录执行。
 - 维护脚本不在服务启动路径中；改动后验证脚本入口和必要测试，正式补训仅在生产数据具备时执行。
-- 新增离线脚本一律放这里，根目录只保留运行入口与算法资产。
+- 维护命令保留在 `tools/`。离线评测与版本对照实现归 `evaluation/`，发布清单归 `deployment/`。新模块按[目录与兼容说明](../docs/v2_current_architecture.md#第-8-阶段目录与入口)核对现有调用方。

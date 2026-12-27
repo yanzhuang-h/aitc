@@ -13,10 +13,10 @@
 
 ## 分工与约束
 
-- agents/ops_prompts.md 的 plan 提示和 agents/ops_plan.py 的 Proposal 表达有序目标、排除项、条件续查、路口、时间、报文类型、指代、歧义。模型只提候选。支持 JSON Schema 的端点用 AITC_OPS_PLAN_FORMAT=json_schema，其他端点返回 JSON 后同样经过严格 Pydantic 校验。模型故障且无可用备用时要求澄清。
+- agent/ops_prompts.md 的 plan 提示和 agent/ops_plan.py 的 Proposal 表达有序目标、排除项、条件续查、路口、时间、报文类型、指代、歧义。模型只提候选。支持 JSON Schema 的端点用 AITC_OPS_PLAN_FORMAT=json_schema，其他端点返回 JSON 后同样经过严格 Pydantic 校验。模型故障且无可用备用时要求澄清。
 - ops_time 与 ops_routing 保留北京时间、字面标识和工具参数检查。目录优先读归档下的 cross_info.json，再读项目 lib。名称来自 cross_name、crossName 或宿主注入的 ops_roads。没有名称时显示编号和缺项。同名先选唯一编号。批次、观测等标识由用户给定并按范围核验，或取自唯一的同批证据。模型不能填入任意工具参数。
 - 一次最多四个不同的目标，共享一组查询条件。指定分钟、最近、截至某时、按批次各按工具契约计算。过车支持一分钟，允许查次日迟到日志。合并会丢筛选条件、多个路口或多批不唯一时要求补充。全归档须明确提出且工具允许。
-- agents/ops_agent.py 的 _Investigation 执行已确认顺序。只有最后一项可以是条件追查。此时模型只能依据已查状态选择已授权的下一项或结束。必查项不再让模型重排。答案来自工具摘要。没有批次关联证据时不拼接，部分失败保留成功结果，“继续”只提议余项，重新确认。规划和执行各自有 24 秒调查预算，模型单次至多 8 秒，不强制中断已运行的同步工具。
+- agent/ops_agent.py 的 _Investigation 执行已确认顺序。只有最后一项可以是条件追查。此时模型只能依据已查状态选择已授权的下一项或结束。必查项不再让模型重排。答案来自工具摘要。没有批次关联证据时不拼接，部分失败保留成功结果，“继续”只提议余项，重新确认。规划和执行各自有 24 秒调查预算，模型单次至多 8 秒，不强制中断已运行的同步工具。
 - 每次 HTTP 请求有独立查询 Trace。确认和原计划以 planned_from 关联。模型、工具、用量和降级可在 /ops 核对。查询编号与信控决策 trace_id 分开保存。
 
 ## 交互协议
@@ -64,7 +64,7 @@ export AITC_OPS_QWEN_TOKEN
 1. 进程内 Agent 通过 ToolRegistry 的九项诊断工具调用 DataQueryTools、观测和诊断查询。运行缓存、DataHub 与 ResultWarehouse 只在持有对象的进程有效。历史证据依赖本机可见归档。
 2. MCP Server 向外暴露已注册的工具。单独启动 MCP 进程无法据此读到主进程的实时结果仓。
 3. agents/ops_backend.py 保留进程内 ToolRegistry。外部适配器须使用同一主体的 scope() 和 invoke_scoped(name, arguments, expected_scope=...)。缺目录或修订时拒绝调查，权限变化需重新确认。只接收 ToolResponse 业务数据与摘要，不信任后端会话元数据。详见[装配与授权边界](ops_services_evaluation.md#面向独立部署)。
-4. 独立部署优先由 Core 的授权 MCP Server 在本进程查实时仓与缓存。见[三服务边界、专家接口与统一评测](ops_services_evaluation.md)。历史日志可由 Core 读，或使用版本一致的只读快照。还需同步授权、路口目录与契约版本，验证超时、重试、撤权和远端故障。本次未实现远程传输、多用户账号授权和多实例恢复。
+4. 独立部署优先由 Core 的授权 MCP Server 在本进程查实时仓与缓存。见[三服务边界、专家接口与统一评测](ops_services_evaluation.md)。历史日志可由 Core 读，或使用版本一致的只读快照。还需同步授权、路口目录与契约版本，验证超时、重试、撤权和远端故障。已有[单口回环试点](ops_mcp_pilot.md)，范围限于 `query_latest_plan`。通用跨主机传输、多用户账号授权和多实例恢复尚未开放。
 
 ## 验证
 
