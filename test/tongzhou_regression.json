@@ -1,5 +1,5 @@
 {"schema": 1, "seed_sha256": "8c5f081d392b32ad6eea1e8a264f1d7a804590166f925be49f487a1cf3e3f9c0",
- "review": {"ids": ["CFG01", "CFG02", "CFG03", "CFG04", "CFG05", "CTL02", "CTL03", "CTL04", "LRN03", "OPS02", "OPS03", "QA03", "REG01", "REG02", "REG04", "REG06", "TIM03"], "reason": "新增逐方法控制门禁，原反例文字与必测项不变，按子项列明待补的隔离、历史或现场依据。", "base": "a85d014e8f37d32f308fe889fc67dd91b20759b3"},
+ "review": {"ids": ["REG02", "REG04"], "reason": "REG04.04 原例保留。新增 REG04.09 四条冲突路径含各自重启并实收，复用 REG02.06 旧口设备保护。经审查和实测通过方可合入并关闭此隔离缺口。", "base": "5ca1347c19268d4494aef8b980c805e77bded776"},
  "scenarios": {
 
   "REG01": {
@@ -54,8 +54,8 @@
     "title": "检测器冲突、换绑与缓存",
     "expected": "检测器归属唯一，保留原有合法路由。候选冲突不能由编号顺序裁决。换绑清旧车流、排队、溢出、最近经验和过期许可，保留邻口。",
     "counterexample": "两个新口争同一设备，交换编号、冷启动、热增与重启都得出相同归属结论。仅换实例范围且沿用同一 cross_info 对象再验。新口不抢已确认的老口设备。",
-    "needs": {"REG04.04": {"isolated": "两新口争用同一设备时对比冷启、热增和重启的最终归属。"}},
     "required": {
+      "REG04.09": {"test": "test/test_instance_binding.py:InstanceBindingTests.test_detector_conflict_both_orders_and_restart", "kind": "isolated_tcp", "count": 4, "subtests": {"cold_9900851": 1, "hot_9900851": 1, "cold_9900852": 1, "hot_9900852": 1}},
       "REG04.08": {"test": "test/test_instance_binding.py:InstanceBindingTests.test_online_bootstrap_auto_dual_road_loopback_restart_and_regrant", "kind": "isolated_tcp"},
       "REG04.06": {"test": "test/test_platform_lifecycle.py:PlatformLifecycleTests.test_real_core_same_pid", "kind": "isolated_tcp", "subtests": {"rows": 1, "dedicated_source_rows": 1}},
       "REG04.07": {"test": "test/test_publication_history.py:PublicationHistoryTests.test_restart_rollback_and_damage", "kind": "synthetic"},

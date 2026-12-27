@@ -12,7 +12,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class InstanceBindingTests(TestCase):
-    def test_online_bootstrap_auto_dual_road_loopback_restart_and_regrant(self):
+    def _processes(self, modes, *roads):
         from app import config_store as store
         with TemporaryDirectory() as temp:
             root = Path(temp).resolve()
@@ -35,11 +35,20 @@ class InstanceBindingTests(TestCase):
                 AITC_EXPERIENCE_MANIFEST=str(root / "manifest.json"),
                 AITC_FLOW_ALLOCATOR_SHADOW_LOG_DIR=str(root / "shadow"),
             )
-            for mode in ("install", "restart"):
-                result = subprocess.run([sys.executable, "-B", "-m", "test.test_instance_binding", mode],
+            for mode in modes:
+                result = subprocess.run([sys.executable, "-B", "-m", "test.test_instance_binding", mode, *roads],
                                         env=env, cwd=ROOT, text=True, capture_output=True, timeout=120)
                 self.assertEqual(result.returncode, 0, (result.stdout + result.stderr)[-3200:])
                 self.assertIn(mode + " verified", result.stdout)
+
+    def test_online_bootstrap_auto_dual_road_loopback_restart_and_regrant(self):
+        self._processes(("install", "restart"))
+
+    def test_detector_conflict_both_orders_and_restart(self):
+        for first, second in (("9900851", "9900852"), ("9900852", "9900851")):
+            for mode in ("cold", "hot"):
+                with self.subTest(guard=f"{mode}_{first}"):
+                    self._processes((mode, "restore_collision"), first, second)
 
     def test_explicit_and_unknown_scopes_cannot_acquire_auto_policy(self):
         from runtime.registration import RoadAdmission, _own_adjustable
@@ -85,6 +94,43 @@ class InstanceBindingTests(TestCase):
             self.assertFalse(eligible())
 
 
+def _collision(t, fixture, mode, first, second):
+    from test.test_platform_lifecycle import _assert_rejected
+
+    both = {first, second}
+    app, now = t.app, fixture.NOW
+    camera = fixture.CAMERAS[first]["L"]
+    if mode in ("cold", "hot"):
+        for road in (fixture.LEGACY, fixture.STARTUP, first):
+            fixture._post(app, road)
+        if mode == "hot":
+            fixture._sync(app)
+            t._batch(now - 2, excluded={second})
+            t.assertEqual(t.manager.active.registry.detector_routes[int(camera)][0], first)
+        with patch.dict(fixture.CAMERAS[second], L=camera):
+            fixture._post(app, second)
+        if mode == "hot":
+            _assert_rejected(app, t.published[first], t.batch)
+        else:
+            fixture._sync(app)
+    t._batch(now - 1, excluded=both)
+    view = t.manager.active
+    for road in both:
+        t.assertIn("detector_conflict", view.issues[road])
+    t.assertTrue(both.isdisjoint(view.epochs))
+    t.assertNotIn(int(camera), view.registry.detector_routes)
+    with t.manager.dispatch_scope():
+        t.assertTrue(both.isdisjoint(fixture.get_platform_scope().dynamic_ids))
+    t.assertTrue({fixture.LEGACY, fixture.STARTUP, fixture.HAIDIAN} <= set(t.receipt["ids"]))
+    if mode == "restore_collision":
+        fixture._post(app, second)
+        t._batch(now)
+        t.assertTrue(both <= set(t.receipt["ids"]))
+        for road in both:
+            device = int(fixture.CAMERAS[road]["L"])
+            t.assertEqual(t.manager.active.registry.detector_routes[device][0], road)
+
+
 def _driver(app):
     from app import config_store, paths
     from lib.data_ANS import experience_runtime as learning
@@ -120,6 +166,8 @@ def _driver(app):
     app.http_server.port = 0
     app.http_server.start()
     with tcp_channel(app) as t.client:
+        if len(sys.argv) == 4:
+            return _collision(t, fixture, *sys.argv[1:])
         if sys.argv[1] == "install":
             t.assertEqual(publication["revision"], 1)
             for road in fixture.ROADS:
