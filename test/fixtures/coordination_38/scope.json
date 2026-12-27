@@ -1,0 +1,11 @@
+{
+  "region_id": "synthetic-region",
+  "config_version": "demo-v1",
+  "members": [
+    "A",
+    "B",
+    "C"
+  ],
+  "max_feedback_age_seconds": 30,
+  "enabled": true
+}

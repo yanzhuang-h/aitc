@@ -1,0 +1,22 @@
+{
+  "normal": {
+    "green_wave_reason": "green_band_found",
+    "region_reason": "storage_aware_adjustment",
+    "joint_choice": "retain_original_path"
+  },
+  "missing_b": {
+    "green_wave_reason": "feedback_missing",
+    "region_reason": "feedback_missing",
+    "joint_choice": "retain_original_path"
+  },
+  "expired": {
+    "green_wave_reason": "green_band_found",
+    "region_reason": "link_inputs_expired",
+    "joint_choice": "compare_green_wave"
+  },
+  "conflict": {
+    "green_wave_reason": "green_band_found",
+    "region_reason": "storage_constraint_conflict",
+    "joint_choice": "compare_green_wave"
+  }
+}
