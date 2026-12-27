@@ -9,7 +9,7 @@ from typing import Any
 
 from app.core.models import DecisionResult
 from lib.platform_timetable import leading_zero, skips_leading_stage
-from lib.road_groups import TONGZHOU
+from lib.intersection_strategy import permits_leading_zero
 
 
 def format_result(
@@ -23,7 +23,7 @@ def format_result(
 ) -> dict[str, Any]:
     """将已确认的方案号及阶段绿时转换为既有报文。"""
     skip_first = False
-    if result_to_send[0] == 0 and intersection_id in TONGZHOU:
+    if result_to_send[0] == 0 and permits_leading_zero(intersection_id):
         # 生产按本批许可保留阶段位置。跨时段失效由发布和发送重验处理，不能在此截断。
         if flow_permission is not None:
             slot = flow_permission.get("platform_schedule")

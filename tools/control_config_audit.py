@@ -370,9 +370,9 @@ def audit(root=ROOT, *, roads=None, group="all", environ=None):
         if not isinstance(states, dict) or not states:
             issue(rid, "missing_road_info", "缺少可用的 road_info 方案", severity="error" if rid in platform_roads else "warning")
             continue
-        default_program = str(overrides.get(rid, 1))
-        if rid in platform_roads and default_program not in states:
-            issue(rid, "missing_default_program", f"平台配时默认方案{default_program}不存在", severity="error")
+        default_program = str(overrides[rid]) if rid in overrides else None
+        if rid in platform_roads and default_program is not None and default_program not in states:
+            issue(rid, "missing_default_program", f"旧默认方案{default_program}不在本地表，须按当期调度与人工规则核对", severity="warning")
         elif rid in overrides and str(overrides[rid]) not in states:
             issue(rid, "invalid_program_override", f"对外方案号覆盖 {overrides[rid]} 不在已配置方案中", severity="error")
         coverage, patterns = set(), []

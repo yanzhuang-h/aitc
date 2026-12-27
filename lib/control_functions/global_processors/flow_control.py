@@ -12,7 +12,7 @@ from .fine_turn import fine_turn_plan
 from .phase_demand import adjust_phase_service
 from lib.data_ANS.phase_definitions import PHASE_DIRECTION_MAP
 from lib.road_groups import road_group
-from lib.intersection_strategy import uses_platform_phase_timing, program_id_override
+from lib.intersection_strategy import requires_schedule, uses_platform_phase_timing, program_id_override
 from lib.control_functions.global_processors.phase_adapter import (
     allocate_phase_budget, allocate_phase_times, complete_phase_cycle, matching_phase_offsets,
     phase_bounds, phase_flow_evidence, project_observed_green,
@@ -205,6 +205,9 @@ def _process_platform_intersection(cross_id, current_plan, road_config, hour,
     try:
         if schedule:
             default_state = schedule["program"]
+        elif requires_schedule(cross_id):
+            # 找不到合法时段时只能匹配独立的人工指定，不能猜方案或使用旧小时表。
+            default_state = None
         elif observed_until is not None and road_group(cross_id) == "tongzhou":
             # 通州重编方案号后，旧默认号可能已失效。先匹配人工规则，再校验选中方案和观测覆盖。
             default_state = str(program_id_override(cross_id))
@@ -217,19 +220,30 @@ def _process_platform_intersection(cross_id, current_plan, road_config, hour,
                 default_state = adaptive
         report["computed_state"] = default_state
         state = str(forced_state_selector(str(cross_id), default_state))
+        if default_state is None and state not in road_config:
+            report.update(timing_source="withheld", flow_dispatch={
+                "mode": "withheld", "reason": "no_selected_schedule", "program": None,
+            })
+            return None, report
         report["state"] = state
         if state not in road_config:
             raise ValueError(f"selected platform program {state} is missing")
         schedule = schedule_for_program(schedule, state)
         static = static_programs.get(state)
-        if observed_until is not None:
-            permission = flow_dispatch_permission(state, road_config[state], observed_until, decision_timestamp,
-                                                  schedule=schedule, static=static)
+        reference_only = requires_schedule(cross_id)
+        if observed_until is not None or reference_only:
+            manual = reference_only and state != default_state
+            permission = flow_dispatch_permission(
+                state, road_config[state], {} if manual else observed_until or {}, decision_timestamp,
+                schedule=schedule, static=static,
+            )
+            if manual and permission.get("period", {}).get("mode") != "reference":
+                permission.update(mode="withheld", reason="no_independent_fixed_reference")
             report["flow_dispatch"] = permission
             if permission["mode"] == "withheld":
                 report["timing_source"] = "withheld"
                 return None, report
-            if uses_fine_turn(str(cross_id)) and schedule and schedule["program"] == state:
+            if not reference_only and uses_fine_turn(str(cross_id)) and schedule and schedule["program"] == state:
                 try:
                     fine = fine_turn_plan(road_config[state], static, permission, current_plan,
                                           flow_evidence, observed_until, decision_timestamp,
@@ -303,7 +317,7 @@ def _process_platform_intersection(cross_id, current_plan, road_config, hour,
         return plan, report
     except Exception as exc:
         report["error"] = f"{type(exc).__name__}: {exc}"
-        if observed_until is not None and "flow_dispatch" not in report:
+        if requires_schedule(cross_id) or (observed_until is not None and "flow_dispatch" not in report):
             report.update(timing_source="withheld", flow_dispatch={
                 "mode": "withheld", "reason": "flow_program_not_verified", "program": report["state"],
             })
@@ -337,14 +351,18 @@ def process_flow_intersection(cross_id, current_plan, road_config, hour,
                               forced_state_selector, schedule_loader, *, cold_start_phase_plan=None,
                               flow_evidence=None, decision_timestamp=None, observed_until=None,
                               allow_phase_adjustment=True, static_programs=None, resolved_timetable=None,
-                              history_context=None):
+                              history_context=None, timetable_audit=None):
     original = list(current_plan)
     platform = uses_platform_phase_timing(cross_id)
     if platform:
         static_programs = static_programs or {}
+        if timetable_audit is None:
+            timetable_audit = {}
         road_config, schedule = resolved_timetable or resolve_timetable(
-            cross_id, road_config, decision_timestamp, static_programs,
+            cross_id, road_config, decision_timestamp, static_programs, audit=timetable_audit,
         )
+        if requires_schedule(cross_id):
+            allow_phase_adjustment = False
         plan, report = _process_platform_intersection(
             cross_id, current_plan, road_config, hour, forced_state_selector, schedule_loader,
             cold_start_phase_plan, flow_evidence, decision_timestamp, observed_until, schedule, static_programs,
@@ -407,6 +425,12 @@ def process_flow_intersection(cross_id, current_plan, road_config, hour,
     report["is_final"] = False
     if platform:
         report["batch_id"] = decision_batch_id.get()
+        report["timetable"] = timetable_audit
+        permit = report.get("flow_dispatch")
+        if permit and timetable_audit.get("manual_program") is not None:
+            permit["manual_program"] = timetable_audit["manual_program"]
+        if requires_schedule(cross_id) and permit and permit["mode"] == "withheld" and not schedule:
+            permit["reason"] = timetable_audit.get("issue", "no_selected_schedule")
         state_config = road_config.get(str(report["state"]), {}) if isinstance(road_config, dict) else {}
         if not isinstance(state_config, dict):
             state_config = {}

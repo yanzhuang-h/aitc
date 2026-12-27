@@ -4,7 +4,7 @@ import os
 import random
 import numpy as np
 
-from lib.intersection_strategy import uses_platform_phase_timing, program_id_override
+from lib.intersection_strategy import requires_schedule, uses_platform_phase_timing, program_id_override
 
 
 def generate_rl_report(road_id, base_schedule, num_proposals=100, output_dir="output_reports"):
@@ -78,6 +78,8 @@ from chinese_calendar import is_workday
 import random
 
 def Get_time_map(Cross_id):
+    if requires_schedule(Cross_id):
+        return {}
     today = date.today()
     if is_workday(today):
         time_path = 'time_schedule/schedule_json/Time_schedule_' + str(Cross_id) + '.json'

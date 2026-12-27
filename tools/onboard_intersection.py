@@ -1,4 +1,4 @@
-"""校验 cross_info 和 road_info，为新路口写入一条平台方案登记。"""
+"""预检平台路口。旧式登记仅在明确给出默认号时写入。"""
 
 from __future__ import annotations
 
@@ -46,16 +46,15 @@ def _validate_programs(cross_entries, road_info, overrides, program_id):
         programs = road_info.get(cross_id)
         if not isinstance(programs, dict) or not programs:
             raise ValueError(f"road_info.json 中缺少路口 {cross_id} 的方案")
-        existing = overrides.get(cross_id, min(programs))
+        existing = overrides.get(cross_id)
         if isinstance(existing, dict):
-            existing = existing["program_id"]
+            existing = existing.get("program_id")
         default = program_id if program_id is not None else existing
-        try:
-            default = int(default)
-        except (TypeError, ValueError) as error:
-            raise ValueError(f"路口 {cross_id} 默认方案号 {default!r} 无效") from error
-        if str(default) not in programs:
-            raise ValueError(f"路口 {cross_id} 默认方案 {default} 不在 road_info 中")
+        if default is not None:
+            if type(default) is not int or default < 0:
+                raise ValueError(f"路口 {cross_id} 默认方案号 {default!r} 无效")
+            if str(default) not in programs:
+                raise ValueError(f"路口 {cross_id} 默认方案 {default} 不在 road_info 中")
 
         signatures = []
         for state, config in programs.items():
@@ -93,7 +92,7 @@ def main(argv=None) -> int:
                         help="兼容旧命令；新路口已使用统一在线入口，不再克隆模板")
     parser.add_argument("--apply", action="store_true", help="写入文件（默认只预览）")
     parser.add_argument("--program-id", type=int,
-                        help="平台默认方案号。省略时沿用已有登记，首次取 road_info 第一个状态键")
+                        help="旧式登记默认方案号。省略时仅预检新口，不推断或写入默认号")
     args = parser.parse_args(argv)
 
     root = Path(args.root).resolve()
@@ -119,10 +118,11 @@ def main(argv=None) -> int:
             active = _load_cross_entries(root / "lib" / "cross_info.json", args.cross)
             if active != cross_entries:
                 raise ValueError("--cross-info 与实际运行的 lib/cross_info.json 不一致，请先同步")
-        prospective = {**registered, **program_ids}
+        prospective = {**registered, **{road: value for road, value in program_ids.items() if value is not None}}
         _, issues = platform_additions(
             prospective, runtime["intersection_list"], {**crosses, **cross_entries},
             road_info, runtime["location_to_intersection_lambda"], runtime["aibi_to_xinkongji"],
+            platform_ids=prospective.keys() | program_ids.keys(),
         )
         if issues:
             raise ValueError("；".join(f"路口 {road} {problem}" for road, problem in issues.items()))
@@ -133,6 +133,9 @@ def main(argv=None) -> int:
         print(f"[核对] {warning}")
     updated = dict(overrides)
     for road, program in sorted(program_ids.items()):
+        if program is None:
+            print(f"[预检] {road} 未指定旧默认号，保持原件。实际接管还需可信授权与有效调度")
+            continue
         entry = updated.get(road)
         updated[road] = {**(entry if isinstance(entry, dict) else {}), "program_id": program}
         print(f"[登记] {road} 默认方案 {program}")

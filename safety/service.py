@@ -15,7 +15,7 @@ from pydantic import ValidationError
 from control.adapters import signal_plan_from_legacy, signal_plan_to_legacy
 from infra.logging import decision_batch_id
 from lib.platform_timetable import skips_leading_stage
-from lib.intersection_strategy import resolve_output_program_id
+from lib.intersection_strategy import requires_schedule, resolve_output_program_id
 from .coverage import bounds_check
 from .schemas import PlanSafetyResult
 
@@ -120,7 +120,10 @@ class ControlSafetyEngine:
             result, legacy_report, corrections = self._prepare(road, raw_plan, config, configured_roads)
             source, reason = None, None
             invalid = result.status == "invalid"
-            empty_with_program = result.status == "no_action" and resolve_output_program_id(road, None) is not None
+            scheduled = requires_schedule(road)
+            empty_with_program = result.status == "no_action" and (
+                scheduled or resolve_output_program_id(road, None) is not None
+            )
             if invalid or empty_with_program:
                 reason = list(result.issues) or ["empty_phase_plan"]
                 if invalid:
@@ -129,7 +132,7 @@ class ControlSafetyEngine:
                     # 沿用旧候选可回退到 partial 的兼容策略。
                     if fallback.status in {"valid", "partial"}:
                         result, legacy_report, corrections, source = fallback, report, changes, "baseline_candidate"
-                if source is None and self.fallback_loader is not None:
+                if source is None and self.fallback_loader is not None and not scheduled:
                     timetable = self.fallback_loader(road, now)
                     fallback, report, changes = self._prepare(road, timetable, config, configured_roads)
                     if fallback.status in {"valid", "partial"}:

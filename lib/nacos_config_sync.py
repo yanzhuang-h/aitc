@@ -378,9 +378,16 @@ class NacosControllerTimetableSync(NacosConfigSync):
         self.data_id = "crossPlanConfig.json"
         self.schedule_id = "crossScheduleConfig.json"
         self.config_name = "controller-timetable"
+        from contextlib import nullcontext
         self.thread_name = "nacos-controller-timetable-sync"
+        self.platform_scope = nullcontext
 
     def sync_once(self):
+        with self.platform_scope():
+            return self._sync_once()
+
+    def _sync_once(self):
+        from lib.intersection_strategy import timetable_policy
         from lib.platform_timetable import compile_timetable
 
         previous = self._baseline()
@@ -389,10 +396,10 @@ class NacosControllerTimetableSync(NacosConfigSync):
         if not all(isinstance(content, str) for content in contents):
             raise ValueError("controller plan or schedule content missing")
         revisions = [hashlib.sha256(content.encode()).hexdigest() for content in contents]
-        revision = self._revision(revisions)
+        revision = self._revision([revisions, timetable_policy()])
         files = {CONTROLLER: self.path}
         if self._unchanged(previous, revision, files) or (
-            not _shared() and revisions == self._remote_md5 and os.path.exists(self.path)
+            not _shared() and revision == self._remote_md5 and os.path.exists(self.path)
         ):
             return False
         # 两个独立 Data ID 没有共同版本号。复读第一张，避免跨越它的一次更新。
@@ -402,11 +409,11 @@ class NacosControllerTimetableSync(NacosConfigSync):
         snapshot.update(namespace=self.namespace, group=self.group,
                         revisions=dict(zip((self.data_id, self.schedule_id), revisions)))
         # 个别坏槽位照旧留空并记录 issues。整份不可用时保留上次快照。
-        if _shared() and not any(snapshot["roads"].values()):
+        if not any(snapshot["roads"].values()):
             raise ValueError("controller timetable has no usable periods")
         self._publish(previous, revision, files, lambda: write_json_object(self.path, snapshot),
                       {CONTROLLER: snapshot})
-        self._remote_md5 = revisions
+        self._remote_md5 = revision
         LOGGER.info("Controller timetable synchronized: roads=%s usable_periods=%s issues=%s",
                     len(snapshot["roads"]), sum(map(len, snapshot["roads"].values())), snapshot["issues"])
         return True

@@ -13,7 +13,8 @@ from pathlib import Path
 from app.paths import INTERSECTION_RESULT_CONFIG_PATH as INTERSECTION_CONFIG_PATH
 from lib.control_functions.global_processors.phase_adapter import phase_bounds
 from lib.control_functions.global_processors.phase_demand import phase_service_baseline
-from lib.platform_timetable import skips_leading_stage, resolve_timetable, schedule_for_program
+from lib.platform_timetable import beijing_time, skips_leading_stage, resolve_timetable, schedule_for_program
+from lib.road_state import get_forced_state
 from lib.controller_timetable import (
     reference_period_at,
     controller_period_at, effective_period_bounds, limit_period_total, traffic_period_at,
@@ -22,7 +23,7 @@ from lib.controller_timetable import (
 from lib.cross_info_functions import CROSS_INFO_PATH
 from lib.data_ANS.experience_reader import load_json_cached
 from lib.data_ANS.platform_phase_semantics import canonical_program, canonical_programs
-from lib.intersection_strategy import uses_platform_phase_timing
+from lib.intersection_strategy import requires_schedule, uses_platform_phase_timing
 from lib.platform_flow_coverage import sensor_layout_digest
 from safety.coverage import bounds_check
 _config_lock = threading.RLock()
@@ -279,6 +280,17 @@ def verify_flow_frame(road, plan, permission, now, *, states=None, static=None):
     schedule = schedule_for_program(schedule, program)
     if schedule != permission.get("platform_schedule"):
         raise ValueError("controller_schedule_changed")
+    # 旧许可没有人工字段也必须重查，期间可能刚出现新的生效规则。
+    selected, rule = get_forced_state(road, program, {road: states}, current_time=beijing_time(now))
+    manual = selected if (rule or {}).get("forced") else None
+    if manual != permission.get("manual_program") or (manual is not None and manual != program):
+        raise ValueError("manual_program_changed")
+    if requires_schedule(road):
+        if permission["mode"] not in ("reference", "configured"):
+            raise ValueError("unapproved_adaptive_program")
+        if not schedule or program != schedule["program"]:
+            if manual != program or permission.get("period", {}).get("mode") != "reference":
+                raise ValueError("no_independent_fixed_reference")
     phases, lows, highs = phase_bounds(state)
     greens = [s["duration"] for s in plan["phase"]]
     if any(type(green) not in (int, float) or not math.isfinite(green) for green in greens):
@@ -380,6 +392,8 @@ class PeriodDispatchGuard:
         except (KeyError, TypeError):
             return None
         checked_flow = self._flow_permission is not None and uses_platform_phase_timing(road)
+        if requires_schedule(road) and not checked_flow:
+            return None
         if not stages and program == "0" and not checked_flow:
             return payload
         identity = batch_id or payload.get("AITC_PLAN_SHA256")
