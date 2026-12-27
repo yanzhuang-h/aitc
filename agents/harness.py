@@ -62,6 +62,7 @@ class AgentHarness:
         ops_roads=None,
         ops_backend=None,
         ops_gateway=None,
+        ops_fallback=True,
         ops_review=None,
     ) -> None:
         self.traffic_handlers = TrafficHandlers(signal_timing_tool, green_wave_service)
@@ -83,7 +84,7 @@ class AgentHarness:
 
         gateway = ops_gateway if ops_gateway is not None else getattr(qwen_tool_router_agent, "model_gateway", None)
         self.ops_agent = OpsAgent(
-            gateway, backup_gateway() if gateway is not None and gateway.enabled else None,
+            gateway, backup_gateway() if ops_fallback and gateway is not None and gateway.enabled else None,
             query_service=query_service,
             planning=ops_planning, roads=ops_roads, ops_backend=ops_backend, review=ops_review,
         )
