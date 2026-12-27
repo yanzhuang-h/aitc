@@ -1621,6 +1621,7 @@ def coordinate(result_action_map, coordinate_map_set, online_data_map, OverFlow,
 
     result_action_map, floating_value_report = finalize_plan_values(
         result_action_map, road_info=road_info, corridor_batch=corridor_batch,
+        platform_timestamp=decision_timestamp,
     )
     print(f"floating value report:{json.dumps(floating_value_report, ensure_ascii=False)}")
 
@@ -1666,6 +1667,13 @@ def coordinate(result_action_map, coordinate_map_set, online_data_map, OverFlow,
             "baseline_greens": list(period["phase_times"]),
             "baseline_valid_until": permit["valid_until"],
         }
+    # 只给实际受人工调整的路口绑定当批证据，其他路口许可结构不变。
+    for change in floating_value_report.get("modifications", ()):
+        if change.get("floating_effective"):
+            context = coordinate_map_set.get(change["intersection_id"])
+            permit = context.get("flow_dispatch") if isinstance(context, dict) else None
+            if isinstance(permit, dict) and permit.get("mode") != "withheld":
+                permit["floating_rule"] = change["floating_rule"]
     return result_action_map
 
 

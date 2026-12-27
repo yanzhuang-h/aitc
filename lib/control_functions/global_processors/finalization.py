@@ -2,7 +2,7 @@
 import json
 import logging
 from infra.logging import decision_batch_id
-from lib.floating_value import apply_floating_value
+from lib.floating_value import _apply_batch_floating_value, apply_floating_value
 from lib.instance_roads import road_group
 from lib.intersection_strategy import uses_platform_phase_timing
 from .phase_adapter import phase_bounds, complete_phase_cycle
@@ -10,15 +10,22 @@ from .phase_adapter import phase_bounds, complete_phase_cycle
 LOGGER = logging.getLogger("FlowControl")
 
 
-def finalize_plan_values(result_action_map, *, road_info=None, corridor_batch=None):
+def finalize_plan_values(result_action_map, *, road_info=None, corridor_batch=None, platform_timestamp=None):
     """Preserve integer conversion followed by floating-value application."""
     for plan in result_action_map.values():
         for index in range(len(plan)):
             plan[index] = int(plan[index])
     before_floating = {str(road): list(plan) for road, plan in result_action_map.items()
                        if uses_platform_phase_timing(road)}
-    result_action_map, report = apply_floating_value(result_action_map, return_report=True)
+    if platform_timestamp is None:
+        result_action_map, report = apply_floating_value(result_action_map, return_report=True)
+    else:
+        result_action_map, report = _apply_batch_floating_value(
+            result_action_map, platform_timestamp, return_report=True,
+        )
     if road_info is not None:
+        changes = {str(c["intersection_id"]): c for c in report.get("modifications", ())
+                   if "floating_rule" in c}
         for cross_id, plan in result_action_map.items():
             if not uses_platform_phase_timing(cross_id):
                 continue
@@ -26,6 +33,10 @@ def finalize_plan_values(result_action_map, *, road_info=None, corridor_batch=No
             config = road_info[str(cross_id)][str(plan[9])]
             phases, lows, highs = phase_bounds(config)
             times, audit = complete_phase_cycle(plan[:len(phases)], lows, highs)
+            change = changes.get(str(cross_id))
+            if change is not None:
+                before, _ = complete_phase_cycle(change["before"][:len(phases)], lows, highs)
+                change["floating_effective"] = before != times
             plan[:8] = times + [0] * (8-len(times))
             record = {
                 "cross_id": str(cross_id), "road_group": road_group(cross_id),

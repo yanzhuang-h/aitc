@@ -15,6 +15,7 @@ from lib.control_functions.global_processors.phase_adapter import phase_bounds
 from lib.control_functions.global_processors.phase_demand import phase_service_baseline
 from lib.platform_timetable import beijing_time, skips_leading_stage, resolve_timetable, schedule_for_program
 from lib.road_state import get_forced_state
+from lib.floating_value import current_floating_rule, floating_changes_greens
 from lib.controller_timetable import (
     reference_period_at,
     controller_period_at, effective_period_bounds, limit_period_total, traffic_period_at,
@@ -275,6 +276,31 @@ class PhaseServiceExpired(ValueError):
     """本批微调过期；同批原方案仍须独立验证。"""
 
 
+def verify_floating_frame(road, plan, permission, now, *, bounds=None):
+    """复核人工规则本身；同一方案号不能证明同一时段的人工授权。"""
+    program = permission["program"]
+    latest = current_floating_rule(road, program, now)
+    expected = permission.get("floating_rule")
+    if expected is not None:
+        if expected != latest:
+            raise ValueError("floating_value_changed")
+        return
+    if latest is None or not any(latest["offsets"]):
+        return
+    greens = [s["duration"] for s in plan["phase"]]
+    if permission["mode"] == "phase_service" and permission.get("baseline_mode") == "observed_flow":
+        # 原计算先对基准施加人工浮动，基准没有变化才恢复观测微调。
+        greens = permission["baseline_greens"]
+    if bounds is None:
+        states, _ = resolve_timetable(road, _load_road_info_config(raw=True).get(road, {}), now,
+                                      get_intersection_result_config().get(road, {}))
+        _, lows, highs = phase_bounds(states[program])
+    else:
+        lows, highs = bounds
+    if floating_changes_greens(greens, latest["offsets"], lows, highs):
+        raise ValueError("floating_value_changed")
+
+
 def verify_flow_frame(road, plan, permission, now, *, states=None, static=None):
     """核对实际报文、当前有效时段和本批的进口观测依据。失败仅拦截该路口。"""
     if not permission or permission["mode"] == "withheld":
@@ -314,6 +340,7 @@ def verify_flow_frame(road, plan, permission, now, *, states=None, static=None):
         raise ValueError("invalid_flow_green")
     if phases != permission["phases"] or len(greens) != len(phases):
         raise ValueError("flow_dispatch_phases_changed")
+    verify_floating_frame(road, plan, permission, now, bounds=(lows, highs))
     if permission["mode"] in ("observed_flow", "phase_service", "configured"):
         if permission["mode"] == "phase_service":
             period = reference_period_at(state, len(phases), now, program, schedule, static=static)

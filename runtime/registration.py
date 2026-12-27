@@ -14,10 +14,11 @@ from app.config_store import file_signature, read_lock
 from lib import cross_info_functions
 from lib.data_ANS.experience_reader import load_json_cached
 from lib.fine_turn_reference import reference_signature
+from lib.floating_value import TIME_SLOT_MINUTES
 from lib.intersection_strategy import platform_scope
 from lib.platform_registration import build_registry, platform_detectors, RoadRegistry
 from lib.platform_timetable import match_timetable_slot, timetable_periods
-from phase_check import get_intersection_result_config
+from phase_check import get_intersection_result_config, verify_floating_frame
 
 
 def road_fingerprint(road, cross, programs, timetable, static):
@@ -166,26 +167,50 @@ class RoadAdmission:
 
     def before_send(self, payload, batch_id):
         """序列化结束后再次核对活动批次。被移除的纯参考也没有复发资格。"""
-        road = str(payload.get("additional", {}).get("tlLogic", {}).get("id"))
-        with self._commit:
-            candidate = self._candidate
-            if road in self._denied:
-                return False
-            if candidate is None or road in self._static:
-                return True
-            now = time.time()
-            permission = self._warehouse.flow_permission(road, batch_id)
-            if not permission or not self.permits(road, now):
-                return False
-            expiry = permission.get("valid_until")
-            if expiry is None or now < expiry:
-                return True
-            # select_flow_frame 已复核并可能换成同批原参考，微调到期不等于参考到期。
-            if permission.get("mode") not in ("phase_service", "configured"):
-                return False
-            greens = [p["duration"] for p in payload["additional"]["tlLogic"]["phase"]]
-            limit = permission["baseline_valid_until"]
-            return greens == permission["baseline_greens"] and (limit is None or now < limit)
+        plan = payload.get("additional", {}).get("tlLogic", {})
+        road = str(plan.get("id"))
+        if road in self._static or (self._candidate is None and road not in self.base.platform_ids):
+            return road not in self._denied
+        permission = self._warehouse.flow_permission(road, batch_id)
+        if not permission:
+            return False
+        try:
+            # 先取配置读锁，再取提交锁。受控范围尚未首次发布的存量平台口也须复核。
+            with read_lock(), self.dispatch_scope():
+                # 复核期间若跨十分钟槽，释放提交锁后按新槽重验，避免慢读沿用过期值。
+                slot_seconds = TIME_SLOT_MINUTES * 60
+                for _ in range(2):
+                    checked_at = time.time()
+                    verify_floating_frame(road, plan, permission, checked_at)
+                    with self._commit:
+                        now = time.time()
+                        if checked_at // slot_seconds != now // slot_seconds:
+                            continue
+                        if (self._warehouse.flow_permission(road, batch_id) is not permission
+                                or not self.permits(road, now)):
+                            return False
+                        return self._within_expiry(plan, permission, now)
+                raise ValueError("floating_slot_changed_during_check")
+        except (KeyError, TypeError, ValueError, RuntimeError, OSError, OverflowError) as error:
+            # 校验期间可能已提交新批次。仅使原口原批失效，恢复旧规则也不能复发。
+            with self._commit:
+                if self._warehouse.flow_permission(road, batch_id) is permission:
+                    self._warehouse.withdraw_platform({road})
+            logging.getLogger(__name__).warning(
+                "平台浮动复核拒发 road=%s batch=%s reason=%s", road, batch_id, error)
+            return False
+
+    @staticmethod
+    def _within_expiry(plan, permission, now):
+        expiry = permission.get("valid_until")
+        if expiry is None or now < expiry:
+            return True
+        # select_flow_frame 已复核并可能换成同批原参考，微调到期不等于参考到期。
+        if permission.get("mode") not in ("phase_service", "configured"):
+            return False
+        greens = [p["duration"] for p in plan["phase"]]
+        limit = permission["baseline_valid_until"]
+        return greens == permission["baseline_greens"] and (limit is None or now < limit)
 
     def commit_batch(self, results, permissions, batch_id, traces):
         # 锁顺序固定为授权提交 → 仓库；不在锁内请求远端或等待网络。
