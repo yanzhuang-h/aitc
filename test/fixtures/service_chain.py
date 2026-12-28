@@ -102,11 +102,21 @@ def _items(path):
 
 @contextmanager
 def _core(dst, state):
+    import shutil
+    from app.config_store import FILES, SCHEDULE, validate
     from tools.phase5_probe import TimedLock
 
     state.mkdir()
     steps = state / "cycles"
     steps.mkdir()
+    # 当前目录为空。按安装版本准备独立配置根，旧入口的相对路径不能回落到宿主工作树。
+    config = state / "shared/config"
+    for name in FILES:
+        if (dst / name).is_file():
+            (config / name).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(dst / name, config / name)
+    shutil.copytree(dst / SCHEDULE, config / SCHEDULE)
+    validate(config)
     _supply_table(steps)
     # 不改安装文件，不加 .pth。显式载入与 -m 相同的 CLI 主入口。
     runner = state / "measure.py"
@@ -115,7 +125,8 @@ def _core(dst, state):
     # 与原对照夹具固定相同哈希种子。空白环境只给白名单，-P -s 排除工作目录与用户包。
     env = dict(PATH=os.defpath, LANG="C.UTF-8", HOME=str(state), TZ="Asia/Shanghai", PYTHONHASHSEED="37",
                OPENBLAS_NUM_THREADS="1", OMP_NUM_THREADS="1", AITC_RUN_MODE="replay",
-               AITC_DATA_ROOT=str(state / "shared"), AITC_DRILL_STEP_ROOT=str(steps),
+               AITC_DATA_ROOT=str(state / "shared"), AITC_CONFIG_ROOT=str(config),
+               AITC_DRILL_STEP_ROOT=str(steps),
                AITC_TCP_HOST="127.0.0.1", AITC_HTTP_HOST="127.0.0.1", AITC_HTTP_PORT="18098",
                AITC_TCP_PORT="18099", AITC_PLAN_BRIDGE_ROAD=ROAD, AITC_CORE_READ_KEY=key,
                AITC_DECISION_INTERVAL_SECONDS="0.2", AITC_RESULT_SEND_INTERVAL_SECONDS="0.2",
