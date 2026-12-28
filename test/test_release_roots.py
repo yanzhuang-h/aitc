@@ -6,6 +6,7 @@ import shutil
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
+from textwrap import dedent
 from unittest import TestCase
 from unittest.mock import patch
 
@@ -65,6 +66,38 @@ class ReleaseRootTests(TestCase):
         with self.subTest(guard="legacy"):
             self.probe(self.version, self.version, AITC_DATA_ROOT="")
         self.assertFalse(self.shared.exists())
+
+    def test_replay_child_uses_only_segment_roots(self):
+        from tools import replay_day
+
+        code = self.parent / "private-code"
+        data = self.parent / "segment"
+        config = data / "config"
+        config.mkdir(parents=True)
+        # 复用最小解压副本，仅用探针代替业务任务。代码筛选、子进程和路径解析均走原实现。
+        tools = self.version / "tools"
+        tools.mkdir(exist_ok=True)
+        (tools / "__init__.py").touch()
+        (tools / "replay_day.py").write_text(dedent("""
+            def inspect(job):
+                from pathlib import Path
+                import sys, os
+                from app import paths
+                root, data, config = map(Path, job)
+                assert sys.flags.isolated and Path.cwd() != root
+                assert Path(paths.__file__).resolve().parent == root / 'app'
+                assert paths.PROJECT_ROOT == root and paths.DATA_ROOT == data
+                assert paths.CROSS_INFO_PATH == config / 'lib/cross_info.json'
+                assert paths.EXPERIENCE_POOL_DIR == data / 'experience_pool'
+                assert 'AITC_ROAD_INFO_PATH' not in os.environ
+                assert paths.ROAD_INFO_PATH == config / 'lib/road_info.json'
+        """), encoding="utf-8")
+        with patch.object(replay_day, "ROOT", self.version):
+            replay_day._private_code(code)
+        self.assertFalse((code / ".env").exists())
+        with patch.dict(os.environ, {"AITC_ROAD_INFO_PATH": "/decoy", "PYTHONPATH": str(self.version)}):
+            replay_day._process(code, "inspect", [str(code), str(data), str(config)], self.cwd,
+                                AITC_CONFIG_ROOT=str(config), AITC_DATA_ROOT=str(data))
 
     def test_platform_identity_is_not_silently_dropped(self):
         with patch.dict(os.environ, {}, clear=True), patch.object(upgrade, "running", return_value=None):
