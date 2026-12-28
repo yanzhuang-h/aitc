@@ -82,3 +82,28 @@ class LayoutCompatibilityTests(unittest.TestCase):
                          'torch', 'transformers', 'vllm', 'qwen', 'mcp'}
             assert not forbidden.intersection(sys.modules), forbidden.intersection(sys.modules)
         """), str(ROOT), cwd=None)
+
+    def test_cold_service_imports_from_foreign_cwd(self):
+        # 分开验证入口和实际实现。编译布局的 main 位于包装器之外。
+        probe = dedent("""
+            import importlib, sys, threading
+            from pathlib import Path
+            root, name, attr, *forbidden = sys.argv[1:]
+            sys.path.insert(0, root)
+            threads = threading.enumerate()
+            entry = importlib.import_module(name)
+            impl = importlib.import_module(getattr(entry, attr).__module__)
+            for module in (entry, impl):
+                assert Path(module.__file__).resolve().is_relative_to(root), module.__name__
+            forbidden.extend(('evaluation', 'torch', 'transformers', 'vllm', 'qwen', 'model'))
+            assert not set(forbidden).intersection(sys.modules), set(forbidden).intersection(sys.modules)
+            assert threading.enumerate() == threads
+        """)
+        for role, name, symbol, forbidden in (
+            ("core", "runtime.plan_core", "main", ("agent", "agents", "models", "mcp")),
+            ("binding", "core.mcp.plans", "register_scope", ("agent", "agents", "models", "datahub")),
+            ("agent", "agents.plan_cli", "main", ("datahub", "runtime", "control", "Lambdas", "safety")),
+            ("wire", "contracts.observation", "parameters", ("agent", "agents", "app", "datahub", "runtime")),
+        ):
+            with self.subTest(guard=role):
+                self._python("-I", "-c", probe, str(ROOT), name, symbol, *forbidden, cwd=None)

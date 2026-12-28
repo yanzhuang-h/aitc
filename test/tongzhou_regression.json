@@ -1,5 +1,5 @@
 {"schema": 1, "seed_sha256": "8c5f081d392b32ad6eea1e8a264f1d7a804590166f925be49f487a1cf3e3f9c0",
- "review": {"ids": ["CTL05"], "reason": "隔离编译后单口 MCP 静态 URI 注册失败，改用 SDK 资源对象延迟读取。保留原实仓、授权过期与断连验证，增加换权和撤销。", "base": "ebbbd47562b82211037b6b876331013469727d63"},
+ "review": {"ids": ["QA04"], "reason": "补入口冷启动的实现来源与反向依赖检查。原模块身份、CLI、HTTP 装配和私有安装均保留。", "base": "80883e3b6b6b0aac08dd6ae816eb733108b2b56e"},
  "scenarios": {
 
   "QA04": {
@@ -7,6 +7,7 @@
     "expected": "旧命令可运行，别名在两种加载顺序下共享同一模块。配置与资源定位不依赖工作目录，Agent 纯时间与提示词读取不加载控制和推理服务。",
     "counterexample": "先加载新名再加载旧名造成状态分裂，或切换工作目录后误用当前目录的配置、经验或提示词。",
     "required": {
+      "QA04.10": {"test": "test/test_layout_compatibility.py:LayoutCompatibilityTests.test_cold_service_imports_from_foreign_cwd", "kind": "synthetic", "count": 4, "subtests": {"core": 1, "binding": 1, "agent": 1, "wire": 1}},
       "QA04.08": {"test": "test/test_evaluation_boundaries.py:EvaluationBoundaryTests.test_offline_summary_and_legacy_imports", "kind": "synthetic"},
       "QA04.09": {"test": "test/test_evaluation_boundaries.py:EvaluationBoundaryTests.test_authorized_monitor_needs_no_evaluation_or_fixtures", "kind": "synthetic"},
       "QA04.06": {"test": "test/test_evaluation_cli.py:EvaluationCliTests.test_commands_without_running_cases", "kind": "synthetic", "count": 4, "subtests": {"ops_eval": 1, "eval_ops_agent": 1, "eval_ops_planning": 1, "ops_eval_ci": 1}},
