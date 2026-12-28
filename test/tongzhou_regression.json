@@ -1,5 +1,5 @@
 {"schema": 1, "seed_sha256": "8c5f081d392b32ad6eea1e8a264f1d7a804590166f925be49f487a1cf3e3f9c0",
- "review": {"ids": ["QA03", "OPS01"], "reason": "首个 model 实现纳入编译与交付文件保护，新增服务目录需逐项核对；客户端旧规则和四套 discover 不变。", "base": "90886afe2a31c4109a9518242f91ce04d4958a65"},
+ "review": {"ids": ["QA04", "OPS01"], "reason": "0.6B 源码的旧目录和脚本启动、编译后别名、权重绝对路径及思考片段按同一套离线替身检查。", "base": "0862d533bdeba2719b1c69b5b8d7c9e9d5a042a1"},
  "scenarios": {
 
   "QA04": {
@@ -18,7 +18,7 @@
       "QA04.09": {"test": "test/test_evaluation_boundaries.py:EvaluationBoundaryTests.test_authorized_monitor_needs_no_evaluation_or_fixtures", "kind": "synthetic"},
       "QA04.06": {"test": "test/test_evaluation_cli.py:EvaluationCliTests.test_commands_without_running_cases", "kind": "synthetic", "count": 4, "subtests": {"ops_eval": 1, "eval_ops_agent": 1, "eval_ops_planning": 1, "ops_eval_ci": 1}},
       "QA04.07": {"test": "test/test_evaluation_cli.py:EvaluationCliTests.test_version_local_paths_and_old_bindings", "kind": "synthetic"},
-      "QA04.05": {"test": "test/test_qwen_smoke.py:QwenSmokeTests.test_local_only_entries_and_import_orders", "kind": "synthetic", "count": 5, "subtests": {"old_script": 1, "old_module": 1, "new_module": 1, "old_first": 1, "new_first": 1}},
+      "QA04.05": {"test": "test/test_qwen_smoke.py:QwenSmokeTests.test_local_only_entries_and_import_orders", "kind": "synthetic", "count": 10, "subtests": {"old_script": 1, "old_module": 1, "new_module": 1, "old_first": 1, "new_first": 1, "new_script": 1, "current_script": 1, "current_module": 1, "current_first": 1, "bad_args": 1}},
       "QA04.01": {"test": "test/test_module_name_compatibility.py:ModuleNameCompatibilityTests.test_both_import_orders_share_a_single_module", "kind": "synthetic", "count": 76, "subtests": {"old_first": 38, "new_first": 38}},
       "QA04.02": {"test": "test/test_layout_compatibility.py:LayoutCompatibilityTests.test_public_module_commands", "kind": "synthetic", "count": 5, "subtests": {"plan_core": 1, "plan_cli": 1, "replay": 1, "capture": 1, "safety_audit": 1}},
       "QA04.03": {"test": "test/test_layout_compatibility.py:LayoutCompatibilityTests.test_core_paths_from_foreign_cwd", "kind": "synthetic", "count": 2, "subtests": {"baseline": 1, "shared": 1}},
