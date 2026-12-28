@@ -356,9 +356,12 @@ class Transfer:
         m.capacity(site, 0)
         with _lock(site.target.parent):
             self.files = m.verify(site)
-            self.identity = _fingerprint([vars(site), self.files])
+            binding = vars(site).copy()
+            if site.upgrade == m.NEXT:
+                binding.pop("upgrade")  # 保留既有固定双版本的中断恢复指纹
+            self.identity = _fingerprint([binding, self.files])
             self.env = _settings(site.material / m.OLD / ".env")
-            m.require(_settings(site.material / m.NEXT / ".env") == self.env, "两版环境或 Nacos 不一致")
+            m.require(_settings(site.material / site.upgrade / ".env") == self.env, "两版环境或 Nacos 不一致")
             if action in ("prepare", "check"):
                 return self._prepare(action == "check")
             if action == "switch":
@@ -376,13 +379,13 @@ class Transfer:
             self._load({"running", "recovered", "upgrading"})
             version = Path(self.state["writer"]["cwd"])
             writer = self._observe(version)
-            pending = site.target / m.NEXT
+            pending = site.target / site.upgrade
             if os.path.lexists(pending):
                 m.require(self.state["phase"] == "upgrading", "目标升级版本已存在")
                 m.trusted(pending)
-                pending.rename(Path(tempfile.mkdtemp(dir=self.work)) / m.NEXT)
+                pending.rename(Path(tempfile.mkdtemp(dir=self.work)) / site.upgrade)
             self._save("upgrading")
-            m.install(site, m.NEXT, self.files)
+            m.install(site, site.upgrade, self.files)
             m.require(self._observe(version) == writer, "准备升级时写入者改变")
             self._save("upgrade-ready", writer=writer)
             return dict(phase="upgrade-ready", may_stop=False)

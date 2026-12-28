@@ -173,3 +173,68 @@ class KitImport(TestCase):
         files["offline_wheels/mcp-2.3.0-py3-none-any.whl"] = _wheel("mcp", "2.3.0", "Requires-Dist: bad @ file:///tmp")
         self.publish(m.NEXT, files)
         self.refused()
+
+    def use_repaired_profile(self):
+        # 只模拟构件字节，不执行上传脚本或导入这些占位扩展。真实编译另由映射 root 专项核验。
+        from dataclasses import replace
+        self.site = replace(self.site, upgrade=m.FIX)
+        (self.helper / "instance.json").write_text(json.dumps(asdict(self.site), default=str))
+        files = _files(m.NEXT)
+        files["release-info.json"] = json.dumps(
+            {"version": m.FIX.removeprefix("AITC-V"), "commit": m.FIX_COMMIT}).encode()
+        files["app/run_history.cpython-311-x86_64-linux-gnu.so"] = b"isolated-binary-placeholder"
+        import hashlib
+        self.enterContext(patch.object(m, "_FIX_FILES",
+                                       {k: hashlib.sha256(files[k]).hexdigest() for k in m._FIX_FILES}))
+        self.rows.pop(m.NEXT)
+        return files
+
+    def test_fix_only_uses_the_two_approved_inputs(self):
+        files = self.use_repaired_profile()
+        self.refused()  # 历史清单不能授权修复目标
+        self.publish(m.FIX, files)
+        root = kit.prepare(self.helper)
+        self.assertEqual(set(m.verify(self.site)), {m.OLD, m.FIX})
+        self.assertFalse((root / m.NEXT).exists())
+        (root / m.FIX / "tools/deploy.sh").write_bytes(b"changed")
+        with self.assertRaises(ValueError):
+            m.verify(self.site)
+
+    def test_relabelled_release_or_missing_fix_is_rejected(self):
+        from dataclasses import replace
+        files = self.use_repaired_profile()
+        with self.assertRaises(ValueError):
+            replace(self.site, upgrade=m.FIX + ".other")
+        broken = dict(files)
+        broken.pop("app/run_history.cpython-311-x86_64-linux-gnu.so")
+        self.publish(m.FIX, broken)
+        self.refused()
+        self.publish(m.FIX, dict(files, **{"app/run_history.py": b"pass\n"}))
+        self.refused()
+        self.publish(m.FIX, dict(files, **{"tools/experience_review.py": b"pass\n"}))
+        self.refused()
+        self.publish(m.FIX, dict(files, **{"release-info.json": _files(m.NEXT)["release-info.json"]}))
+        self.refused()
+        self.publish(m.FIX, dict(files, **{"release-info.json": json.dumps(
+            {"version": m.FIX.removeprefix("AITC-V"), "commit": m.COMMITS[m.NEXT]}).encode()}))
+        self.refused()
+        self.publish(m.FIX, files)
+        self.rows[m.FIX]["sha256"] = "0" * 64
+        self.approval.write_text(json.dumps(self.rows))
+        self.refused()
+
+    def test_fix_process_requires_exact_configuration_root(self):
+        from deployment.root_move import check
+        proc = self.helper / "proc"
+        proc.mkdir()
+        version = self.site.target / m.FIX
+        env = {"AITC_DATA_ROOT": "../shared", "AITC_EXPERIENCE_VERSIONS_DIR": "../shared/experience_versions"}
+        observed = proc / "environ"
+        observed.write_bytes(b"")
+        with self.assertRaisesRegex(ValueError, "运行配置根"):
+            check._runtime(proc, version, env, (8088, 65432))
+        observed.write_bytes(b"AITC_CONFIG_ROOT=../someone/config\0")
+        with self.assertRaisesRegex(ValueError, "运行配置根"):
+            check._runtime(proc, version, env, (8088, 65432))
+        observed.write_bytes(b"AITC_CONFIG_ROOT=../shared/config\0")
+        self.assertEqual(check._runtime(proc, version, env, (8088, 65432)), str(self.site.target / "shared"))

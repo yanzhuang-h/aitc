@@ -12,6 +12,15 @@ import subprocess
 
 OLD = "AITC-V3.0.1221.0"
 NEXT = "AITC-V3.0.1228.1"
+# 与 helper 的提交分离。此编号只用于隔离验收，正式版本必须独立核准后精确登记。
+FIX = "AITC-V3.0.9999.71"
+FIX_COMMIT = "95a80f2437fff12f38555bb973714644193ff20d"
+_FIX_FILES = {
+    "tools/deploy.sh": "00ea4e05f33cbf7cf0355d89c02309f40a7d5bc6a07981aa8462bbd0f38ff7db",
+    "tools/deployment_guard.py": "fa5a9d64a7ea637c4b4198e04f5908921d7eb28986c9e3cbd55eea80a4ba9b74",
+    "tools/experience_review.py": "ba5a7bbbc2cd6ef13e830ee6afef3ef98eb75c37f2d1608e9919378daeffd7e3",
+    "tools/daily_export.py": "2e1b5a2135cff6fcfb33948219a726c3ea7b2e7e3d63e51537ba345a8af96ac5",
+}
 RESERVE = OLD + "-recovery"
 COMMITS = {
     OLD: "38ae026599f8bd91b5d458287850893705fc4ee3",
@@ -86,8 +95,14 @@ class Site:
     python: Path
     http: int
     tcp: int
+    upgrade: str = NEXT
+
+    @property
+    def commits(self):
+        return {OLD: COMMITS[OLD], self.upgrade: FIX_COMMIT if self.upgrade == FIX else COMMITS[NEXT]}
 
     def __post_init__(self):
+        require(self.upgrade in (NEXT, FIX), "未核准的目标版本")
         _disjoint([self.source, self.target, self.material, self.python])
         require(self.http != self.tcp and all(type(port) is int and 1 <= port <= 65535
                                              for port in (self.http, self.tcp)), "端口冲突或无效")
@@ -98,7 +113,8 @@ class Site:
         path = folder / "instance.json"
         trusted(path, folder=False)
         args = json.loads(path.read_bytes())
-        require(isinstance(args, dict) and args.keys() == cls.__annotations__.keys(), "缺少已核定实例配置")
+        require(isinstance(args, dict) and args.keys() in (cls.__annotations__.keys(),
+                cls.__annotations__.keys() - {"upgrade"}), "缺少已核定实例配置")
         for name in ("source", "target", "material", "python"):
             args[name] = Path(args[name])
         site = cls(**args)
@@ -129,16 +145,23 @@ def verify(site):
     manifest = site.material / "manifest.json"
     trusted(manifest, folder=False)
     expected = json.loads(manifest.read_bytes())
-    require(isinstance(expected, dict) and expected.keys() == COMMITS.keys(), "材料清单不完整")
-    for name, commit in COMMITS.items():
+    require(isinstance(expected, dict) and expected.keys() == site.commits.keys(), "材料清单不完整")
+    for name, commit in site.commits.items():
         root = site.material / name
         files = inventory(root)
         require(files == expected[name], "交付材料与可信清单不一致")
         required = {"release-info.json", "Server_AITC.py", "tools/deploy.sh", "tools/start.sh",
                     "tools/update_env.sh", "tools/experience_review.py", ".env",
                     "offline_wheels/requirements.txt"}
-        if name == NEXT:
+        if name == site.upgrade:
             required.update({"tools/deployment_guard.py", "tools/config_upgrade.py", "tools/export_daily.sh"})
+        if name == FIX:
+            # 业务版本不能靠改名或替换单个脚本冒充。扩展的完整性依赖独立核准 ZIP 摘要。
+            require(all(files.get(k) == sha for k, sha in _FIX_FILES.items()), "权限修复脚本与核准提交不符")
+            required.update({"tools/daily_export.py", "tools/daily_sources.py", "tools/daily_logs.py"})
+            ext = list((root / "app").glob("run_history*.so"))
+            require(len(ext) == 1 and ext[0].name in ("run_history.so", "run_history.cpython-311-x86_64-linux-gnu.so")
+                    and "app/run_history.py" not in files, "缺少唯一匹配的已编译轮转模块")
         require(required <= files.keys() and any(root.glob("offline_wheels/*.whl")), "随包工具或离线依赖缺失")
         require(json.loads((root / "release-info.json").read_bytes()) ==
                 {"version": name.removeprefix("AITC-V"), "commit": commit}, "版本来源不符")
@@ -152,7 +175,7 @@ def clean_env(site):
 
 def install(site, name, files):
     """仅在最终路径创建私有环境，原 deploy.sh 留给同根正式升级。"""
-    require(name in (*COMMITS, RESERVE), "未知安装版本")
+    require(name in (*site.commits, RESERVE), "未知安装版本")
     original = OLD if name == RESERVE else name
     path = site.target / name
     require(not os.path.lexists(path), "目标版本已存在，禁止覆盖")

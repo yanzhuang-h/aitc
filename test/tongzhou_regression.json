@@ -1,5 +1,5 @@
 {"schema": 1, "seed_sha256": "8c5f081d392b32ad6eea1e8a264f1d7a804590166f925be49f487a1cf3e3f9c0",
- "review": {"ids": ["QA04", "OPS01"], "reason": "0.6B 源码的旧目录和脚本启动、编译后别名、权重绝对路径及思考片段按同一套离线替身检查。", "base": "0862d533bdeba2719b1c69b5b8d7c9e9d5a042a1"},
+ "review": {"ids": ["OPS01"], "reason": "71 号。隔离编号只认 95a80f24 业务提交、受信双包摘要、四项交付脚本与唯一编译轮转入口。原 1228.1 固定对照保留，不混用两套路由。正式版本待独立核准。本 PR 只调整独立 helper 与回归，不合入旧版候选分支。", "base": "54b939285caa7992886434b2e340ad8f555baa77"},
  "scenarios": {
 
   "QA04": {
@@ -498,6 +498,9 @@
     "expected": "shared 与实例隔离，旧版升级保留接口写入、命名空间和已删除配置，异常恢复保持可回退。",
     "counterexample": "预检后平台继续更新、启动中断、迁移后回切、编译包启动。不能重新播种旧平台名单、覆盖用户配置或改运维原命令。",
     "required": {
+      "OPS01.161": {"test": "test/test_root_move_import.py:KitImport.test_fix_only_uses_the_two_approved_inputs", "kind": "synthetic"},
+      "OPS01.162": {"test": "test/test_root_move_import.py:KitImport.test_relabelled_release_or_missing_fix_is_rejected", "kind": "synthetic"},
+      "OPS01.163": {"test": "test/test_root_move_import.py:KitImport.test_fix_process_requires_exact_configuration_root", "kind": "synthetic"},
       "OPS01.160": {"test": "test/test_run_history.py:BootEvidence.test_alias_creation_fails_without_stranding_legacy_hardlink", "kind": "synthetic"},
       "OPS01.156": {"test": "test/test_run_history.py:BootEvidence.test_interrupted_midnight_rotation_preserves_history_and_allows_recheck", "kind": "synthetic"},
       "OPS01.157": {"test": "test/test_daily_export.py:DailyExport.test_new_archive_does_not_depend_on_umask", "kind": "synthetic"},
