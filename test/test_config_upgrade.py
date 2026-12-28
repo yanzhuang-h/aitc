@@ -95,6 +95,105 @@ class UpgradeTests(TestCase):
             upgrade.legacy_copy(self.version, self.shared, old)
         self.assertFalse((self.shared / upgrade.STATE / "legacy.json").exists())
 
+    def test_default_acl_effective_mask_is_checked_before_approval(self):
+        from tools import deployment_guard as guard
+        import struct
+
+        def acl(group, mask, owner=7):
+            entries = [(1, owner), (4, group), (16, mask), (32, 0)]
+            return struct.pack("<I", 2) + b"".join(struct.pack("<HHI", key, mode, 0xffffffff)
+                                                   for key, mode in entries)
+
+        original = os.getxattr
+        old = self.parent / "old"
+        release(old, OLD)
+        self.process.return_value = (10, old, upgrade._env(old))
+        history = self.shared / "config_versions"
+        history.mkdir()
+        for path in (self.parent, self.version, self.shared, history):
+            for value in (acl(7, 7), acl(5, 5, 5)):
+                def get(target, name, **kwargs):
+                    if target == path:
+                        return value
+                    return original(target, name, **kwargs)
+
+                with patch.object(os, "getxattr", side_effect=get):
+                    with self.assertRaisesRegex(ValueError, "默认 ACL"):
+                        guard.check(self.version)
+                    with self.assertRaisesRegex(ValueError, "默认 ACL"):
+                        self.preview()
+                self.assertFalse((self.shared / upgrade.STATE / upgrade.READY).exists())
+                self.assertFalse((history / ".lock").exists())
+                self.assertFalse(self.cfg.exists())
+        with patch.object(os, "getxattr", return_value=acl(7, 5)):
+            self.preview()
+            self.assertIsNotNone(upgrade._prepared(self.version, self.shared))
+            self.process.return_value = None
+            self.switch()
+            guard.check(self.version)
+            self.switch()
+
+    def test_existing_history_objects_require_actual_open_without_mutation(self):
+        from tools import deployment_guard as guard
+        history = self.shared / "config_versions"
+        history.mkdir()
+        old = self.parent / "old"
+        release(old, OLD)
+        self.process.return_value = (10, old, upgrade._env(old))
+        original = os.open
+        for name in (".lock", "events.jsonl"):
+            path = history / name
+            path.touch()
+            before = path.stat()
+
+            def denied(candidate, flags, *args, **kwargs):
+                if Path(candidate) == path:
+                    self.assertEqual(flags & os.O_ACCMODE, os.O_RDWR)
+                    self.assertFalse(flags & (os.O_CREAT | os.O_TRUNC))
+                    raise PermissionError(13, "denied")
+                return original(candidate, flags, *args, **kwargs)
+
+            with patch.object(os, "open", side_effect=denied):
+                with self.assertRaisesRegex(ValueError, "无法打开"):
+                    guard.check(self.version)
+                with self.assertRaisesRegex(ValueError, "无法打开"):
+                    self.preview()
+            self.assertIsNone(upgrade._prepared(self.version, self.shared))
+            self.assertFalse(self.cfg.exists())
+            self.assertEqual((before.st_ino, before.st_ctime_ns), (path.stat().st_ino, path.stat().st_ctime_ns))
+            path.unlink()
+
+    def test_history_lock_change_at_cutover_and_recovery_is_rechecked(self):
+        from tools import deployment_guard as guard
+        history = self.shared / "config_versions"
+        history.mkdir()
+        lock = history / ".lock"
+        old = self.parent / "old"
+        release(old, OLD)
+        self.process.return_value = (10, old, upgrade._env(old))
+        self.preview()
+        self.process.return_value = None
+        self.assertFalse(lock.exists())
+        lock.symlink_to(self.version / ROAD)
+        with self.assertRaisesRegex(ValueError, "链接"):
+            self.switch()
+        self.assertFalse(self.cfg.exists())
+        self.assertTrue(lock.is_symlink())
+        lock.unlink()
+        with patch.object(config_store, "snapshot", side_effect=PermissionError(13, "simulated")):
+            with self.assertRaises(PermissionError):
+                self.switch()
+        inode = self.cfg.stat().st_ino
+        lock.symlink_to(self.version / ROAD)
+        with self.assertRaisesRegex(ValueError, "链接"):
+            self.switch()
+        self.assertTrue(lock.is_symlink())
+        lock.unlink()
+        self.switch()
+        guard.check(self.version)
+        self.assertEqual(self.cfg.stat().st_ino, inode)
+        self.assertEqual(read(self.shared / upgrade.STATE, "active.json")["service_uid"], os.geteuid())
+
     def test_controller_scope_cannot_disappear_at_deploy_or_start(self):
         old = self.parent / "previous"
         release(old, OLD)

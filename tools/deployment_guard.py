@@ -1,6 +1,8 @@
 """部署和启动的首次写入屏障。只依赖系统 Python 标准库，不需要本版虚拟环境。"""
 import contextlib
+import errno
 import fcntl
+import struct
 import os
 from pathlib import Path
 import stat
@@ -83,6 +85,23 @@ def _segment_alias(path, info):
     return False
 
 
+def _inheritance(path):
+    """Linux 默认 ACL 可覆盖 umask。目录的组权限位取 mask，缺省时才取 group_obj。"""
+    try:
+        data = os.getxattr(path, "system.posix_acl_default", follow_symlinks=False)
+    except OSError as exc:
+        if exc.errno in (errno.ENODATA, errno.ENOTSUP):
+            return
+        raise ValueError(f"{path.name} 默认 ACL 不可核实") from exc
+    if data[:4] != struct.pack("<I", 2) or (len(data) - 4) % 8:
+        raise ValueError(f"{path.name} 默认 ACL 格式未知")
+    perms = {tag: bits for tag, bits, _ in struct.iter_unpack("<HHI", data[4:])}
+    if not {1, 4, 32} <= perms.keys():
+        raise ValueError(f"{path.name} 默认 ACL 缺少必要项")
+    if perms[1] != 7 or (perms.get(16, perms[4]) | perms[32]) & 2:
+        raise ValueError(f"{path.name} 默认 ACL 会使新建目录属主权限不足或组、其他用户可写，请核实继承规则")
+
+
 def check_node(path, *, directory=True, optional=False, writable=True):
     try:
         info = path.lstat()
@@ -101,6 +120,8 @@ def check_node(path, *, directory=True, optional=False, writable=True):
     bits = (os.X_OK if directory else 0) | (os.W_OK if writable else os.R_OK)
     if not os.access(path, bits, effective_ids=True):
         raise ValueError(f"{path.name} 权限不足")
+    if directory and writable:
+        _inheritance(path)
 
 
 def describe(path):
@@ -169,12 +190,46 @@ def _check_install(version):
                 trusted_root(path.resolve(strict=True))
 
 
+def check_existing(path, flags):
+    """仅验已有文件实际可打开，不创建、不截断、不抢业务锁。"""
+    try:
+        path.lstat()
+    except FileNotFoundError:
+        return
+    check_node(path, directory=False)
+    try:
+        fd = os.open(path, flags | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError as exc:
+        raise ValueError(f"{path.parent.name}/{path.name} 无法打开，请核对有效账户与存储权限") from exc
+    try:
+        if not os.path.samestat(os.fstat(fd), path.lstat()):
+            raise ValueError(f"{path.name} 检查期间被替换")
+    finally:
+        os.close(fd)
+
+
+def check_migration(version, shared):
+    """预检签发与停旧后交接都需要核实的目标。"""
+    check_node(version.parent, writable=not shared.exists())
+    if shared.exists():
+        _inheritance(version.parent)
+    check_node(version)
+    check_node(shared, optional=True)
+    for name in ("config", "config/lib", "config_versions", ".aitc-upgrade"):
+        check_node(shared / name, optional=True)
+    history = shared / "config_versions"
+    check_existing(history / ".lock", os.O_RDWR | os.O_APPEND)
+    check_existing(history / "events.jsonl", os.O_RDWR | os.O_APPEND)
+    for name in ("active.json", "pending.json"):
+        check_node(history / name, directory=False, optional=True, writable=False)
+
+
 def _check_data(shared):
-    for name in ("config", "config/lib", "config_versions", ".aitc-upgrade",
-                 "datahub", "datahub/runtime", "experience_reviews", "logs_data",
+    for name in ("datahub", "datahub/runtime", "experience_reviews", "logs_data",
                  "server_logs", "daily_exports"):
         check_node(shared / name, optional=True)
-    for name in ("experience_reviews/current", "export_daily.sh", "daily_exports/.export.lock",
+    check_existing(shared / "daily_exports/.export.lock", os.O_WRONLY | os.O_APPEND)
+    for name in ("experience_reviews/current", "export_daily.sh",
                  ".aitc-upgrade/active.json", ".aitc-upgrade/handover.json", ".aitc-upgrade/ready.json"):
         check_node(shared / name, directory=False, optional=True, writable=False)
     for kind in ("flow", "extend", "queue", "send"):
@@ -205,16 +260,17 @@ def verify_service(version, writer):
         check_node(origin / "Server_AITC.py", directory=False, writable=False)
         if origin != version:
             _check_install(origin)
-    elif (shared / ".aitc-upgrade/active.json").exists():
+    if (shared / ".aitc-upgrade/active.json").exists():
         import json
         active = json.loads((shared / ".aitc-upgrade/active.json").read_bytes())
-        if not isinstance(active, dict) or active.get("service_uid", os.geteuid()) != os.geteuid():
+        uid = active.get("service_uid", os.geteuid()) if isinstance(active, dict) else None
+        if type(uid) is not int or uid != os.geteuid():
             raise ValueError("最近活动记录与当前服务身份不一致")
         name = active.get("directory")
         if not name or not isinstance(name, str) or Path(name).name != name or name in (".", ".."):
             raise ValueError("无法核实最近活动版本目录")
         origin = version.parent / name
-        if origin != version:
+        if origin != version and (not writer or writer[1] != origin):
             _check_install(origin)
     _check_install(version)
 
@@ -234,8 +290,7 @@ def check(version, report=False):
         raise ValueError("服务进程 UID 与部署账户不同")
     if version.resolve() != version:
         raise ValueError("版本路径含链接")
-    check_node(version.parent, writable=not shared.exists())
-    check_node(version)
+    check_migration(version, shared)
     _check_data(shared)
     verify_service(version, writer)
     for lock in (version / ".aitc-maintenance.lock", shared / ".aitc-start.lock"):
