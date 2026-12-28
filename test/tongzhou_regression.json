@@ -1,5 +1,5 @@
 {"schema": 1, "seed_sha256": "8c5f081d392b32ad6eea1e8a264f1d7a804590166f925be49f487a1cf3e3f9c0",
- "review": {"ids": ["OPS01", "REG05", "LRN04"], "reason": "补训和导出复用账户检查和锁。仅允许可信旧固定入口升级，恢复需保留原件。", "base": "f41513574a6e30c2c939eab729a818e3dc06050f"},
+ "review": {"ids": ["OPS01", "REG05", "LRN04", "OPS03"], "reason": "补训和导出复用账户检查和锁。仅允许可信旧固定入口升级，恢复需保留原件。补充日包固定入口用例，归档日期和缺项语义不变。", "base": "f41513574a6e30c2c939eab729a818e3dc06050f"},
  "scenarios": {
 
   "QA04": {
