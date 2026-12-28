@@ -1,5 +1,5 @@
 {"schema": 1, "seed_sha256": "8c5f081d392b32ad6eea1e8a264f1d7a804590166f925be49f487a1cf3e3f9c0",
- "review": {"ids": ["REG01", "QA04"], "reason": "保留 REG01.03 四批实收与拒发，AST 只读取同 SHA 的隔离 14 项。验证运行副本实际扩展路径，遮蔽选择器须拒绝。", "base": "f1f4fa8681adc30d0afe834a203fe912996d249d"},
+ "review": {"ids": ["REG01", "QA01", "QA04"], "reason": "保留 REG01.03 四批实收与拒发、QA01.03 非目标及顺序变异反例，AST 只读取同 SHA 的隔离 14 项。验证运行副本实际扩展路径，遮蔽选择器须拒绝。", "base": "f1f4fa8681adc30d0afe834a203fe912996d249d"},
  "scenarios": {
 
   "QA04": {
