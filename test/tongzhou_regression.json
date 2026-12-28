@@ -1,5 +1,5 @@
 {"schema": 1, "seed_sha256": "8c5f081d392b32ad6eea1e8a264f1d7a804590166f925be49f487a1cf3e3f9c0",
- "review": {"ids": ["OPS01"], "reason": "诊断只读，核对锁和部署时当日新写入的日志路径，不将历史文件视为追加对象。", "base": "557d5865ce271e8f5ffb7e9d4abbfb315175533c"},
+ "review": {"ids": ["OPS01"], "reason": "二次签发时保护既有许可，并保持与首轮一致的解释器可信路径检查。", "base": "b8146f25ac62ef8ce1ecb0f889cbd3939055a87c"},
  "scenarios": {
 
   "QA04": {
@@ -475,6 +475,9 @@
     "expected": "shared 与实例隔离，旧版升级保留接口写入、命名空间和已删除配置，异常恢复保持可回退。",
     "counterexample": "预检后平台继续更新、启动中断、迁移后回切、编译包启动。不能重新播种旧平台名单、覆盖用户配置或改运维原命令。",
     "required": {
+      "OPS01.86": {"test": "test/test_release_commands.py:ReleaseCommandTests.test_retry_requires_same_trusted_root_interpreter_as_initial_deploy", "kind": "synthetic"},
+      "OPS01.84": {"test": "test/test_config_upgrade.py:UpgradeTests.test_failed_retry_before_environment_cannot_revive_previous_permission", "kind": "synthetic"},
+      "OPS01.85": {"test": "test/test_config_upgrade.py:UpgradeTests.test_history_lock_change_while_writing_plan_or_receipt_never_leaves_approval", "kind": "synthetic"},
       "OPS01.82": {"test": "test/test_release_commands.py:ReleaseCommandTests.test_readonly_diagnosis_lists_conflicts_without_following_links_or_claiming_locks", "kind": "synthetic"},
       "OPS01.83": {"test": "test/test_release_commands.py:ReleaseCommandTests.test_only_todays_runtime_log_requires_append_access", "kind": "synthetic"},
       "OPS01.76": {"test": "test/test_release_commands.py:ReleaseCommandTests.test_side_commands_check_identity_before_lock_or_interpreter", "kind": "synthetic", "count": 2, "subtests": {"backfill": 1, "export_experience": 1}},

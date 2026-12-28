@@ -463,6 +463,80 @@ class UpgradeTests(TestCase):
         self.assertFalse(self.cfg.exists())
         self.assertIsNone(upgrade._active(self.shared))
 
+    def test_failed_retry_before_environment_cannot_revive_previous_permission(self):
+        from tools import deployment_guard as guard
+        import struct
+        old = self.parent / "previous"
+        release(old, OLD)
+        self.process.return_value = (10, old, upgrade._env(old))
+        self.preview()
+        plan = self.version / upgrade.PLAN
+        receipt = self.shared / upgrade.STATE / upgrade.READY
+        original = (plan.read_bytes(), receipt.read_bytes())
+        ticket = self.version / guard.ATTEMPT
+        self.assertIsNotNone(upgrade._prepared(self.version, self.shared))
+        prior = ticket.read_bytes()
+        lock = self.version / ".aitc-maintenance.lock"
+        lock.touch()
+        with patch.object(guard, "inspect_writer", return_value=(12, self.version, os.geteuid()+1)):
+            with self.assertRaisesRegex(ValueError, "服务进程 UID"):
+                guard.revoke_local_attempt(self.version, self.shared)
+        self.assertEqual(ticket.read_bytes(), prior)
+        history = self.shared / "config_versions"
+        history.mkdir(exist_ok=True)
+        bad = history / ".lock"
+        bad.symlink_to(plan)
+        def deploy():
+            return subprocess.run(["bash", "tools/deploy.sh"], cwd=self.version, capture_output=True,
+                                  text=True, timeout=10, env={"PATH": os.defpath})
+        with guard.locked(lock):
+            self.assertNotEqual(deploy().returncode, 0)
+            self.assertEqual(ticket.read_bytes(), prior)
+        result = deploy()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("链接", result.stderr)
+        self.assertTrue(bad.is_symlink())
+        bad.unlink()
+        self.assertEqual((plan.read_bytes(), receipt.read_bytes()), original)
+        self.assertIsNone(upgrade._prepared(self.version, self.shared))
+        self.process.return_value = None
+        with self.assertRaisesRegex(ValueError, "完整预检许可"):
+            self.switch()
+        self.process.return_value = (10, old, upgrade._env(old))
+        self.preview()
+        acl = struct.pack("<I", 2) + b"".join(struct.pack("<HHI", tag, bits, 0xffffffff)
+                                                 for tag, bits in ((1, 7), (4, 7), (32, 0)))
+        get = os.getxattr
+        with patch.object(os, "getxattr", side_effect=lambda p, *a, **kw: acl if p == self.shared else get(p, *a, **kw)):
+            with self.assertRaisesRegex(ValueError, "默认 ACL"):
+                self.preview()
+        self.assertIsNone(upgrade._prepared(self.version, self.shared))
+        self.preview()
+        self.process.return_value = None
+        self.switch()
+
+    def test_history_lock_change_while_writing_plan_or_receipt_never_leaves_approval(self):
+        old = self.parent / "previous"
+        release(old, OLD)
+        self.process.return_value = (10, old, upgrade._env(old))
+        history = self.shared / "config_versions"
+        history.mkdir()
+        lock = history / ".lock"
+        save = upgrade._save
+        for stage in (upgrade.PLAN, upgrade.READY):
+            def change(path, data):
+                save(path, data)
+                if path.name == stage and data.get("status") != "checking":
+                    lock.symlink_to(self.version / upgrade.PLAN)
+
+            with patch.object(upgrade, "_save", side_effect=change):
+                with self.assertRaisesRegex(ValueError, "链接"):
+                    self.preview()
+            self.assertTrue(lock.is_symlink())
+            lock.unlink()
+            self.assertIsNone(upgrade._prepared(self.version, self.shared))
+            self.assertFalse(self.cfg.exists())
+
     def test_environment_failure_revokes_candidate_before_venv(self):
         from tools import deployment_guard as guard
         self.preview()

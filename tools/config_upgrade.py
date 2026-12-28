@@ -417,6 +417,7 @@ def start_plan(version, shared):
 def preflight(version, shared, *, expected_writer=None):
     from tools import deployment_guard, experience_review as review
 
+    deployment_guard.revoke_local_attempt(version, shared)
     deployment_guard.check_migration(version, shared)
     state = _state(shared)
     # 直接调用预检也需撤销旧许可。环境准备入口另在创建虚拟环境前撤销一次。
@@ -475,9 +476,11 @@ def preflight(version, shared, *, expected_writer=None):
     raw = _regular(version / PLAN).read_bytes()
     if json.loads(raw) != plan:
         raise ValueError("预检计划落盘复核失败")
+    deployment_guard.check_migration(version, shared)
     try:
         _save(state / READY, {"permit_id": ticket, "sha256": hashlib.sha256(raw).hexdigest()})
-    except OSError:
+        deployment_guard.check_migration(version, shared)
+    except (ValueError, OSError):
         # replace 之后目录同步也可能失败，不能让这次报错变成许可。
         deployment_guard.begin_preflight(version)
         raise
