@@ -16,6 +16,7 @@ MODULE_PAIRS = (
     ("models.errors", "agent.models.errors"),
     ("models.gateway", "agent.models.gateway"),
     ("datahub.validation", "core.datahub.validation"),
+    ("datahub.prediction_windows", "core.datahub.prediction_windows"),
     ("models.openai_compatible", "agent.models.openai_compatible"),
     ("models.providers", "agent.models.providers"),
     ("models.schemas", "agent.models.schemas"),

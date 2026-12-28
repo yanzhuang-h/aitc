@@ -58,5 +58,29 @@ class MillisecondTimestampTest(unittest.TestCase):
                 self.assertEqual((processor.flow.call_count, processor.queue.call_count), (3, 3))
 
 
+class PredictionCalendarTests(unittest.TestCase):
+    def test_shared_calendar_at_boundaries(self):
+        from datetime import datetime
+        import Flow_predict
+        import Queue_predict
+        from core.datahub import prediction_windows as calendar
+
+        for consumer in (Flow_predict, Queue_predict):
+            self.assertIs(consumer.generate_target_windows, calendar.generate_target_windows)
+            self.assertIs(consumer.is_workday, calendar.is_workday)
+        windows = calendar.generate_target_windows
+        friday = datetime(2026, 1, 2, 23, 50)
+        saturday = datetime(2026, 1, 3)
+        self.assertEqual(calendar.get_ten_minute_window(friday.replace(minute=59, second=59)),
+                         (friday, saturday))
+        self.assertEqual(calendar.get_ten_minute_window(saturday), (saturday, saturday.replace(minute=10)))
+        self.assertEqual(windows("2026-01-05-23:59", 1, True), [(friday, saturday)])
+        self.assertEqual(windows("2026-01-01-00:00", 1, False),
+                         [(datetime(2025, 12, 28), datetime(2025, 12, 28, 0, 10))])
+        self.assertEqual(windows("2026-01-01-00:00", 0, True), [])
+        with self.assertRaises(ValueError):
+            windows("2026-01-01", 1, True)
+
+
 if __name__ == "__main__":
     unittest.main()
