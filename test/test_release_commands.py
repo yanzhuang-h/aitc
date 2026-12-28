@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import time
 from tempfile import TemporaryDirectory
 from unittest import TestCase
 from unittest.mock import patch
@@ -198,3 +199,24 @@ class ReleaseCommandTests(TestCase):
         with self.assertRaisesRegex(ValueError, "链接"):
             guard.check(self.root)
         self.assertEqual(alias.read_bytes(), b"historical")
+
+    def test_concurrent_entry_cannot_invalidate_the_running_attempt(self):
+        self.install_stub()
+        (self.tools / "update_env.sh").write_text('touch ready\nread -r -t 10 answer\n')
+        env = {"PATH": os.defpath, "AITC_PYTHON": str(self.python)}
+        with subprocess.Popen(["bash", "tools/deploy.sh"], cwd=self.root, env=env, stdin=subprocess.PIPE,
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as proc:
+            try:
+                until = time.monotonic() + 6
+                while not (self.root / "ready").exists() and proc.poll() is None and time.monotonic() < until:
+                    time.sleep(0.025)
+                self.assertTrue((self.root / "ready").exists())
+                ticket = self.root / guard.ATTEMPT
+                previous = ticket.read_bytes()
+                for name in ("deploy", "start"):
+                    self.assertIn("停旧", self.invoke(name, code=1))
+                    self.assertEqual(ticket.read_bytes(), previous)
+            finally:
+                out, error = proc.communicate("ok\n", timeout=10)
+            self.assertEqual(proc.returncode, 0, out + error)
+        self.assertEqual(len((self.root / "calls").read_text().splitlines()), 1)
