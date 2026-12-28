@@ -266,14 +266,7 @@ def _check_data(shared):
         check_node(active / name, directory=False, optional=True)
 
 
-def verify_service(version, writer):
-    shared = version.parent / "shared"
-    if writer:
-        origin = writer[1]
-        check_node(origin)
-        check_node(origin / "Server_AITC.py", directory=False, writable=False)
-        if origin != version:
-            _check_install(origin)
+def _active_version(shared):
     if (shared / ".aitc-upgrade/active.json").exists():
         import json
         active = json.loads((shared / ".aitc-upgrade/active.json").read_bytes())
@@ -283,6 +276,19 @@ def verify_service(version, writer):
         name = active.get("directory")
         if not name or not isinstance(name, str) or Path(name).name != name or name in (".", ".."):
             raise ValueError("无法核实最近活动版本目录")
+        return name
+
+
+def verify_service(version, writer):
+    shared = version.parent / "shared"
+    if writer:
+        origin = writer[1]
+        check_node(origin)
+        check_node(origin / "Server_AITC.py", directory=False, writable=False)
+        if origin != version:
+            _check_install(origin)
+    name = _active_version(shared)
+    if name:
         origin = version.parent / name
         if origin != version and (not writer or writer[1] != origin):
             _check_install(origin)
@@ -313,10 +319,10 @@ def check(version, report=False):
 
 
 @contextlib.contextmanager
-def locked(path):
+def locked(path, *, create=True):
     """不截断、不跟随链接，持锁再核实一次文件身份。"""
     check_node(path, directory=False, optional=True)
-    fd = os.open(path, os.O_CREAT | os.O_WRONLY | os.O_APPEND | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+    fd = os.open(path, (os.O_CREAT if create else 0) | os.O_WRONLY | os.O_APPEND | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
     try:
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         check_node(path, directory=False)
@@ -328,6 +334,27 @@ def locked(path):
 
 
 ATTEMPT = ".aitc-deploy-attempt"
+
+
+def revoke_local_attempt(version, shared):
+    """重做预检前只注销本版的本地因子。调用方持有版本锁或共享启动锁。"""
+    path = version / ATTEMPT
+    if not path.exists():
+        return
+    if shared != version.parent / "shared" or version.resolve() != version:
+        raise ValueError("无法确认候选版本与实例绑定")
+    # 只核验既有对象的身份。继承 ACL 和历史锁可用性留给完整预检，
+    # 否则新的合法预检在此处失败，修复目录后旧回执又会生效。
+    for folder in (version.parent, version, shared, shared / ".aitc-upgrade"):
+        check_node(folder, writable=False, optional=folder in (shared, shared / ".aitc-upgrade"))
+    check_node(shared / ".aitc-upgrade/active.json", directory=False, writable=False, optional=True)
+    _active_version(shared)
+    writer = inspect_writer(version.parent)
+    if writer and writer[2] != os.geteuid():
+        raise ValueError("服务进程 UID 与部署账户不同")
+    check_node(path, directory=False)
+    path.unlink()
+    _sync_directory(version)
 
 
 def begin_preflight(version):
@@ -520,6 +547,15 @@ def main(action):
     try:
         if action == "inspect":
             sys.exit(diagnose(version))
+        if action == "preflight" and (version / ATTEMPT).exists():
+            # 已签发版本已有互斥锁。抢锁失败或身份不符不得撤销他人的许可。
+            check_node(version.parent, writable=False)
+            check_node(version, writable=False)
+            with locked(version / ".aitc-maintenance.lock", create=False):
+                revoke_local_attempt(version, version.parent / "shared")
+                writer = check(version, report=True)
+                launch(action, version, writer=writer)
+            return
         exporting = action in ("daily", "export")
         writer = check(version, report=not exporting)
         if os.geteuid() == 0 and not (exporting and (version / ".venv").exists()):
