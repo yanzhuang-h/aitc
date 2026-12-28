@@ -1,5 +1,5 @@
 {"schema": 1, "seed_sha256": "8c5f081d392b32ad6eea1e8a264f1d7a804590166f925be49f487a1cf3e3f9c0",
- "review": {"ids": ["IN01", "QA04"], "reason": "迁移只读摘要，沿用 IN01 缓存窗口、缺测与逆序断言。验证两实例切换、退出作用域、缓存不变、无文件或线程副作用和每批一次快照。QA04 冷导入不装配旧运行时，两种顺序各增一项。", "base": "5a3d1ccade349d96b83f99ab3faf0bd808092068"},
+ "review": {"ids": ["OPS01"], "reason": "依赖 B2。配合 QA04.03、OPS01.20–24。用 #307 的解压布局和实际日包私有代码筛选与进程创建，业务目标换成路径探针。核对干净解释器、宿主诱饵和新包来源。不调整 .env 加载和任何运行路径。", "base": "afba0dbd1671c6e4a0401f2e7fb8ff1f2af74a23"},
  "scenarios": {
 
   "QA04": {
@@ -481,6 +481,7 @@
     "expected": "shared 与实例隔离，旧版升级保留接口写入、命名空间和已删除配置，异常恢复保持可回退。",
     "counterexample": "预检后平台继续更新、启动中断、迁移后回切、编译包启动。不能重新播种旧平台名单、覆盖用户配置或改运维原命令。",
     "required": {
+      "OPS01.88": {"test": "test/test_release_roots.py:ReleaseRootTests.test_replay_child_uses_only_segment_roots", "kind": "synthetic"},
       "OPS01.87": {"test": "test/test_release_tests.py:ReleaseCopyTests.test_audit_is_outside_pytest_package_parent_and_cannot_be_imported", "kind": "synthetic"},
       "OPS01.86": {"test": "test/test_release_commands.py:ReleaseCommandTests.test_retry_requires_same_trusted_root_interpreter_as_initial_deploy", "kind": "synthetic"},
       "OPS01.84": {"test": "test/test_config_upgrade.py:UpgradeTests.test_failed_retry_before_environment_cannot_revive_previous_permission", "kind": "synthetic"},
