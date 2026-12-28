@@ -17,8 +17,8 @@ from typing import Mapping
 from lib._local_json_store import unique_keys
 from agent.models.usage import capture_usage
 from .harness import AgentHarness
-from agents.observation_contract import GENERATED
-from agents.ops_backend import OpsReadBackend
+from contracts.observation import GENERATED
+from .ops_backend import OpsReadBackend
 from .ops_conversation import handle_conversation
 from .ops_mcp import plan_scope
 from .ops_memory import OpsMemory
@@ -40,7 +40,7 @@ class _Login:
         self.id = token_hex(32)
         self.revoked = Event()
         self._pinned = ContextVar("plan_login", default=None)
-        self.harness = AgentHarness(ops_backend=self, ops_gateway=gateway, ops_fallback=False)
+        self.harness = AgentHarness(ops_backend=self, ops_gateway=gateway, ops_fallback=False, ops_plan_only=True)
 
     def scope(self):
         # 只在同一 HTTP 请求内复用首份授权目录。切换数据源不能改变正在执行的目标。

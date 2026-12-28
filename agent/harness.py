@@ -28,7 +28,6 @@ if TYPE_CHECKING:
     from .ops_routing import QueryTurn
 
 from app.core.models import ToolResponse
-from app.core.traffic_handlers import TrafficHandlers
 
 from .registry import IntentRegistry
 
@@ -64,8 +63,20 @@ class AgentHarness:
         ops_gateway=None,
         ops_fallback=True,
         ops_review=None,
+        ops_plan_only=False,
     ) -> None:
-        self.traffic_handlers = TrafficHandlers(signal_timing_tool, green_wave_service)
+        if ops_plan_only:
+            # 仅由独立宿主在构造时指定。不能将整包意图、业务适配器或备用模型带入单口登录。
+            if ops_fallback or any(item is not None for item in (
+                intent_registry, signal_timing_tool, green_wave_service, control_process_agent,
+                symbolic_agent, qwen_agent, qwen_tool_router_agent, autonomous_agent,
+            )):
+                raise ValueError("独立试点不可附带整包能力")
+            self.traffic_handlers = None
+        else:
+            from app.core.traffic_handlers import TrafficHandlers
+
+            self.traffic_handlers = TrafficHandlers(signal_timing_tool, green_wave_service)
         self.symbolic_agent = symbolic_agent
         self.qwen_agent = qwen_agent
         self.control_process_agent = control_process_agent
@@ -85,7 +96,7 @@ class AgentHarness:
         gateway = ops_gateway if ops_gateway is not None else getattr(qwen_tool_router_agent, "model_gateway", None)
         self.ops_agent = OpsAgent(
             gateway, backup_gateway() if ops_fallback and gateway is not None and gateway.enabled else None,
-            query_service=query_service,
+            query_service=query_service, plan_only=ops_plan_only,
             planning=ops_planning, roads=ops_roads, ops_backend=ops_backend, review=ops_review,
         )
         self._register_intents()
@@ -93,7 +104,7 @@ class AgentHarness:
     # 兼容旧调用方在装配后替换服务，意图处理器和 HTTP 共用同一份绑定。
     @property
     def signal_timing_tool(self):
-        return self.traffic_handlers.signal_timing_tool
+        return self.traffic_handlers.signal_timing_tool if self.traffic_handlers is not None else None
 
     @signal_timing_tool.setter
     def signal_timing_tool(self, tool):
@@ -101,7 +112,7 @@ class AgentHarness:
 
     @property
     def green_wave_service(self):
-        return self.traffic_handlers.green_wave_service
+        return self.traffic_handlers.green_wave_service if self.traffic_handlers is not None else None
 
     @green_wave_service.setter
     def green_wave_service(self, service):
@@ -114,6 +125,8 @@ class AgentHarness:
             self.intent_registry.register(
                 spec.name, spec.description, lambda body, name=spec.name: self.ops_agent.run(body, name),
             )
+        if self.traffic_handlers is None:
+            return
         self.intent_registry.register(
             "signal_timing",
             "直连单路口方案工具（不经 LLM）",
@@ -347,10 +360,12 @@ class AgentHarness:
 
     @staticmethod
     def _require_cross_id(payload: Mapping[str, Any]) -> str:
-        return TrafficHandlers.require_str(payload, "cross_id")
+        return AgentHarness._require_text(payload, "cross_id")
 
     @staticmethod
     def _require_text(payload: Mapping[str, Any], key: str) -> str:
+        from app.core.traffic_handlers import TrafficHandlers
+
         return TrafficHandlers.require_str(payload, key)
 
     def _error(self, message: str) -> dict[str, Any]:

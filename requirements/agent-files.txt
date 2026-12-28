@@ -23,6 +23,7 @@ agent/models/gateway.py
 agent/models/openai_compatible.py
 agent/models/providers.py
 agent/models/schemas.py
+agent/models/answer_json.py
 agent/models/usage.py
 agent/__init__.py
 agent/ops_time.py
@@ -47,10 +48,8 @@ agents/ops_trace.py
 agents/plan_bridge.py
 agents/plan_cli.py
 agents/plan_service.py
-agents/qwen_agent.py
 agents/registry.py
 agent/skills/aitc-timing-evidence/SKILL.md
-agents/tools.py
 app/__init__.py
 app/core/__init__.py
 app/core/models/__init__.py
@@ -58,7 +57,6 @@ app/core/models/contract_types.py
 app/core/models/decision_result.py
 app/core/models/tool_response.py
 app/core/tool_registry.py
-app/core/traffic_handlers.py
 contracts/__init__.py
 contracts/observation.py
 contracts/read_scope.py

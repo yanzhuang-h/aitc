@@ -137,6 +137,9 @@ import agents.plan_cli, agents.ops_agent, agents.ops_runtime, agents.ops_special
 
 root = Path.cwd()
 assert Path(sys.prefix) == root / ".venv" and sys.prefix != sys.base_prefix
+if (root / "agent/models/answer_json.py").is_file():
+    for name in ("agents.tools", "agents.qwen_agent", "app.core.traffic_handlers"):
+        assert name not in sys.modules and not (root / (name.replace(".", "/") + ".py")).exists(), name
 if (root / "contracts/observation.py").is_file():
     assert "contracts.observation" in sys.modules
     assert "datahub" not in sys.modules and not (root / "datahub").exists()
