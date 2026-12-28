@@ -39,6 +39,7 @@ MODULE_PAIRS = (
     ("agents.ops_coordination_review", "agent.ops_coordination_review"),
     ("agents.ops_legacy", "agent.ops_legacy"),
     ("agents.ops_mcp", "agent.ops_mcp"),
+    ("agents.ops_backend", "agent.ops_backend"),
     ("agents.plan_service", "agent.plan_service"),
     ("app.core.tools.signal_timing", "core.signal_timing"),
     ("tools.ops_eval", "evaluation.ops_eval"),

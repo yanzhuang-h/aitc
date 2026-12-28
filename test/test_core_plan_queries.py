@@ -23,7 +23,7 @@ class CorePlanQueryTests(TestCase):
         live = MemoryQueryLayer(ShortTermMemory(), warehouse, Mock())
         old_read = Mock(return_value=([{"additional": {"tlLogic": {"id": "1900002"}}}, row], "old-e1"))
         old = SimpleNamespace(result_snapshot=old_read)
-        with patch.object(legacy, "verified_day", return_value=None), \
+        with patch("datahub.archive.verified_day", return_value=None) as active_day, \
                 patch.object(plans, "latest_plan", wraps=plans.latest_plan) as lookup, \
                 patch.object(warehouse, "snapshot_with_batch", side_effect=AssertionError("全仓读取")):
             for guard, service, batch in (("live", live, "live-e1"), ("legacy", old, "old-e1")):
@@ -33,6 +33,7 @@ class CorePlanQueryTests(TestCase):
                     result = tools.invoke(legacy.GENERATED, {"cross_id": road})
                     self.assertEqual(result, legacy.plan_reply(road, "published", batch, plan))
                     lookup.assert_called_once_with(service, road, archived=False)
+        self.assertEqual(active_day.call_count, 2)
         old_read.assert_called_once_with()
 
     def test_day_and_unavailable_do_not_report_live_evidence(self):
