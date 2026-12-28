@@ -101,3 +101,20 @@ def test_snapshot():
             with release_tests.isolated_copy(self.target, self.source, ("test",)):
                 (self.target / "new-file").touch()
         self.assertTrue((self.target / "new-file").exists())
+
+    def test_audit_is_outside_pytest_package_parent_and_cannot_be_imported(self):
+        (self.target / "__init__.py").touch()
+        with release_tests.isolated_copy(self.target, self.source, ("test",)) as (copy, audit, info):
+            with patch.dict(os.environ, AITC_RELEASE_AUDIT_ROOT=str(audit), AITC_RELEASE_TEST_SHA=info["commit"]):
+                # 模拟 pytest 收集包后增加的导入根。源码必须在其外，不能放宽旧保护。
+                with patch.object(sys, "path", [str(copy.parent), str(copy), *sys.path]):
+                    self.assertFalse(audit.is_relative_to(copy.parent))
+                    self.assertEqual(release_tests.verified_audit_root(copy), audit)
+                with patch.object(sys, "path", [str(audit.parent), *sys.path]):
+                    with self.assertRaisesRegex(release.ReleaseError, "不可信"):
+                        release_tests.verified_audit_root(copy)
+                wrong = copy.parent / "audit"
+                audit.rename(wrong)
+                with patch.dict(os.environ, AITC_RELEASE_AUDIT_ROOT=str(wrong)):
+                    with self.assertRaisesRegex(release.ReleaseError, "不可信"):
+                        release_tests.verified_audit_root(copy)

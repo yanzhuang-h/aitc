@@ -61,8 +61,9 @@ def verified_audit_root(root: Path) -> Path:
     """供编译测试显式取得同 SHA 静态副本，失败不能改用开发机源码。"""
     path = Path(os.environ.get("AITC_RELEASE_AUDIT_ROOT", ""))
     commit = _sha(root)
-    if (not path.is_absolute() or path.resolve() != path or path.parent != root.resolve().parent
-            or path == root.resolve() or any(path.is_relative_to(Path(p).resolve()) for p in sys.path)
+    run = root.resolve().parent
+    if (not path.is_absolute() or path.resolve() != path or run.name != "run"
+            or path != run.parent / "audit" or any(path.is_relative_to(Path(p).resolve()) for p in sys.path)
             or os.environ.get("AITC_RELEASE_TEST_SHA") != commit):
         raise ReleaseError("静态审计目录或版本不可信")
     for rel in (*AUDIT_FILES, "manifest.json"):
@@ -111,7 +112,9 @@ def isolated_copy(root: Path, repository: Path, suites):
     commit = _sha(root)
     with TemporaryDirectory(prefix="release-tests-") as tmp:
         work = Path(tmp).resolve()
-        target = work / root.name
+        # pytest 收集带 __init__.py 的版本包时会将包的父目录加入 sys.path。
+        # 静态源码放在 work/audit，绝不落入这个可导入目录。
+        target = work / "run" / root.name
         try:
             shutil.copytree(root, target, ignore=shutil.ignore_patterns(".env"))
             delivery = {rel: info for rel, info in before.items() if rel != ".env"}

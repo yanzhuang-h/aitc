@@ -1,5 +1,5 @@
 {"schema": 1, "seed_sha256": "8c5f081d392b32ad6eea1e8a264f1d7a804590166f925be49f487a1cf3e3f9c0",
- "review": {"ids": ["QA04"], "reason": "仅统一评测采集模块发现，保留历史缺项、双轮计划与确认的原始证据断言。拒绝其他版本及同名遮蔽，实际来源按编译或源码分开核验。", "base": "ea365ada009acb97f33a367865bc840063c3c839"},
+ "review": {"ids": ["OPS01"], "reason": "让编译副本的静态审计文件处在 pytest 包父目录之外，保留原三项保护并验证目录越界。", "base": "90b77715d44135ff524bd6a03283129f31647eab"},
  "scenarios": {
 
   "QA04": {
@@ -477,6 +477,7 @@
     "expected": "shared 与实例隔离，旧版升级保留接口写入、命名空间和已删除配置，异常恢复保持可回退。",
     "counterexample": "预检后平台继续更新、启动中断、迁移后回切、编译包启动。不能重新播种旧平台名单、覆盖用户配置或改运维原命令。",
     "required": {
+      "OPS01.87": {"test": "test/test_release_tests.py:ReleaseCopyTests.test_audit_is_outside_pytest_package_parent_and_cannot_be_imported", "kind": "synthetic"},
       "OPS01.86": {"test": "test/test_release_commands.py:ReleaseCommandTests.test_retry_requires_same_trusted_root_interpreter_as_initial_deploy", "kind": "synthetic"},
       "OPS01.84": {"test": "test/test_config_upgrade.py:UpgradeTests.test_failed_retry_before_environment_cannot_revive_previous_permission", "kind": "synthetic"},
       "OPS01.85": {"test": "test/test_config_upgrade.py:UpgradeTests.test_history_lock_change_while_writing_plan_or_receipt_never_leaves_approval", "kind": "synthetic"},
