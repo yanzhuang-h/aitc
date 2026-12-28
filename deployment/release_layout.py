@@ -159,6 +159,8 @@ CRITICAL_IMPORTS = [
     "datahub",
     "datahub.traffic_schemas",
     "core.datahub.validation",
+    "core.datahub.prediction_windows",
+    "datahub.prediction_windows",
     "datahub.validation",
     "models",
     "agent",
