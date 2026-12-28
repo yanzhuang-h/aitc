@@ -7,7 +7,8 @@ cd -P -- "$(/usr/bin/dirname -- "${BASH_SOURCE[0]}")/.."
 # root 在加载随包代码之前检查来源，不能通过可修改的版本自行授权。
 if (( EUID == 0 )); then
   # 混合归属的旧布局先指出共享根风险，拒绝加载未经独立信任的解释器和随包模块。
-  if [[ -d ../shared && ! -L ../shared ]] && (( 8#$(/usr/bin/stat -c %a ../shared) & 022 )); then
+  # 候选目录已有预检因子时先验证安装路径，再由受信守卫持锁注销本版旧因子。
+  if [[ ! -e .aitc-deploy-attempt && -d ../shared && ! -L ../shared ]] && (( 8#$(/usr/bin/stat -c %a ../shared) & 022 )); then
     echo "EUID=0，安装根 $(/usr/bin/stat -c '%u:%g %a' ..)，版本 $(/usr/bin/stat -c '%u:%g %a' .)，shared $(/usr/bin/stat -c '%u:%g %a' ../shared) 组或其他用户可写。禁止停旧，请核实实际写入者与交接状态" >&2
     exit 1
   fi

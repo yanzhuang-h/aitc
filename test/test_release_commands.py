@@ -131,6 +131,28 @@ class ReleaseCommandTests(TestCase):
             guard.check(self.root)
         self.assertEqual(prediction.read_bytes(), b"{}")
 
+    def test_nested_runtime_permissions_block_deploy_before_first_write(self):
+        shared = self.root.parent / "shared"
+        for relative in ("config/runtime", "config/time_schedule", "config/time_schedule/schedule_json",
+                         "config/lib/road_info.json", "datahub/runtime/controller_timetable.json",
+                         "datahub/runtime/control_scope.json", "logs_data/experience_pool",
+                         "logs_data/experience_pool/daily", "logs_data/experience_pool/daily/2026-12-24"):
+            with self.subTest(relative=relative, guard="relative"):
+                path = shared / relative
+                if path.suffix:
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.write_bytes(b"{}")
+                    path.chmod(0o666)
+                else:
+                    path.mkdir(parents=True, exist_ok=True)
+                    path.chmod(0o777)
+                error = self.invoke("deploy", code=1)
+                self.assertIn(path.name, error)
+                self.assertIn("停旧", error)
+                self.assertFalse((self.root / ".aitc-maintenance.lock").exists())
+                self.assertFalse((self.root / ".aitc-deploy-attempt").exists())
+                path.chmod(0o600 if path.suffix else 0o700)
+
     def test_side_commands_check_identity_before_lock_or_interpreter(self):
         self.install_stub()
         shared = self.root.parent / "shared"
