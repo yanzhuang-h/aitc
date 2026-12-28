@@ -212,6 +212,12 @@ def main():
     os.umask(0o077)
     os.nice(10)
     try:
+        from tools.deployment_guard import check_node
+        shared = ROOT.parent / "shared"
+        for path in (ROOT, shared, shared / ".aitc-upgrade"):
+            check_node(path)
+        check_node(shared / "daily_exports", optional=True)
+        check_node(shared / "daily_exports/.export.lock", directory=False, optional=True)
         result = export(ROOT.parent / "shared", args.date, check=args.check)
     except (OSError, ValueError, TypeError, KeyError, RuntimeError, tarfile.TarError) as exc:
         detail = (f"系统错误 {exc.errno} {exc.strerror}" if isinstance(exc, OSError)

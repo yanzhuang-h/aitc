@@ -7,6 +7,9 @@ import shutil
 import subprocess
 from tempfile import TemporaryDirectory
 from unittest import TestCase
+from unittest.mock import patch
+
+from tools import deployment_guard as guard
 
 
 class ReleaseCommandTests(TestCase):
@@ -82,7 +85,8 @@ class ReleaseCommandTests(TestCase):
         for cmd in ("deploy", "start"):
             error = self.invoke(cmd, code=1)
             self.assertIn("shared", error)
-            self.assertIn("请勿停旧", error)
+            self.assertIn("停旧", error)
+            self.assertIn("组或其他用户可写", error)
             self.assertFalse((self.root / ".aitc-maintenance.lock").exists())
             self.assertFalse((self.root / ".venv").exists())
             self.assertEqual(list(shared.iterdir()), [])
@@ -109,3 +113,63 @@ class ReleaseCommandTests(TestCase):
         (self.tools / "update_env.sh").write_text("mkdir ../shared && chmod 770 ../shared\n")
         self.assertIn("shared", self.invoke("deploy", code=1))
         self.assertFalse((self.root.parent / "shared/.aitc-start.lock").exists())
+
+    def test_unknown_live_account_and_restricted_proc_are_not_fresh_install(self):
+        with patch.object(guard, "process_table_visible", return_value=False):
+            with self.assertRaisesRegex(ValueError, "/proc"):
+                guard.check(self.root)
+        with patch.object(guard, "inspect_writer", return_value=(91, self.root, os.geteuid() + 1)):
+            with self.assertRaisesRegex(ValueError, "UID"):
+                guard.check(self.root)
+        self.assertFalse((self.root / ".aitc-maintenance.lock").exists())
+
+    def test_private_shared_rejects_untrusted_nested_runtime_paths(self):
+        shared = self.root.parent / "shared"
+        shared.mkdir()
+        for name in ("daily_exports", "logs_data", "experience_pool", "server_logs", "config", ".aitc-upgrade"):
+            path = shared / name
+            path.mkdir()
+            path.chmod(0o770)
+            self.assertIn(name, self.invoke("deploy", code=1))
+            self.assertFalse((self.root / ".aitc-maintenance.lock").exists())
+            path.rmdir()
+
+    def test_registered_writer_uid_and_version_links_are_rechecked(self):
+        state = self.root.parent / "shared/.aitc-upgrade"
+        state.mkdir(parents=True)
+        record = state / "active.json"
+        record.write_text('{"service_uid": -1, "directory": "version"}')
+        self.assertIn("身份", self.invoke("deploy", code=1))
+        record.write_text('{"directory": "version"}')
+        (self.root / ".venv").symlink_to(self.tools, target_is_directory=True)
+        self.assertIn("链接", self.invoke("deploy", code=1))
+        self.assertFalse((self.root / ".aitc-maintenance.lock").exists())
+
+    def test_same_account_group_or_other_write_does_not_bypass_guard(self):
+        shared = self.root.parent / "shared"
+        shared.mkdir()
+        for mode in (0o775, 0o777):
+            shared.chmod(mode)
+            for action in ("deploy", "start"):
+                error = self.invoke(action, code=1)
+                self.assertIn("组或其他用户可写", error)
+                self.assertIn("停旧", error)
+                self.assertEqual(shared.stat().st_mode & 0o777, mode)
+                self.assertEqual(list(shared.iterdir()), [])
+        self.assertFalse((self.root / ".aitc-maintenance.lock").exists())
+        shared.chmod(0o755)
+        self.install_stub()
+        self.invoke("deploy")
+
+    def test_stopped_old_release_is_not_new_install(self):
+        from tools import config_upgrade
+        shared = self.root.parent / "shared"
+        shared.mkdir()
+        old = self.root.parent / "AITC-V3.0.1221.0"
+        old.mkdir()
+        (old / "release-info.json").write_text("{}")
+        with patch.object(config_upgrade, "running", return_value=None):
+            with self.assertRaisesRegex(ValueError, "恢复可信旧实例"):
+                config_upgrade._source(self.root, shared)
+        self.assertFalse((self.root / config_upgrade.PLAN).exists())
+        self.assertEqual(list(shared.iterdir()), [])

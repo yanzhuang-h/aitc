@@ -20,7 +20,7 @@ def prepare(parent, day):
     seed_logs(shared, day)
     release = parent / "demo"
     (release / "tools").mkdir(parents=True)
-    for name in ("export_daily.sh", "daily_export.py", "daily_sources.py", "daily_logs.py"):
+    for name in ("export_daily.sh", "daily_export.py", "daily_sources.py", "daily_logs.py", "deployment_guard.py"):
         shutil.copyfile(daily_export.ROOT / "tools" / name, release / "tools" / name)
     (release / "app").mkdir()
     (release / "infra").mkdir()

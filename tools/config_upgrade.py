@@ -234,7 +234,7 @@ def _source(version, shared):
             allowed.update(("config", "config_versions"))
         unexpected = [p for p in shared.iterdir() if p.name not in allowed]
         if older or unexpected:
-            raise ValueError("未查到唯一在用版本，已有部署不能按空环境初始化")
+            raise ValueError("未查到唯一在用版本，已有部署不能按空环境初始化。请先确认无其他写入者且尚未交接，由现场负责人恢复可信旧实例")
         pid, origin, root, env = None, version, dest if pure else version, {}
     if pure and root != dest:
         raise ValueError("纯平台实例禁止继承旧布局")
@@ -274,20 +274,11 @@ def _state(shared):
     state = shared / STATE
     if state.is_symlink():
         raise ValueError("配置迁移目录不允许使用链接")
-    # 先检查父目录，避免失败时留下其他账户无法使用的迁移目录。
-    uid = os.geteuid()
-    owner = shared.stat().st_uid
-    if owner != uid:
-        # 现场 sudo -i 由安装目录属主执行。仅允许该属主自己的私有安装树。
-        if (uid != 0 or os.getenv("SUDO_UID") != str(owner)
-                or shared.parent.stat().st_uid != owner
-                or any(p.stat().st_mode & 0o022 for p in (shared.parent, shared))):
-            raise ValueError(f"请核实目录归属和写入权限：{shared}")
-    if not os.access(shared, os.W_OK | os.X_OK):
-        raise ValueError(f"没有配置写入权限：{shared}")
+    from tools.deployment_guard import check_node
+    check_node(shared)
+    check_node(state, optional=True)
     state.mkdir(mode=0o700, exist_ok=True)
-    if state.stat().st_uid != uid or not os.access(state, os.W_OK | os.X_OK):
-        raise ValueError(f"请核实目录归属和写入权限：{state}")
+    check_node(state)
     return state
 
 

@@ -1,5 +1,5 @@
 {"schema": 1, "seed_sha256": "8c5f081d392b32ad6eea1e8a264f1d7a804590166f925be49f487a1cf3e3f9c0",
- "review": {"ids": ["OPS01", "REG05", "LRN04"], "reason": "部署与启动必须先核对写入身份和目录，再持锁复核。保留原非属主拒绝、可选补训、交付清单和旧版 HTTP 热更新用例。", "base": "f733fb2804af114fb63f2e0012f0ffb99f5021ba"},
+ "review": {"ids": ["OPS01", "OPS03", "REG05"], "reason": "启动、部署和归档绑定同一服务账户。保留独立目录导出与历史拒绝，不授予跨用户执行权。", "base": "e59cd0d297fa59ee41dd41fbf1d7cea90de99c5a"},
  "scenarios": {
 
   "QA04": {
@@ -475,6 +475,11 @@
     "expected": "shared 与实例隔离，旧版升级保留接口写入、命名空间和已删除配置，异常恢复保持可回退。",
     "counterexample": "预检后平台继续更新、启动中断、迁移后回切、编译包启动。不能重新播种旧平台名单、覆盖用户配置或改运维原命令。",
     "required": {
+      "OPS01.28": {"test": "test/test_release_commands.py:ReleaseCommandTests.test_unknown_live_account_and_restricted_proc_are_not_fresh_install", "kind": "synthetic"},
+      "OPS01.29": {"test": "test/test_release_commands.py:ReleaseCommandTests.test_private_shared_rejects_untrusted_nested_runtime_paths", "kind": "synthetic"},
+      "OPS01.30": {"test": "test/test_release_commands.py:ReleaseCommandTests.test_registered_writer_uid_and_version_links_are_rechecked", "kind": "synthetic"},
+      "OPS01.31": {"test": "test/test_release_commands.py:ReleaseCommandTests.test_same_account_group_or_other_write_does_not_bypass_guard", "kind": "synthetic"},
+      "OPS01.32": {"test": "test/test_release_commands.py:ReleaseCommandTests.test_stopped_old_release_is_not_new_install", "kind": "synthetic"},
       "OPS01.25": {"test": "test/test_release_commands.py:ReleaseCommandTests.test_unsafe_shared_stops_before_lock_and_environment", "kind": "synthetic"},
       "OPS01.26": {"test": "test/test_release_commands.py:ReleaseCommandTests.test_lock_paths_do_not_follow_links_or_truncate_contents", "kind": "synthetic"},
       "OPS01.27": {"test": "test/test_release_commands.py:ReleaseCommandTests.test_permission_change_under_version_lock_aborts", "kind": "synthetic"},
