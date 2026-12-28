@@ -416,32 +416,52 @@ def _wait_listening(proc, settings):
 def _launch(version, shared, target, settings, *, upgrade=None):
     _ports_free(settings)
     event = upgrade.handover(version, shared) if upgrade else None
-    if upgrade and _target(version, shared) != target:
-        raise ValueError("交接期间经验选择发生变化")
-    env = os.environ.copy()
-    if target != shared:
-        env.update({key: str(path) for key, path in _paths(target).items()})
-    with (version / "AITC.log").open("ab") as log:
-        proc = subprocess.Popen(
-            [sys.executable, "Server_AITC.py"], cwd=version, env=env,
-            stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
-            start_new_session=True,
-        )
+    proc = None
     try:
+        if upgrade:
+            if _target(version, shared) != target:
+                raise ValueError("交接期间经验选择发生变化")
+            upgrade.checkpoint(shared, event, "open_log", old_pool=str(_source(shared)),
+                               experience_root=str(target))
+        env = os.environ.copy()
+        if target != shared:
+            env.update({key: str(path) for key, path in _paths(target).items()})
+        log_path = version / "AITC.log"
+        if log_path.is_symlink() or (log_path.exists() and not log_path.is_file()):
+            raise ValueError("启动日志必须是普通文件")
+        with log_path.open("ab") as log:
+            if upgrade:
+                upgrade.checkpoint(shared, event, "spawn")
+            proc = subprocess.Popen(
+                [sys.executable, "Server_AITC.py"], cwd=version, env=env,
+                stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
+                start_new_session=True,
+            )
+            if upgrade and proc.poll() is None:
+                upgrade.checkpoint(shared, event, "listen", pid=proc.pid)
         _wait_listening(proc, settings)
         if upgrade:
-            upgrade.check_child(version, shared, proc.pid, target, settings)
-        if target != _source(shared):
-            _write_marker(shared / ACTIVE, target.parent.name)
-        if upgrade:
+            upgrade.check_child(version, shared, proc.pid, target, settings, event=event)
+            if proc.poll() is not None:
+                raise ValueError("新版在业务复核后已退出，禁止登记活动版本")
             upgrade.finish(version, shared, event, proc.pid, target)
-    except (OSError, ValueError, KeyError, RuntimeError) as exc:
-        if proc.poll() is None:
-            proc.terminate()  # 仅处理本次新建且未完成启动的子进程
-            proc.wait(timeout=10)
+        elif target != _source(shared):
+            _write_marker(shared / ACTIVE, target.parent.name)
+    except BaseException as exc:
+        # 包括 Ctrl-C。active 原子替换后的目录同步仍可能报错，不能误停已登记服务。
+        if upgrade and event.get("commit") and upgrade._committed(event, upgrade._active(shared)):
+            raise RuntimeError("活动记录已写入，未停止进程。请核实唯一写入者、监听及磁盘状态") from exc
+        if proc is not None and proc.poll() is None:
+            proc.terminate()
+            try:
+                proc.wait(timeout=10)
+            except subprocess.TimeoutExpired as timeout:
+                raise RuntimeError(f"本次子进程 {proc.pid} 未确认退出，禁止重启或回退") from timeout
         if upgrade:
-            upgrade._save(shared / upgrade.STATE / "handover.json",
-                          dict(event, status="failed", reason=type(exc).__name__))
+            upgrade._undo_uncommitted(shared, event)
+            upgrade.checkpoint(shared, event, event["step"], status="failed",
+                               switch_pool=False, new_launcher=False, reason=type(exc).__name__,
+                               child="exited" if proc is not None else "not_started")
         raise
     (version / PENDING).unlink(missing_ok=True)
     print(f"新版已监听 HTTP 和 TCP，PID {proc.pid}。数据接收与下发请查 server.log。")

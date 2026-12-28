@@ -409,6 +409,8 @@ def start_plan(version, shared):
         backup = Path(plan["backup"])
         if backup.parent != shared / STATE or _inventory(backup) != plan["before"]:
             raise ValueError("预检副本变更，禁止切换")
+    if event is not None and not _committed(event, active):
+        _undo_uncommitted(shared, event)
     return plan
 
 
@@ -461,6 +463,10 @@ def preflight(version, shared, *, expected_writer=None):
             or _binding(version, shared, origin) != binding or _release(version) != release
             or _inventory(stage) != files or _regular(version / deployment_guard.ATTEMPT).read_text() != ticket):
         raise ValueError("预检期间实例、版本、写入者或副本变化，禁止切换")
+    # 跨布局时不能由旧版关闭共享目录的写事务。避免停旧后才发现授权和历史不一致。
+    if root != cfg and (shared / "config_versions/pending.json").exists():
+        raise ValueError("共享配置有未闭合事务，禁止跨布局接续")
+    config_store.checked_publication(shared)
     plan = dict(**source, target=target, before=files, backup=str(stage), prepared_at=_now(),
                 release_target=release, active=active, binding=binding, permit_id=ticket,
                 selected_pool=str(selected), selected_identity=_identity(selected))
@@ -499,6 +505,54 @@ def _bound_interrupted_runs(shared):
             _save(marker, {"not_running_by_ns": at})
 
 
+def checkpoint(shared, event, step, **fields):
+    """先写意图，后做操作。只持久化阶段、身份与已有的配置指纹。"""
+    event.update(fields, step=step)
+    _save(shared / STATE / "handover.json", event)
+
+
+def _undo_uncommitted(shared, event):
+    """调用方已在启动锁内核验交接身份。绝不还原配置、经验数据或在用进程。"""
+    from tools import experience_review as review
+
+    if _committed(event, _active(shared)):
+        return
+    if running(shared.parent):
+        raise ValueError("仍有服务写入者，不能撤销未提交的启动标记")
+    if event.get("switch_pool"):
+        old, new = Path(event["old_pool"]), Path(event["experience_root"])
+        current = review._source(shared)
+        if current not in (old, new):
+            raise ValueError("经验选择另有变更，保留现状，请核实交接记录")
+        if current != old:
+            marker = shared / review.ACTIVE
+            if old == shared:
+                _regular(marker).unlink()
+            else:
+                if review._review(shared, old.parent.name) / "candidate" != old:
+                    raise ValueError("原经验目录不一致，禁止恢复标记")
+                review._validate(old)
+                _write(marker, (old.parent.name + "\n").encode())
+    launcher = shared / "export_daily.sh"
+    if event.get("new_launcher") and (launcher.exists() or launcher.is_symlink()):
+        if _regular(launcher).read_bytes() != _LAUNCHER:
+            raise ValueError("日包入口另有变更，保留现状")
+        launcher.unlink()
+
+
+def _handover_root(root, dest, plan, previous):
+    """一旦配置完成交接，旧布局只能用于核实原始修订，不能覆盖共享配置。"""
+    if root == dest or not previous:
+        return root
+    if _inventory(root, plan["overrides"]) != previous.get("origin_files", previous["files"]):
+        raise ValueError("交接中断后旧配置又有变化，保留双方，禁止覆盖")
+    if previous.get("installed"):
+        if not dest.is_dir() or dest.resolve() != dest:
+            raise ValueError("已交接的共享配置缺失，禁止从旧目录回填")
+        return dest
+    return root
+
+
 def handover(version, shared):
     """仅在原启动互斥锁内、两端口预检通过后调用。停旧后的源目录才是最终修订。"""
     if running(version.parent):
@@ -519,13 +573,23 @@ def handover(version, shared):
             raise ValueError("旧版回切后须在其运行期间重新部署预检，防止丢失后续写入")
     if origin.parent != shared.parent or root not in (origin, dest) or _release(origin) != plan["release"]:
         raise ValueError("预检来源不再可信")
+    previous = _journal(shared) if _recovering(shared, plan) else {}
+    root = _handover_root(root, dest, plan, previous)
     if (shared / "config_versions/pending.json").exists():
         if root != dest:
             raise ValueError("共享配置有未闭合事务，禁止跨布局接续")
         config_store.recover(root, shared)
     config_store.checked_publication(shared)
     config_store.platform_only(dest, shared)
-    stage, files = _stable(root, state, plan["overrides"])
+    stage, files = _stable(root, state, {} if root == dest else plan["overrides"])
+    if previous.get("installed") and previous["installed_identity"] != _identity(dest):
+        raise ValueError("中断后共享配置目录身份变化，禁止覆盖")
+    if previous.get("installed") and (previous.get("snapshot") or previous["files"] != files):
+        # 新进程启动后可能已收到 HTTP/Nacos 的更新。只认本实例已提交的配置版本。
+        record = _read(shared / "config_versions/active.json")
+        if files != {key: value for key, value in record["files"].items()
+                     if key not in config_store.RUNTIME_FILES}:
+            raise ValueError("中断后共享配置与已提交版本不符，保留原件，禁止覆盖")
     if files.get(config_store.INSTANCE) != plan["before"].get(config_store.INSTANCE):
         raise ValueError("预检后实例标识变更")
     _verify_base(stage, version)
@@ -537,13 +601,15 @@ def handover(version, shared):
         raise ValueError("经验选择与预检或活动版本不一致，禁止切换")
     changes = _changes(plan["before"], files)
     journal = state / "handover.json"
-    previous = _read(journal) if journal.exists() else {}
     if dest.is_symlink():
         raise ValueError("禁止替换配置链接")
     target = _inventory(dest) if dest.exists() else None
     event = dict(directory=version.name, release=_release(version), backup=plan["backup"],
                  permit_id=plan["permit_id"], permit=plan,
                  source=str(root), stage=str(stage), files=files, changes=changes, started_at=_now())
+    event["origin_files"] = previous.get("origin_files", files)
+    if previous.get("saved"):
+        event["saved"] = previous["saved"]
     if root != dest and target != files:
         recovering = (previous.get("status") == "prepared" and previous.get("files") == files
                       and previous.get("directory") == version.name and target is None
@@ -552,16 +618,17 @@ def handover(version, shared):
             raise ValueError("停旧后共享目录发生无法解释的变化，已保留原件")
         saved = state / (stage.name + "-previous")
         event["saved"] = previous["saved"] if recovering else (str(saved) if target is not None else None)
-        _save(journal, dict(event, status="prepared"))
+        checkpoint(shared, event, "replace_config", status="prepared")
         if target is not None:
             dest.rename(saved)
         stage.rename(dest)
     if _inventory(dest) != files:
         raise ValueError("切换复核失败，保留所有来源和副本")
     event["installed_identity"] = _identity(dest)
+    checkpoint(shared, event, "snapshot", status="starting", installed=True)
     source = "install" if root == version and not active and not plan["pid"] else "upgrade:handover"
     event["snapshot"] = config_store.snapshot(dest, shared, source, deleted=plan["before"].keys() - files.keys())
-    _save(journal, dict(event, status="starting"))
+    checkpoint(shared, event, "review")
     print(f"启动前核对 {len(files)} 项，预检后新增、修改或删除 {len(changes)} 项，记录 {journal}")
     return event
 
@@ -580,7 +647,7 @@ exec bash "$dir/tools/export_daily.sh" "$@"
 """
 
 
-def check_child(version, shared, pid, pool, settings):
+def check_child(version, shared, pid, pool, settings, *, event=None):
     from tools import experience_review as review
     actual = running(version.parent)
     if not actual or actual[:2] != (pid, version) or _root(version, actual[2], shared) != shared / "config":
@@ -591,6 +658,8 @@ def check_child(version, shared, pid, pool, settings):
     # 只读直连已校验归属的本机监听口，不用系统代理，不跟随重定向。
     host = "127.0.0.1" if settings.http_host in ("", "0.0.0.0") else settings.http_host
     for name in ("road_info", "cross_info"):
+        if event is not None:
+            checkpoint(shared, event, name)
         path = shared / "config" / "lib" / f"{name}.json"
         for _ in range(3):
             before = _read(path)
@@ -612,15 +681,34 @@ def check_child(version, shared, pid, pool, settings):
 
 
 def finish(version, shared, event, pid, pool):
+    from tools import experience_review as review
+
     state = shared / STATE
-    record = dict(event, pid=pid, status="listening", at=_now(), experience_root=str(pool))
+    if str(pool) != event["permit"]["selected_pool"]:
+        raise ValueError("活动登记经验池与本次许可不一致")
+    prior = review._source(shared)
+    if "old_pool" in event and str(prior) != event["old_pool"]:
+        raise ValueError("启动期间在用经验池变化，禁止覆盖")
     if (version / "tools/export_daily.sh").is_file():
         launcher = shared / "export_daily.sh"
-        if not launcher.exists():
+        if launcher.exists() or launcher.is_symlink():
+            if _regular(launcher).read_bytes() != _LAUNCHER:
+                raise ValueError("固定日包入口已变更，已保留")
+        else:
+            checkpoint(shared, event, "export_daily", new_launcher=True)
             _write(launcher, _LAUNCHER)
-    _save(state / (Path(event["stage"]).name + ".json"), record)
-    _save(state / "handover.json", record)
-    _save(state / ACTIVE, {k: record[k] for k in ("directory", "release", "pid", "at", "snapshot", "experience_root")})
+    if "old_pool" in event and prior != pool:
+        checkpoint(shared, event, "experience_current", switch_pool=True)
+        _write(shared / review.ACTIVE, (pool.parent.name + "\n").encode())
+        if review._source(shared) != pool:
+            raise ValueError("切换后经验池标记复核失败")
+    event.update(pid=pid, at=_now(), experience_root=str(pool))
+    commit = {k: event[k] for k in ("directory", "release", "pid", "at", "snapshot", "experience_root")}
+    commit["service_uid"] = os.geteuid()
+    # 监听不代表交接成功。active 与本次 commit 完全一致是唯一提交点。
+    checkpoint(shared, event, "active", status="listening", commit=commit)
+    _save(state / (Path(event["stage"]).name + ".json"), event)
+    _save(state / ACTIVE, commit)
 
 
 def _legacy_sync_guard(env, root, shared, files):
@@ -674,8 +762,13 @@ def legacy_copy(version, shared, old):
     active = _active(shared)
     if not active or active["directory"] != version.name or active["release"] != _release(version):
         raise ValueError("请从已确认的当前版本执行回切预演")
+    event = _journal(shared)
+    if event and not _committed(event, active):
+        raise ValueError("交接尚未完成，不能从上次活动记录生成旧版副本")
     if running(version.parent):
         raise ValueError("服务仍在运行，不能冻结回切副本")
+    if (shared / "config_versions/pending.json").exists():
+        raise ValueError("共享配置有未闭合事务，不能冻结旧布局副本")
     if config_store.checked_publication(shared) is not None:
         raise ValueError("旧版无法执行平台接管和撤销，禁止有损回退")
     old_info = _release(old)
@@ -733,23 +826,39 @@ def main():
         init_platform(ROOT, shared)
         print("已建立纯平台空实例，未启动服务", shared)
         return
+    from tools import deployment_guard
     if args.action == "inspect":
+        print(f"检查账户 EUID={os.geteuid()}，安装根 {deployment_guard.describe(ROOT.parent)}，"
+              f"版本 {deployment_guard.describe(ROOT)}，shared {deployment_guard.describe(shared)}")
+        writer = deployment_guard.inspect_writer(ROOT.parent)
+        if writer:
+            print("进程候选", writer[0], writer[1].name, "有效 UID", writer[2])
         live = running(ROOT.parent)
-        print("运行实例", live[:2] if live else "无进程", "最近成功启动", _active(shared))
-        path = shared / STATE / "handover.json"
-        if path.exists():
-            status = _read(path)
-            print("交接", status["status"], status["directory"], "备份", status["backup"])
+        active, event = _active(shared), _journal(shared)
+        if live:
+            print("唯一运行进程", live[0], live[1].name, "配置根", _root(live[1], live[2], shared))
+        else:
+            print("未发现服务进程，无可确认的生效配置")
+        print("最近登记", (active or {}).get("directory", "无"))
+        if event:
+            config = shared / "config"
+            print("交接", event["directory"], event.get("step", event.get("status", "未知")),
+                  "已提交" if _committed(event, active) else "未提交",
+                  "子进程", event.get("pid", "未记录"), event.get("child", "以进程核验为准"),
+                  "共享配置", ("与交接一致" if _inventory(config) == event["files"] else "已变化")
+                  if config.exists() else "缺失")
+        else:
+            print("无交接记录，请核查预检与原服务，禁止手建计划")
         return
     if not args.legacy:
         parser.error("prepare-rollback 需要 --legacy 指明待回切版本")
-    import fcntl
     config_store.checked_path(shared, "shared")
     if ".." in args.legacy.parts and args.legacy.parts != ("..", args.legacy.name):
         raise ValueError("旧版本必须是同一实例的独立目录")
     legacy = config_store.checked_path(args.legacy, "旧版目录")
-    with (shared / ".aitc-start.lock").open("a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    deployment_guard.check(ROOT)
+    with deployment_guard.locked(shared / ".aitc-start.lock"):
+        deployment_guard.check(ROOT)
         print("已准备旧布局副本，未启动服务", legacy_copy(ROOT, shared, legacy))
 
 
