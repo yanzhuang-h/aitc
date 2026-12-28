@@ -1,5 +1,5 @@
 {"schema": 1, "seed_sha256": "8c5f081d392b32ad6eea1e8a264f1d7a804590166f925be49f487a1cf3e3f9c0",
- "review": {"ids": ["OPS01"], "reason": "71 号。在测试机专用 tmpfs 按固定基线、提交和摘要导入候选，核对进程实际映射的轮转扩展和配置根。增加日包只读传递的自动回归，双层隔离取件和五模式演练单列，不是现场或正式包核准。历史四参数入口保留。", "base": "c44cc1bb573b1fc84bf6aa640cab54b4a7d8661c"},
+ "review": {"ids": ["QA04", "OPS01"], "reason": "Qwen3-8B 描述离线预检，真实回环兼容替身逐项复核模型 ID、协议、双请求标识及失败。交付树不含替身。", "base": "5bf1fa4efb0a9329d617f96fbaf23998d24488e6"},
  "scenarios": {
 
   "QA04": {
@@ -7,6 +7,9 @@
     "expected": "旧命令可运行，别名在两种加载顺序下共享同一模块。配置与资源定位不依赖工作目录，Agent 纯时间与提示词读取不加载控制和推理服务。",
     "counterexample": "先加载新名再加载旧名造成状态分裂，或切换工作目录后误用当前目录的配置、经验或提示词。",
     "required": {
+      "QA04.17": {"test": "test/test_model_service.py:ServiceTests.test_profile_is_offline_and_scoped", "kind": "synthetic"},
+      "QA04.18": {"test": "test/test_model_service.py:ServiceTests.test_reject_shared_ports_and_cloud_before_network", "kind": "synthetic"},
+      "QA04.19": {"test": "test/test_model_service.py:ServiceTests.test_standalone_stub_and_probe", "kind": "synthetic", "count": 8, "subtests": {"normal": 1, "missing": 1, "wrong_list": 1, "wrong_reply": 1, "malformed": 1, "length": 1, "busy": 1, "timeout": 1}},
       "QA04.15": {"test": "test/test_ops_trace_steps.py:TraceStepTests.test_projection_discovery_keeps_missing_versions_and_rejects_shadowing", "kind": "synthetic", "count": 5, "subtests": {"missing": 1, "outside": 1, "source": 1, "extension": 1, "duplicate": 1}},
       "QA04.16": {"test": "test/test_ops_trace_steps.py:TraceStepTests.test_new_plan_and_confirmation_retain_bound_scope_and_request_ids", "kind": "isolated_tcp"},
       "QA04.14": {"test": "test/test_mixed_roads.py:MixedRoadTests.test_audit_rejects_shadowed_selector_before_reading_sources", "kind": "synthetic"},
