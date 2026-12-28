@@ -108,7 +108,12 @@ def _write_manifest(stage, manifest):
 
 def _pack(stage, path, checks):
     import gzip
-    with path.open("xb") as out, gzip.GzipFile(fileobj=out, filename="", mode="wb", compresslevel=1, mtime=0) as zipped, \
+    # 默认 ACL 可以覆盖 umask。限定新包为服务账户可读写，不改变已有包权限。
+    def private_open(name, flags):
+        return os.open(name, flags, 0o600)
+
+    with open(path, "xb", opener=private_open) as out, \
+            gzip.GzipFile(fileobj=out, filename="", mode="wb", compresslevel=1, mtime=0) as zipped, \
             tarfile.open(fileobj=zipped, mode="w|") as tar:
         for name in ["manifest.json", *sorted(checks.keys() - {"manifest.json"})]:
             info = tarfile.TarInfo(name)
