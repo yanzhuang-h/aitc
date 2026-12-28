@@ -1,5 +1,5 @@
 {"schema": 1, "seed_sha256": "8c5f081d392b32ad6eea1e8a264f1d7a804590166f925be49f487a1cf3e3f9c0",
- "review": {"ids": ["OPS01"], "reason": "编译测试仅在同版本副本进行。发布树、运行文件及审计材料分别校验，测试挂载不进入成品，失败禁止出包。", "base": "acb1d8986f44e4dcc7dcfe05d7c543e1bc068f4a"},
+ "review": {"ids": ["QA04"], "reason": "保留公开入口调用，按 main 的真实模块替换记忆，按网关实际客户端替换传输。非法端口未初始化，合法端口故障在启动前终止；预算和网络隔离保留。", "base": "97aa746e81e231d6a0e9d9a5413dad4a99eaf599"},
  "scenarios": {
 
   "QA04": {
@@ -7,6 +7,9 @@
     "expected": "旧命令可运行，别名在两种加载顺序下共享同一模块。配置与资源定位不依赖工作目录，Agent 纯时间与提示词读取不加载控制和推理服务。",
     "counterexample": "先加载新名再加载旧名造成状态分裂，或切换工作目录后误用当前目录的配置、经验或提示词。",
     "required": {
+      "QA04.11": {"test": "test/test_plan_cli_model.py:HostConfigurationTests.test_valid_ports_reach_memory_in_implementation", "kind": "synthetic"},
+      "QA04.12": {"test": "test/test_plan_cli_model.py:HostConfigurationTests.test_defaults_and_remaining_harness_budget", "kind": "synthetic"},
+      "QA04.13": {"test": "test/test_plan_cli_model.py:HostConfigurationTests.test_reject_overlapping_service_ports_before_startup", "kind": "synthetic", "count": 4},
       "QA04.10": {"test": "test/test_layout_compatibility.py:LayoutCompatibilityTests.test_cold_service_imports_from_foreign_cwd", "kind": "synthetic", "count": 4, "subtests": {"core": 1, "binding": 1, "agent": 1, "wire": 1}},
       "QA04.08": {"test": "test/test_evaluation_boundaries.py:EvaluationBoundaryTests.test_offline_summary_and_legacy_imports", "kind": "synthetic"},
       "QA04.09": {"test": "test/test_evaluation_boundaries.py:EvaluationBoundaryTests.test_authorized_monitor_needs_no_evaluation_or_fixtures", "kind": "synthetic"},
