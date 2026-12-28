@@ -1,4 +1,5 @@
-"""三项独立安装及四种组合。只在私有回环手工执行，不接现场。"""
+"""三项独立安装、四种组合及逐服务切换。只在私有回环手工执行，不接现场。"""
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager, ExitStack
 import inspect
 import json
@@ -219,8 +220,15 @@ def _query(core, stub, token, kind, body, *, row=None, code=200, prediction=Fals
     result = _post(token, body, code)
     end = stamp()
     catalog, calls, reads, model = [_items(path)[i:] for path, i in zip(paths, before)]
+    # 登录前拒绝没有查询 Trace。拒绝后不允许用旧仓证据填补缺口。
+    if code == 401:
+        assert result["data"] == {"status": "rejected"} and not catalog + calls + reads + model
+        print(json.dumps(dict(query=kind, http=code, trace=None, tool_calls=0, state="rejected")), flush=True)
+        return result
     trace = _trace(result)
     assert trace["query_trace_id"] and len(model) == trace["model_usage"]["calls"] == int(prediction)
+    if code != 200:
+        assert result["data"] == {"status": "unavailable" if code == 503 else "rejected"}
     assert len(calls) == len(reads) == int(row is not None or kind == "withdrawn")
     assert all(start <= event["at"] <= end for event in catalog + calls + reads)
     if calls:
@@ -279,22 +287,89 @@ def _confirm_pair(core, stub, token):
     assert len(_items(stub.output)) == 2  # 端口就绪和唯一的规划回执
 
 
-def main(sha, wheels, previous):
+def _switch(lab, core_stack, model_stack, core, stub, agent, old_token, pending, select):
+    # 只替换已停止的服务。每次选择前，重新核验目标收据和依赖。
+    from requirements.install_service import BASE
+
+    resumed = core.cycle()
+    with _login(select("agent", BASE), lab, core, stub) as token:
+        _query(core, stub, old_token, "old_credential", DIRECT, code=401)
+        stale = _query(core, stub, token, "different_login", pending)
+        assert stale["meta"]["memory"]["state"] == "not_found"
+        _query(core, stub, token, "direct", DIRECT, row=resumed)
+    assert core.cycle()["status"] == "withheld"
+    after = select("agent", agent.name)
+    with _login(after, lab, core, stub) as token:
+        _query(core, stub, token, "withdrawn", DIRECT)
+        _query(core, stub, token, "wrong_road", {**DIRECT, "cross_id": "1900002"}, code=403)
+        model_stack.close()
+        resumed = core.cycle()
+        _query(core, stub, token, "direct", DIRECT, row=resumed)
+
+        def replace(tag, version, mode="normal"):
+            model_stack.close()
+            model = select("model", version)
+            return model_stack.enter_context(_stub(model, lab / tag, stub.key, port=stub.server_port, mode=mode))
+
+        previous = replace("previous", "previous")
+        cancel = _approval(_query(core, previous, token, "planning", ASK, prediction=True))
+        cancel["approval"]["action"] = "cancel"
+        assert _query(core, previous, token, "cancel", cancel)["data"]["status"] == "cancelled"
+        malformed = replace("bad-response", "current", mode="malformed")
+        reply = _query(core, malformed, token, "malformed", ASK, prediction=True)
+        assert reply["data"]["status"] == "clarify" and len(_items(malformed.output)) == 2
+        hung = replace("slow", "current", mode="timeout")
+        with ThreadPoolExecutor(1) as worker:
+            future = worker.submit(_query, core, hung, token, "timeout", ASK, prediction=True)
+            wait_for(lambda: len(_items(hung.output)) > 1, seconds=6)
+            during = core.cycle()
+            assert not future.done() and future.result(timeout=12)["data"]["status"] == "clarify"
+            assert during["status"] == "published" and during["batch_id"] != resumed["batch_id"]
+        assert len(_items(hung.output)) == 2
+        restored = replace("restored", "current")
+        pending = _approval(_query(core, restored, token, "planning", ASK, prediction=True))
+        core_stack.close()
+        _query(core, restored, token, "bridge_stopped", DIRECT, code=503)
+        fresh = core_stack.enter_context(_core(select("core-mcp", "current"), lab / "restarted"))
+        assert fresh.pid != core.pid and fresh.ref != core.ref
+        # 老 Agent 仍持旧凭据。新 Core 不应向其提供新仓，更不能用旧缓存回答。
+        row = fresh.cycle()
+        _query(fresh, restored, token, "old_core_credential", DIRECT, code=503)
+        assert row["batch_id"] not in {r["batch_id"] for r in core.rows}
+        try:
+            PlanBackend(port=18095, token=fresh.key).invoke_scoped(
+                GENERATED, {"cross_id": ROAD}, expected_scope=core.ref)
+        except (ConnectionError, PermissionError):
+            pass
+        else:
+            raise AssertionError("新授权接受了已失效的旧数据源")
+        assert not _items(fresh.steps / "tools") and not _items(fresh.steps / "reads")
+        print(json.dumps(dict(core_old=core.pid, core_new=fresh.pid, source_rotated=True,
+                              stale_scope="rejected", earlier_cycles=len(core.rows))), flush=True)
+    with _login(after, lab, fresh, restored) as token:
+        stale = _query(fresh, restored, token, "expired_login", pending)
+        assert stale["meta"]["memory"]["state"] == "not_found"
+        new_plan = _approval(_query(fresh, restored, token, "planning", ASK, prediction=True))
+        _query(fresh, restored, token, "approval", new_plan, row=row)
+
+
+def main(sha, wheels, previous, old_model_sha=None, old_model=None):
     from requirements.install_service import BASE, activate, install
 
-    assert sha != BASE
+    assert sha != BASE and bool(old_model_sha) == bool(old_model) and old_model_sha != sha
     with TemporaryDirectory() as private:
         lab = Path(private)
         roots = {name: lab / "srv" / path for name, path in
                  (("core-mcp", "aitc-core-mcp"), ("agent", "aitc-agent"), ("model", "aitc-llm"))}
         for name, root in roots.items():
             deps = None if name == "model" else Path(wheels).resolve(strict=True)
-            if name != "model":
-                install(name, root, Path(previous), BASE, deps)
+            source, base = (old_model, old_model_sha) if name == "model" else (previous, BASE)
+            if source:
+                install(name, root, Path(source), base, deps)
             install(name, root, Path.cwd(), sha, deps)
 
         def select(service, version):
-            version = sha if version == "current" else version
+            version = {"current": sha, "previous": old_model_sha}.get(version, version)
             root = roots[service]
             activate(service, root, version)
             dst = (root / "current").resolve(strict=True)
@@ -311,6 +386,8 @@ def main(sha, wheels, previous):
                 stub = ms.enter_context(_stub(select("model", sha), work / "stub", token_hex(32)))
                 with _login(agent, work, core, stub) as token:
                     _confirm_pair(core, stub, token)
+                    if i == 3 and old_model_sha:
+                        pending = _approval(_query(core, stub, token, "planning", ASK, prediction=True))
                 frames = [(r["sha256"], r["frames"], r["program"], r["greens"]) for r in core.rows]
                 if reference is None:
                     reference = frames
@@ -318,7 +395,9 @@ def main(sha, wheels, previous):
                 print(json.dumps(dict(layout="installed-source", core=core_sha, agent=agent_sha, stub=sha,
                                       pair=i, comparable_batches=len(frames),
                                       comparable_frames=sum(r["frames"] for r in core.rows), passed=True)), flush=True)
-        print(json.dumps(dict(pairs=4, source_install=True, compiled=False, switch=False, real_model=False)))
+                if i == 3 and old_model_sha:
+                    _switch(work, cs, ms, core, stub, agent, token, pending, select)
+        print(json.dumps(dict(pairs=4, source_install=True, compiled=False, switch=bool(old_model_sha), real_model=False)))
 
 
 if __name__ == "__main__":
