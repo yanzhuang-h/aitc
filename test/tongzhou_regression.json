@@ -1,5 +1,5 @@
 {"schema": 1, "seed_sha256": "8c5f081d392b32ad6eea1e8a264f1d7a804590166f925be49f487a1cf3e3f9c0",
- "review": {"ids": ["OPS01"], "reason": "70 号 P0。在线仅预备可复核快照，停写后严格重扫增删改。拒绝路径替换、未知文件、未完成事务、掩码或摘要冲突。仅副本重定位 active_manifest 并保留原件。", "base": "7ef1b1960fe7571801873d4b23a4e7d661dd4d29"},
+ "review": {"ids": ["OPS01"], "reason": "70 号 P0。可信交付侧给出完整摘要。仅复制上传件到私有目录，完成两个核验后才解析 ZIP，拒绝篡改、特殊文件、路径越界、重复和错误版本。不在上传区执行程序，不使用真实包或发布。", "base": "d4233bc55c106cb5e05db95efcabc441ee0350ed"},
  "scenarios": {
 
   "QA04": {
@@ -486,6 +486,12 @@
     "expected": "shared 与实例隔离，旧版升级保留接口写入、命名空间和已删除配置，异常恢复保持可回退。",
     "counterexample": "预检后平台继续更新、启动中断、迁移后回切、编译包启动。不能重新播种旧平台名单、覆盖用户配置或改运维原命令。",
     "required": {
+      "OPS01.115": {"test": "test/test_root_move_import.py:KitImport.test_staged_only_no_execution_no_overwrite", "kind": "synthetic"},
+      "OPS01.116": {"test": "test/test_root_move_import.py:KitImport.test_check_both_copies_before_parsing_either", "kind": "synthetic"},
+      "OPS01.117": {"test": "test/test_root_move_import.py:KitImport.test_reject_replaced_approval_and_relative_inbox", "kind": "synthetic"},
+      "OPS01.118": {"test": "test/test_root_move_import.py:KitImport.test_reject_linked_upload_and_fifo", "kind": "synthetic"},
+      "OPS01.119": {"test": "test/test_root_move_import.py:KitImport.test_reject_unsafe_zip_even_with_matching_digest", "kind": "synthetic"},
+      "OPS01.120": {"test": "test/test_root_move_import.py:KitImport.test_reject_wrong_version_and_missing_tools_or_offline_dependencies", "kind": "synthetic"},
       "OPS01.105": {"test": "test/test_root_move_data.py:MoveDataTests.test_snapshot_is_data_only_and_relocates_without_touching_old", "kind": "synthetic"},
       "OPS01.106": {"test": "test/test_root_move_data.py:MoveDataTests.test_final_pass_covers_add_delete_and_modify", "kind": "synthetic"},
       "OPS01.107": {"test": "test/test_root_move_data.py:MoveDataTests.test_selected_candidate_with_unchanged_before_and_failed_previous", "kind": "synthetic"},
