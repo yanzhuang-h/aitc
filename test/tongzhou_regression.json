@@ -1,5 +1,5 @@
 {"schema": 1, "seed_sha256": "8c5f081d392b32ad6eea1e8a264f1d7a804590166f925be49f487a1cf3e3f9c0",
- "review": {"ids": ["OPS01"], "reason": "70 号 P0 的第一项，独立工具层只接受可信路径和受信端给出的两份逐文件清单。覆盖旧包替换、路径重叠、ACL、不可执行挂载、空间不足与错误的虚拟环境绑定，不接管服务。", "base": "57b1d8a5d7ecb4f3d44fd5b4b3c68d5b85dd4f16"},
+ "review": {"ids": ["OPS01"], "reason": "70 号 P0。隔离只读检查进程、套接字、启动绑定、任务托管、环境覆盖与未完成交接。重现两套 shared 锁互不排斥，进程不可见时禁止假定可停写，未接入生产。", "base": "d6148ca7bf8931350fcd295d056ff6970a830fc6"},
  "scenarios": {
 
   "QA04": {
@@ -486,6 +486,16 @@
     "expected": "shared 与实例隔离，旧版升级保留接口写入、命名空间和已删除配置，异常恢复保持可回退。",
     "counterexample": "预检后平台继续更新、启动中断、迁移后回切、编译包启动。不能重新播种旧平台名单、覆盖用户配置或改运维原命令。",
     "required": {
+      "OPS01.95": {"test": "test/test_root_move_check.py:RootMoveCheckTests.test_missing_target_is_not_created_and_stopped_does_not_use_old_version", "kind": "synthetic"},
+      "OPS01.96": {"test": "test/test_root_move_check.py:RootMoveCheckTests.test_current_and_stale_pid_or_wrong_root", "kind": "synthetic"},
+      "OPS01.97": {"test": "test/test_root_move_check.py:RootMoveCheckTests.test_two_services_and_shared_or_partial_socket_ownership", "kind": "synthetic"},
+      "OPS01.98": {"test": "test/test_root_move_check.py:RootMoveCheckTests.test_hidden_proc_and_unknown_listener_block_stopped", "kind": "synthetic"},
+      "OPS01.99": {"test": "test/test_root_move_check.py:RootMoveCheckTests.test_automatic_restart_and_maintenance_task", "kind": "synthetic"},
+      "OPS01.100": {"test": "test/test_root_move_check.py:RootMoveCheckTests.test_live_manager_cannot_be_skipped_or_silently_fail", "kind": "synthetic"},
+      "OPS01.101": {"test": "test/test_root_move_check.py:RootMoveCheckTests.test_external_file_writer_and_locked_readonly_descriptor", "kind": "synthetic"},
+      "OPS01.102": {"test": "test/test_root_move_check.py:RootMoveCheckTests.test_uid_interpreter_environment_and_credential_redaction", "kind": "synthetic"},
+      "OPS01.103": {"test": "test/test_root_move_check.py:RootMoveCheckTests.test_active_candidate_requires_all_live_overrides", "kind": "synthetic"},
+      "OPS01.104": {"test": "test/test_root_move_check.py:RootMoveCheckTests.test_pending_and_incomplete_handoff_fail_closed", "kind": "synthetic"},
       "OPS01.91": {"test": "test/test_root_move_materials.py:MaterialTests.test_preflight_is_read_only_and_rejects_unverified_input", "kind": "synthetic"},
       "OPS01.92": {"test": "test/test_root_move_materials.py:MaterialTests.test_unsafe_parent_even_when_inner_directory_is_private", "kind": "synthetic"},
       "OPS01.93": {"test": "test/test_root_move_materials.py:MaterialTests.test_space_mount_and_acl_rejections", "kind": "synthetic"},
