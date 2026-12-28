@@ -158,7 +158,8 @@ def _check_install(version):
     for name in ("tools", ".venv", ".venv/bin"):
         check_node(version / name, optional=True)
     for name in ("release-info.json", "Server_AITC.py", ".env", ".venv/.aitc-release",
-                 "tools/update_env.sh", "tools/experience_review.py", "tools/config_upgrade.py"):
+                 ".venv/.aitc-installing", ".aitc-backfill", "tools/daily_export.py", "tools/daily_logs.py",
+                 "tools/daily_sources.py", "tools/backfill_experience.py", "tools/update_env.sh", "tools/experience_review.py", "tools/config_upgrade.py"):
         check_node(version / name, directory=False, optional=True, writable=False)
     for name in ("server.log", "AITC.log", ".aitc-config-plan.json", ".aitc-deploy-attempt"):
         check_node(version / name, directory=False, optional=True)
@@ -356,6 +357,27 @@ def writer_key(writer):
     return f"{writer[0]}:{writer[2]}:{writer[1].name}" if writer else "idle"
 
 
+def _installed_python(version):
+    marker = version / ".venv/.aitc-release"
+    if marker.is_symlink() or not marker.is_file() or marker.read_text().rstrip("\n") != str(version):
+        raise ValueError("本版环境未准备完成")
+    return ".venv/bin/python"
+
+
+def _export(action, version, args):
+    # 导出不创建部署锁、不准备环境。日包 JSON 首行和部分交付退出码原样透传。
+    if action == "daily":
+        import json
+        active = json.loads((version.parent / "shared/.aitc-upgrade/active.json").read_bytes())
+        if not isinstance(active, dict) or active.get("directory") != version.name:
+            raise ValueError("日包入口与活动版本不一致")
+        python = _installed_python(version)
+        os.execv(python, [python, "-I", "-B", "-S", "tools/daily_export.py", *args])
+    python = (_installed_python(version) if (version / ".venv").exists()
+              else os.environ.get("AITC_PYTHON") or "python3.11")
+    os.execvp(python, [python, "-I", "-B", "tools/experience_review.py", "export"])
+
+
 def launch(action, version, *, writer=None):
     env = os.environ.copy()
     if action == "preflight":
@@ -374,17 +396,20 @@ def launch(action, version, *, writer=None):
     root = str(version.parent / "shared/config")
     if os.environ.get("AITC_CONFIG_ROOT") not in (None, "", root):
         raise ValueError("AITC_CONFIG_ROOT 与实例目录不一致")
-    if action == "preflight":
+    if action in ("preflight", "backfill"):
         subprocess.run(["/bin/bash", "tools/update_env.sh", "--ensure"], check=True)
         if check(version) != writer:
             raise ValueError("环境准备期间写入者发生变化")
-    elif action == "start":
-        marker = version / ".venv/.aitc-release"
-        if marker.is_symlink() or not marker.is_file() or marker.read_text().rstrip("\n") != str(version):
-            raise ValueError("本版环境未准备完成")
-    else:
+    elif action != "start":
         raise ValueError("未知部署操作")
-    subprocess.run([".venv/bin/python", "-I", "-B", "tools/experience_review.py", action],
+    python = _installed_python(version)
+    if action == "backfill":
+        # 保持版本互斥至补训完成，配置仍由在用版本决定，不签发切换许可。
+        os.nice(15)
+        result = subprocess.run([python, "-I", "-B", "-u", "tools/experience_review.py", action],
+                                env=dict(env, TZ="Asia/Shanghai"))
+        sys.exit(result.returncode)
+    subprocess.run([python, "-I", "-B", "tools/experience_review.py", action],
                    env=dict(env, AITC_CONFIG_ROOT=root), check=True)
 
 
@@ -392,8 +417,9 @@ def main(action):
     os.umask(0o077)
     version = Path.cwd()
     try:
-        writer = check(version, report=True)
-        if os.geteuid() == 0:
+        exporting = action in ("daily", "export")
+        writer = check(version, report=not exporting)
+        if os.geteuid() == 0 and not (exporting and (version / ".venv").exists()):
             # SUDO_UID 仅代表调用来源。它不能授予加载其他用户脚本或解释器的权限。
             import shutil
             base = os.getenv("AITC_PYTHON") or shutil.which("python3.11") or shutil.which("python3")
@@ -402,6 +428,8 @@ def main(action):
             trusted_root(Path(base).parent)
             trusted_root(Path(base).resolve(strict=True))
             os.environ.update(AITC_PYTHON=base, PATH="/usr/sbin:/usr/bin:/sbin:/bin")
+        if exporting:
+            return _export(action, version, sys.argv[2:])
         with locked(version / ".aitc-maintenance.lock"):
             if writer != check(version):
                 raise ValueError("服务身份发生变化")

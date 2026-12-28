@@ -475,8 +475,11 @@ def main(argv=None):
     os.umask(0o077)
     shared = ROOT.parent / "shared"
     upgrade = None
-    if action in ("preflight", "start") and os.environ.get("AITC_CONFIG_ROOT"):
-        from tools import config_upgrade as upgrade, deployment_guard
+    from tools import deployment_guard
+    if action in ("backfill", "export"):
+        deployment_guard.check(ROOT)
+    elif os.environ.get("AITC_CONFIG_ROOT"):
+        from tools import config_upgrade as upgrade
         deployment_guard.check(ROOT)
         if shared.is_symlink():
             raise ValueError("shared 不得使用链接")
@@ -503,7 +506,6 @@ def main(argv=None):
         raise ValueError("版本 .env 的 AITC_DATA_ROOT 与 shared 位置不一致")
     if not (ROOT / "Server_AITC.py").is_file():
         raise ValueError("版本缺少 Server_AITC.py")
-    from tools import deployment_guard
     deployment_guard.check(ROOT)
     with deployment_guard.locked(shared / ".aitc-start.lock"):
         writer = deployment_guard.check(ROOT)

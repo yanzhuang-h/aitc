@@ -1,7 +1,6 @@
 """北京自然日归档。只从已登记的实例读取，不加载业务配置、模型或网络客户端。"""
 import argparse
 from datetime import date, datetime, timedelta
-import fcntl
 import hashlib
 import json
 import os
@@ -184,8 +183,8 @@ def export(shared, day=None, *, check=False):
         base = daily_sources._checked(shared / "daily_exports")
         base.mkdir(mode=0o700, exist_ok=True)
         lock = daily_sources._checked(base / ".export.lock")
-        with lock.open("a") as handle:
-            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        from tools.deployment_guard import locked
+        with locked(lock):
             with tempfile.TemporaryDirectory(dir=base, prefix=".partial-") as temp:
                 work = Path(temp)
                 (work / "files").mkdir()
@@ -212,13 +211,11 @@ def main():
     os.umask(0o077)
     os.nice(10)
     try:
-        from tools.deployment_guard import check_node
+        from tools.deployment_guard import check, check_node
         shared = ROOT.parent / "shared"
-        for path in (ROOT, shared, shared / ".aitc-upgrade"):
-            check_node(path)
-        check_node(shared / "daily_exports", optional=True)
-        check_node(shared / "daily_exports/.export.lock", directory=False, optional=True)
-        result = export(ROOT.parent / "shared", args.date, check=args.check)
+        check(ROOT)
+        check_node(shared / ".aitc-upgrade")
+        result = export(shared, args.date, check=args.check)
     except (OSError, ValueError, TypeError, KeyError, RuntimeError, tarfile.TarError) as exc:
         detail = (f"系统错误 {exc.errno} {exc.strerror}" if isinstance(exc, OSError)
                   else str(exc) if isinstance(exc, ValueError) else type(exc).__name__)
