@@ -1,6 +1,8 @@
 """追踪协议专项。使用小夹具和模拟模型，不另跑默认矩阵。"""
 from datetime import datetime
 import json
+from importlib.machinery import EXTENSION_SUFFIXES
+from types import SimpleNamespace
 import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -20,6 +22,41 @@ class TraceStepTests(unittest.TestCase):
     def setUp(self):
         self.enterContext(patch.dict(os.environ, LANGFUSE_PUBLIC_KEY="", LANGSMITH_TRACING="false",
                                     LANGCHAIN_TRACING_V2="false", AITC_OPS_FALLBACK_MODEL=""))
+
+    def test_projection_discovery_keeps_missing_versions_and_rejects_shadowing(self):
+        with self.subTest(guard="missing"), patch.object(planning, "find_spec", return_value=None):
+            row = {}
+            planning._record_turn({}, (), row, 1, None, True)
+            self.assertNotIn("turn", row)
+        with self.subTest(guard="outside"), patch.object(
+            planning, "find_spec", return_value=SimpleNamespace(origin=__file__)
+        ), patch.object(planning, "import_module") as loader:
+            with self.assertRaisesRegex(ImportError, "其他版本"):
+                planning._projection()
+            loader.assert_not_called()
+
+        root = Path(self.enterContext(TemporaryDirectory())).resolve()
+        directory = root / "agents"
+        directory.mkdir()
+        source = directory / "ops_projection.py"
+        binary = directory / ("ops_projection" + EXTENSION_SUFFIXES[0])
+        self.enterContext(patch.object(planning, "ROOT", root))
+        # 这里仅测文件选择，不加载伪扩展。下方原双轮用例实际加载本轮部署形态。
+        for label, path in (("source", source), ("extension", binary)):
+            path.touch()
+            module = SimpleNamespace(__file__=str(path), turn_record=lambda: None)
+            with (self.subTest(guard=label),
+                  patch.object(planning, "find_spec", return_value=SimpleNamespace(origin=str(path))),
+                  patch.object(planning, "import_module", return_value=module)):
+                self.assertIs(planning._projection(), module)
+            if label == "source":
+                source.unlink()
+        source.touch()
+        with self.subTest(guard="duplicate"), patch.object(
+            planning, "find_spec", return_value=SimpleNamespace(origin=str(binary))
+        ):
+            with self.assertRaisesRegex(ImportError, "同名遮蔽"):
+                planning._projection()
 
     def test_direct_step_is_identifiable_without_toolnode_or_model(self):
         with query_trace() as trace:
@@ -175,6 +212,10 @@ class TraceStepTests(unittest.TestCase):
         self.assertNotIn("private", str(invalid))
 
     def test_new_plan_and_confirmation_retain_bound_scope_and_request_ids(self):
+        projection = planning._projection()
+        self.assertIs(projection._request, _request)
+        if "AITC_RELEASE_TEST_SHA" in os.environ:
+            self.assertTrue(projection.__file__.endswith(tuple(EXTENSION_SUFFIXES)))
         root = Path(self.enterContext(TemporaryDirectory()))
         self.enterContext(patch.dict(os.environ, AITC_DIAGNOSTIC_LOG_DIR=str(root),
                                     NO_PROXY="127.0.0.1", no_proxy="127.0.0.1"))
