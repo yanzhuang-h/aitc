@@ -1,0 +1,9 @@
+app/core/tool_registry.py
+contracts/read_scope.py
+core/mcp/__init__.py
+core/mcp/plans.py
+core/mcp/plan_server.py
+core/mcp/bridge.py
+core/queries/__init__.py
+core/queries/plans.py
+core/queries/diagnostics.py

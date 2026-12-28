@@ -35,7 +35,7 @@ def _destination(root, version):
     return dst
 
 
-def _fingerprints(base, files):
+def _fingerprints(base, files, *, entry="agents/plan_cli.py"):
     result = {}
     for rel in files:
         path = base / rel
@@ -44,8 +44,8 @@ def _fingerprints(base, files):
                 or path.resolve() != path or not path.is_file()):
             raise ValueError("需要清单中的全部普通文件，禁止重复或越界")
         result[rel] = sha256(path.read_bytes()).hexdigest()
-    if "agents/plan_cli.py" not in result:
-        raise ValueError("清单缺少独立 Agent 入口")
+    if entry not in result:
+        raise ValueError(f"清单缺少入口 {entry}")
     return result
 
 
@@ -73,7 +73,27 @@ assert Path(agents.plan_cli.__file__).resolve() == root / "agents/plan_cli.py"
 """
 
 
+def _receipt(dst, name):
+    path = dst / name
+    if path.is_symlink() or not path.is_file():
+        raise ValueError("没有可复核的同服务收据")
+    return json.loads(path.read_bytes())
+
+
+def _inventory(dst, files, receipt_name):
+    # 不扫描虚拟环境。拒绝额外源码、同名扩展、重复资源或运行数据混入。
+    for node in dst.iterdir():
+        if node.is_symlink():
+            raise ValueError("版本目录不能混入链接")
+        if node.name in {".venv", receipt_name}:
+            continue
+        for path in ([node] if not node.is_dir() else node.rglob("*")):
+            if path.is_symlink() or (not path.is_dir() and path.relative_to(dst).as_posix() not in files):
+                raise ValueError("版本目录存在收据之外的文件")
+
+
 def _verify(dst, receipt):
+    _inventory(dst, receipt["files"], _RECEIPT)
     if receipt["sha"] != dst.name or _fingerprints(dst, receipt["files"]) != receipt["files"]:
         raise ValueError("安装文件或版本不一致，保留当前版本")
     python = dst / ".venv/bin/python"
@@ -83,24 +103,25 @@ def _verify(dst, receipt):
                    cwd=dst, env=env, check=True, timeout=40)
 
 
-def _prepare(root, src, version, wheels, files):
+def _prepare(root, src, version, wheels, files, *, entry="agents/plan_cli.py",
+             dependencies=("requirements.txt", "requirements/agent.txt"), receipt_file=_RECEIPT,
+             verify=_verify):
     src = Path(src).resolve()
     if (src / ".git").exists() or (src / ".env").exists() or Path(root).resolve().is_relative_to(src):
         raise ValueError("需使用干净 Git 导出并另选独立安装根")
     dst = _destination(root, version)
-    sources = _fingerprints(src, files)
-    receipt = dict(sha=version, files=sources, dependencies={
-        name: sha256((src / name).read_bytes()).hexdigest()
-        for name in ("requirements.txt", "requirements/agent.txt")
-    })
+    sources = _fingerprints(src, files, entry=entry)
+    hashes = _fingerprints(src, dependencies, entry=dependencies[-1]) if dependencies else {}
+    receipt = dict(sha=version, files=sources, dependencies=hashes)
     if dst.exists():
-        if receipt != json.loads((dst / _RECEIPT).read_text()):
+        if receipt != _receipt(dst, receipt_file):
             raise ValueError("该版本已安装且来源不一致，请核对导出版本")
-        _verify(dst, receipt)
+        verify(dst, receipt)
         return dst
-    wheels = Path(wheels).resolve(strict=True)
-    if not wheels.is_dir():
-        raise ValueError("需要本机离线轮子目录")
+    if dependencies:
+        wheels = Path(wheels).resolve(strict=True)
+        if not wheels.is_dir():
+            raise ValueError("需要本机离线轮子目录")
     # venv 脚本绑定绝对路径。在最终目录构建，校验通过前不改 current。
     dst.mkdir(mode=0o700)
     try:
@@ -109,11 +130,12 @@ def _prepare(root, src, version, wheels, files):
             shutil.copyfile(src / rel, dst / rel)
         env = dict(PATH=os.defpath, HOME=str(dst))
         subprocess.run([sys.executable, "-I", "-m", "venv", dst / ".venv"], env=env, check=True)
-        subprocess.run([dst / ".venv/bin/python", "-I", "-m", "pip", "--isolated", "--disable-pip-version-check",
-                        "install", "-q", "--no-cache-dir", "--no-index", "--find-links", wheels, "--only-binary=:all:",
-                        "-r", src / "requirements/agent.txt"], env=env, check=True)
-        _verify(dst, receipt)
-        (dst / _RECEIPT).write_text(json.dumps(receipt))
+        if dependencies:
+            subprocess.run([dst / ".venv/bin/python", "-I", "-m", "pip", "--isolated", "--disable-pip-version-check",
+                            "install", "-q", "--no-cache-dir", "--no-index", "--find-links", wheels, "--only-binary=:all:",
+                            "-r", src / dependencies[-1]], env=env, check=True)
+        verify(dst, receipt)
+        (dst / receipt_file).write_text(json.dumps(receipt))
     except BaseException:
         # 仅清理由上面 mkdir 独占新建的目录，私有配置、会话、日志都在版本目录外。
         shutil.rmtree(dst)
@@ -160,7 +182,7 @@ def _select(dst):
 
 def activate(root, version):
     dst = _destination(root, version)
-    _verify(dst, json.loads((dst / _RECEIPT).read_text()))
+    _verify(dst, _receipt(dst, _RECEIPT))
     _select(dst)
 
 
