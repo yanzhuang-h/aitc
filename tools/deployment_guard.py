@@ -216,7 +216,16 @@ def check_migration(version, shared):
         _inheritance(version.parent)
     check_node(version)
     check_node(shared, optional=True)
-    for name in ("config", "config/lib", "config_versions", ".aitc-upgrade", "experience_history", "experience_reviews"):
+    # 守卫早于应用加载。只检查受管配置各层，缺省文件仍由原有迁移逻辑判断。
+    for name in ("config", "config/lib", "config/runtime", "config/time_schedule",
+                 "config/time_schedule/schedule_json", "datahub", "datahub/runtime"):
+        folder = shared / name
+        check_node(folder, optional=True)
+        if name not in ("datahub", "config/time_schedule") and folder.exists():
+            for item in folder.iterdir():
+                if item.suffix == ".json":
+                    check_node(item, directory=False, optional=True, writable=False)
+    for name in ("config_versions", ".aitc-upgrade", "experience_history", "experience_reviews"):
         check_node(shared / name, optional=True)
     # run_history.record 在启动时即追加；目录或历史文件尚未创建属于正常首装。
     check_existing(shared / "experience_history/events.jsonl", os.O_WRONLY | os.O_APPEND)
@@ -239,9 +248,15 @@ def _log_day():
 
 
 def _check_data(shared):
-    for name in ("datahub", "datahub/runtime", "logs_data",
+    for name in ("logs_data", "logs_data/experience_pool", "logs_data/experience_pool/daily",
                  "server_logs", "daily_exports"):
         check_node(shared / name, optional=True)
+    # 日更和启动补跑都可能落在已有日期目录，不只复核当前日期。
+    daily = shared / "logs_data/experience_pool/daily"
+    if daily.exists():
+        for folder in daily.iterdir():
+            if folder.match("????-??-??"):
+                check_node(folder)
     check_existing(shared / "daily_exports/.export.lock", os.O_WRONLY | os.O_APPEND)
     for name in ("export_daily.sh",
                  ".aitc-upgrade/active.json", ".aitc-upgrade/handover.json", ".aitc-upgrade/ready.json"):
@@ -369,12 +384,10 @@ def revoke_local_attempt(version, shared):
         return
     if shared != version.parent / "shared" or version.resolve() != version:
         raise ValueError("无法确认候选版本与实例绑定")
-    # 只核验既有对象的身份。继承 ACL 和历史锁可用性留给完整预检，
-    # 否则新的合法预检在此处失败，修复目录后旧回执又会生效。
-    for folder in (version.parent, version, shared, shared / ".aitc-upgrade"):
-        check_node(folder, writable=False, optional=folder in (shared, shared / ".aitc-upgrade"))
-    check_node(shared / ".aitc-upgrade/active.json", directory=False, writable=False, optional=True)
-    _active_version(shared)
+    # 拒绝在不可信 shared 上读写。这里只能注销本账户、本候选目录的许可，
+    # 共享根及活动记录的身份仍由随后的完整预检核实，不能反过来阻止撤销。
+    check_node(version.parent, writable=False)
+    check_node(version, writable=False)
     writer = inspect_writer(version.parent)
     if writer and writer[2] != os.geteuid():
         raise ValueError("服务进程 UID 与部署账户不同")

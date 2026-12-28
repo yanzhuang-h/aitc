@@ -504,6 +504,18 @@ class UpgradeTests(TestCase):
             self.switch()
         self.process.return_value = (10, old, upgrade._env(old))
         self.preview()
+        # 现场 shared 0777 触发早退。即使恢复目录权限也不能复用旧许可。
+        original_mode = self.shared.stat().st_mode & 0o777
+        self.shared.chmod(0o777)
+        try:
+            result = deploy()
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("组或其他用户可写", result.stderr)
+            self.assertIn("停旧", result.stderr)
+        finally:
+            self.shared.chmod(original_mode)
+        self.assertIsNone(upgrade._prepared(self.version, self.shared))
+        self.preview()
         acl = struct.pack("<I", 2) + b"".join(struct.pack("<HHI", tag, bits, 0xffffffff)
                                                  for tag, bits in ((1, 7), (4, 7), (32, 0)))
         get = os.getxattr

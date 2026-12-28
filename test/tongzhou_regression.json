@@ -1,5 +1,5 @@
 {"schema": 1, "seed_sha256": "8c5f081d392b32ad6eea1e8a264f1d7a804590166f925be49f487a1cf3e3f9c0",
- "review": {"ids": ["OPS01"], "reason": "70 号 P0。在用及待用经验池日更锁、历史事件、相位检查、历史 EXP 与预测路径不放过。缺失时不建、不抢、不改。原升级入口也验证解释器搜索路径隔离。双次交接、跨日轮转与导出真实执行，时钟和进程发现受控。", "base": "68b865459c7ade76972731f2c78130e099b29b8e"},
+ "review": {"ids": ["OPS01"], "reason": "70 号 P0。核实候选目录和写入者后持版本锁注销本版许可，拒绝从不受信的 shared 读取。OPS01.84 新增 0777 故障复原后旧票仍不可复用，保留并发和异主用例。覆盖多层共享配置、日更和时段目录。", "base": "4d96cc29ee95d10e1b3c0a712239071a759b1285"},
  "scenarios": {
 
   "QA04": {
@@ -486,6 +486,7 @@
     "expected": "shared 与实例隔离，旧版升级保留接口写入、命名空间和已删除配置，异常恢复保持可回退。",
     "counterexample": "预检后平台继续更新、启动中断、迁移后回切、编译包启动。不能重新播种旧平台名单、覆盖用户配置或改运维原命令。",
     "required": {
+      "OPS01.159": {"test": "test/test_release_commands.py:ReleaseCommandTests.test_nested_runtime_permissions_block_deploy_before_first_write", "kind": "synthetic", "count": 9, "subtests": {"relative": 9}},
       "OPS01.155": {"test": "test/test_release_commands.py:ReleaseCommandTests.test_runtime_output_paths_are_checked_without_overwriting", "kind": "synthetic", "count": 5, "subtests": {"name": 5}},
       "OPS01.151": {"test": "test/test_deployment_lifecycle.py:DeploymentLifecycle.test_deploy_rejects_unsafe_writers_before_environment_preparation", "kind": "synthetic", "count": 4, "subtests": {"relative": 4}},
       "OPS01.152": {"test": "test/test_deployment_lifecycle.py:DeploymentLifecycle.test_cutover_rechecks_history_and_locks_without_creating_them", "kind": "synthetic", "count": 2, "subtests": {"name": 2}},
