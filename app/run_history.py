@@ -6,6 +6,7 @@ import logging.handlers
 import os
 from pathlib import Path
 import shutil
+import stat
 import tempfile
 import time
 from uuid import uuid4
@@ -28,6 +29,20 @@ def _run_dir():
 
 
 class _Segment(logging.handlers.TimedRotatingFileHandler):
+    def rotate(self, source, dest):
+        # 先断开本启动段创建的别名。若在 rename 后、新段 _open 前退出，
+        # 旧日志仍完整留在 shared，但版本目录不能遗留指向归档的硬链接。
+        alias = paths.PROJECT_ROOT / "server.log"
+        try:
+            link = alias.lstat()
+            current = os.lstat(source)
+        except FileNotFoundError:
+            pass
+        else:
+            if stat.S_ISREG(link.st_mode) and link.st_nlink == 2 and os.path.samestat(link, current):
+                alias.unlink()
+        super().rotate(source, dest)
+
     def _open(self):
         # 每个启动段用独立物理日志。旧命令仍可从版本目录读取同一 inode。
         stream = super()._open()
@@ -37,7 +52,8 @@ class _Segment(logging.handlers.TimedRotatingFileHandler):
                 raise ValueError("不接管已有日志链接")
             if active.exists() and active.stat().st_nlink == 1:
                 backup = active.with_name("server.log.before-" + uuid4().hex)
-                os.link(active, backup)
+                # 移走旧的单链原件，避免 replace 新别名前中断留下无法确认的双链接。
+                active.rename(backup)
             alias = active.with_name(".server-" + uuid4().hex)
             os.link(self.baseFilename, alias)
             os.replace(alias, active)

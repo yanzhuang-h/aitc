@@ -1,5 +1,5 @@
 {"schema": 1, "seed_sha256": "8c5f081d392b32ad6eea1e8a264f1d7a804590166f925be49f487a1cf3e3f9c0",
- "review": {"ids": ["OPS01"], "reason": "70 号 P0。核实候选目录和写入者后持版本锁注销本版许可，拒绝从不受信的 shared 读取。OPS01.84 新增 0777 故障复原后旧票仍不可复用，保留并发和异主用例。覆盖多层共享配置、日更和时段目录。", "base": "4d96cc29ee95d10e1b3c0a712239071a759b1285"},
+ "review": {"ids": ["OPS01"], "reason": "70 号 P0。仅在受管别名与当前段同一 inode 且链接数恰为二时，轮转前先断开别名；归档保留唯一原件，后续重验保护不放宽。新包显式 0600，旧包及重复导出不改权限。", "base": "19c12d27188df3a6cd2724c20576bbafeaa8efe1"},
  "scenarios": {
 
   "QA04": {
@@ -486,6 +486,10 @@
     "expected": "shared 与实例隔离，旧版升级保留接口写入、命名空间和已删除配置，异常恢复保持可回退。",
     "counterexample": "预检后平台继续更新、启动中断、迁移后回切、编译包启动。不能重新播种旧平台名单、覆盖用户配置或改运维原命令。",
     "required": {
+      "OPS01.160": {"test": "test/test_run_history.py:BootEvidence.test_alias_creation_fails_without_stranding_legacy_hardlink", "kind": "synthetic"},
+      "OPS01.156": {"test": "test/test_run_history.py:BootEvidence.test_interrupted_midnight_rotation_preserves_history_and_allows_recheck", "kind": "synthetic"},
+      "OPS01.157": {"test": "test/test_daily_export.py:DailyExport.test_new_archive_does_not_depend_on_umask", "kind": "synthetic"},
+      "OPS01.158": {"test": "test/test_daily_export.py:DailyExport.test_existing_read_only_default_acl_keeps_new_archive_private", "kind": "synthetic"},
       "OPS01.159": {"test": "test/test_release_commands.py:ReleaseCommandTests.test_nested_runtime_permissions_block_deploy_before_first_write", "kind": "synthetic", "count": 9, "subtests": {"relative": 9}},
       "OPS01.155": {"test": "test/test_release_commands.py:ReleaseCommandTests.test_runtime_output_paths_are_checked_without_overwriting", "kind": "synthetic", "count": 5, "subtests": {"name": 5}},
       "OPS01.151": {"test": "test/test_deployment_lifecycle.py:DeploymentLifecycle.test_deploy_rejects_unsafe_writers_before_environment_preparation", "kind": "synthetic", "count": 4, "subtests": {"relative": 4}},

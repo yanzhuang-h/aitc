@@ -1,6 +1,7 @@
 import json
 import os
 from pathlib import Path
+from tools import deployment_guard
 from tempfile import TemporaryDirectory
 from unittest import TestCase
 from unittest.mock import patch
@@ -10,6 +11,55 @@ from lib.data_ANS.experience_release import _canonical_hash
 
 
 class BootEvidence(TestCase):
+    def test_alias_creation_fails_without_stranding_legacy_hardlink(self):
+        root = Path(self.enterContext(TemporaryDirectory()))
+        version = root / "release"
+        version.mkdir()
+        prior = version / "server.log"
+        prior.write_bytes(b"prior")
+        self.enterContext(patch.object(paths, "PROJECT_ROOT", version))
+        with patch.object(os, "replace", side_effect=OSError("interrupted")):
+            handler = history._Segment(root / "new.log")
+            handler.close()
+        backup, = version.glob("server.log.before-*")
+        self.assertEqual(backup.read_bytes(), b"prior")
+        self.assertEqual(backup.stat().st_nlink, 1)
+        self.assertFalse(prior.exists())
+        deployment_guard.check_node(prior, directory=False, optional=True)
+
+    def test_interrupted_midnight_rotation_preserves_history_and_allows_recheck(self):
+        parent = Path(self.enterContext(TemporaryDirectory())).resolve()
+        shared, version = parent / "shared", parent / "release"
+        version.mkdir()
+        (version / "release-info.json").write_text('{"version":"1","commit":"abc"}')
+        for name, value in {"DATA_ROOT": shared, "CONFIG_ROOT": shared / "config", "PROJECT_ROOT": version}.items():
+            self.enterContext(patch.object(paths, name, value))
+        self.enterContext(patch.object(history, "_run", None))
+        handler = history.log_handler()
+        self.addCleanup(handler.close)
+        alias = version / "server.log"
+        boot = history._run_dir()
+        handler.stream.write("before-midnight")
+        handler.flush()
+        self.assertTrue(alias.samefile(boot / "server.log"))
+
+        def interrupted(source, dest):
+            os.rename(source, dest)
+            raise InterruptedError("after rename")
+
+        handler.rotator = interrupted
+        with self.assertRaises(InterruptedError):
+            handler.doRollover()
+        archived, = boot.glob("server.log.????-??-??")
+        self.assertEqual(archived.read_text(), "before-midnight")
+        self.assertEqual(archived.stat().st_nlink, 1)
+        self.assertFalse(alias.exists())
+        deployment_guard.check(version)
+        self.addCleanup(history.log_handler().close)
+        deployment_guard.check(version)
+        self.assertTrue(alias.samefile(history._run_dir() / "server.log"))
+        self.assertEqual(archived.read_text(), "before-midnight")
+
     def test_per_boot_log_and_experience_revisions(self):
         shared = Path(self.enterContext(TemporaryDirectory()))
         version = shared / "release"

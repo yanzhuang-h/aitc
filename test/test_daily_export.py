@@ -90,6 +90,31 @@ class DailyExport(TestCase):
         self.assertFalse((self.shared / "daily_exports").exists())
         self.assertFalse((self.parent / "demo/.aitc-maintenance.lock").exists())
 
+    def test_new_archive_does_not_depend_on_umask(self):
+        stage = self.parent / "stage"
+        stage.mkdir()
+        source = stage / "manifest.json"
+        source.write_bytes(b"{}")
+        archive = self.parent / "day.tar.gz"
+        previous = os.umask(0)
+        try:
+            daily_export._pack(stage, archive, {source.name: daily_export._hash(source)})
+        finally:
+            os.umask(previous)
+        self.assertEqual(archive.stat().st_mode & 0o777, 0o600)
+
+    def test_existing_read_only_default_acl_keeps_new_archive_private(self):
+        import struct
+
+        folder = self.shared / "daily_exports"
+        folder.mkdir(mode=0o700)
+        acl = struct.pack("<I", 2) + b"".join(
+            struct.pack("<HHI", tag, bits, 0xFFFFFFFF) for tag, bits in ((1, 7), (4, 5), (32, 5)))
+        os.setxattr(folder, "system.posix_acl_default", acl)
+        day = self.run_export()
+        self.assertEqual(Path(day["path"]).stat().st_mode & 0o777, 0o600)
+        self.assertTrue(self.run_export()["reused"])
+
     def test_one_command_retry_and_missing_core_log(self):
         self.assertFalse(self.run_export("--check")["deliverable"])
         self.assertFalse((self.shared/"daily_exports").exists())
