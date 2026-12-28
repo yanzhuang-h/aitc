@@ -1,5 +1,5 @@
 {"schema": 1, "seed_sha256": "8c5f081d392b32ad6eea1e8a264f1d7a804590166f925be49f487a1cf3e3f9c0",
- "review": {"ids": ["OPS01"], "reason": "70 号 P0。隔离只读检查进程、套接字、启动绑定、任务托管、环境覆盖与未完成交接。重现两套 shared 锁互不排斥，进程不可见时禁止假定可停写，未接入生产。", "base": "d6148ca7bf8931350fcd295d056ff6970a830fc6"},
+ "review": {"ids": ["OPS01"], "reason": "70 号 P0。在线仅预备可复核快照，停写后严格重扫增删改。拒绝路径替换、未知文件、未完成事务、掩码或摘要冲突。仅副本重定位 active_manifest 并保留原件。", "base": "7ef1b1960fe7571801873d4b23a4e7d661dd4d29"},
  "scenarios": {
 
   "QA04": {
@@ -486,6 +486,15 @@
     "expected": "shared 与实例隔离，旧版升级保留接口写入、命名空间和已删除配置，异常恢复保持可回退。",
     "counterexample": "预检后平台继续更新、启动中断、迁移后回切、编译包启动。不能重新播种旧平台名单、覆盖用户配置或改运维原命令。",
     "required": {
+      "OPS01.105": {"test": "test/test_root_move_data.py:MoveDataTests.test_snapshot_is_data_only_and_relocates_without_touching_old", "kind": "synthetic"},
+      "OPS01.106": {"test": "test/test_root_move_data.py:MoveDataTests.test_final_pass_covers_add_delete_and_modify", "kind": "synthetic"},
+      "OPS01.107": {"test": "test/test_root_move_data.py:MoveDataTests.test_selected_candidate_with_unchanged_before_and_failed_previous", "kind": "synthetic"},
+      "OPS01.108": {"test": "test/test_root_move_data.py:MoveDataTests.test_rejects_outside_and_corrupt_versions_including_same_basename", "kind": "synthetic", "count": 5, "subtests": {"field": 5}},
+      "OPS01.109": {"test": "test/test_root_move_data.py:MoveDataTests.test_rejects_suspicious_files_and_unknown_authority", "kind": "synthetic", "count": 7, "subtests": {"rel": 7}},
+      "OPS01.110": {"test": "test/test_root_move_data.py:MoveDataTests.test_refuses_pending_ambiguous_masks_and_busy_pool", "kind": "synthetic", "count": 3, "subtests": {"state": 3}},
+      "OPS01.111": {"test": "test/test_root_move_data.py:MoveDataTests.test_mutation_during_copy_invalidates_snapshot", "kind": "synthetic"},
+      "OPS01.112": {"test": "test/test_root_move_data.py:MoveDataTests.test_live_log_prefix_is_fixed_and_new_minute_waits_for_stopped_scan", "kind": "synthetic"},
+      "OPS01.113": {"test": "test/test_root_move_data.py:MoveDataTests.test_live_log_rewrite_or_replacement_and_late_settings_are_not_an_append", "kind": "synthetic", "count": 5, "subtests": {"case": 5}},
       "OPS01.95": {"test": "test/test_root_move_check.py:RootMoveCheckTests.test_missing_target_is_not_created_and_stopped_does_not_use_old_version", "kind": "synthetic"},
       "OPS01.96": {"test": "test/test_root_move_check.py:RootMoveCheckTests.test_current_and_stale_pid_or_wrong_root", "kind": "synthetic"},
       "OPS01.97": {"test": "test/test_root_move_check.py:RootMoveCheckTests.test_two_services_and_shared_or_partial_socket_ownership", "kind": "synthetic"},
