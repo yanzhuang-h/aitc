@@ -48,7 +48,8 @@ HTTP, TCP = 27811, 27812
 MATERIAL = HELPER.parent / "material"
 BASE = HELPER.parent / "TLSserver"
 SOURCE = Path("/home/user/Server_AITC/TLSserver")
-OLD, FIRST, RESERVE, NEW = SOURCE / m.OLD, BASE / m.OLD, BASE / m.RESERVE, BASE / m.NEXT
+UPGRADE = m.FIX if (MATERIAL / m.FIX).is_dir() else m.NEXT
+OLD, FIRST, RESERVE, NEW = SOURCE / m.OLD, BASE / m.OLD, BASE / m.RESERVE, BASE / UPGRADE
 # 仅限 tmpfs，版本号是合成标识，commit 使用本次实测 SHA。
 DEV = BASE / "AITC-V3.0.9999.1"
 SHARED = BASE / "shared"
@@ -74,7 +75,19 @@ def write(path, obj):
 def setup():
     assert not SOURCE.exists() and not BASE.exists()
     manifest = {}
-    for name, commit in m.COMMITS.items():
+    site = m.Site(SOURCE, BASE, MATERIAL, PYTHON, HTTP, TCP, UPGRADE)
+    wheels = sorted(Path("/opt/wheels").glob("*.whl"))
+    if UPGRADE == m.FIX:
+        rows = Path("/root/wheels.sha256").read_text().splitlines()
+        wheels = []
+        for row in rows:
+            digest, name = row.split()
+            assert name == Path(name).name and name.endswith(".whl")
+            wheel = Path("/opt/wheels") / name
+            assert not wheel.is_symlink() and m.digest(wheel) == digest
+            wheels.append(wheel)
+        assert len(set(wheels)) == len(wheels) > 0
+    for name, commit in site.commits.items():
         version = MATERIAL / name
         (version / ".env").write_text(f"""AITC_TCP_HOST=127.0.0.1
 AITC_HTTP_HOST=127.0.0.1
@@ -91,17 +104,21 @@ AITC_PLAN_BRIDGE_ENABLED=0
 AITC_DECISION_INTERVAL_SECONDS=10
 AITC_RESULT_SEND_INTERVAL_SECONDS=2
 """)
-        write(version / "release-info.json", dict(version=name.removeprefix("AITC-V"), commit=commit))
+        identity = dict(version=name.removeprefix("AITC-V"), commit=commit)
+        if name == m.FIX:
+            assert read(version / "release-info.json") == identity
+        else:
+            write(version / "release-info.json", identity)
         folder = version / "offline_wheels"
         folder.mkdir()
         (version / "requirements.txt").rename(folder / "requirements.txt")
-        for wheel in Path("/opt/wheels").glob("*.whl"):
+        for wheel in wheels:
             assert wheel.is_file() and not wheel.is_symlink()
             shutil.copyfile(wheel, folder / wheel.name)
         manifest[name] = m.inventory(version)
     write(MATERIAL / "manifest.json", manifest)
     write(HELPER / "instance.json", dict(source=str(SOURCE), target=str(BASE), material=str(MATERIAL),
-                                         python=str(PYTHON), http=HTTP, tcp=TCP))
+                                         python=str(PYTHON), http=HTTP, tcp=TCP, upgrade=UPGRADE))
     # 只在隔离根内拼装两个不可发布的合成输入，模拟不可信的上传暂存区。
     fixture = Path("/root/source-fixture")
     MATERIAL.rename(fixture)
@@ -255,6 +272,16 @@ def edit(road, seconds):
     assert api("road_info/update", Cross_id=road, road_info={"1": phase})["saved"]
 
 
+def compiled(version, pid):
+    if version == NEW and UPGRADE == m.FIX:
+        ext, = (version / "app").glob("run_history*.so")
+        assert not (version / "app/run_history.py").exists()
+        assert m.digest(ext) == m.digest(MATERIAL / UPGRADE / ext.relative_to(version))
+        maps = Path(f"/proc/{pid}/maps").read_text().splitlines()
+        assert any("r-x" in row and row.endswith(" " + str(ext)) for row in maps)
+        log("mapped", pid=pid, sha256=m.digest(ext), business=m.FIX_COMMIT)
+
+
 def online(version, expected=None, start=False):
     if start:
         writer(None)
@@ -264,6 +291,10 @@ def online(version, expected=None, start=False):
     if expected:
         assert current == expected
     if version in (NEW, DEV):
+        if version == NEW and UPGRADE == m.FIX:
+            from root_move import cli as migration
+            migration.check._runtime(Path(f"/proc/{pid}"), version, migration._settings(version / ".env"), (HTTP, TCP))
+            compiled(version, pid)
         active = read(ACTIVE)
         assert active["pid"] == pid and active["service_uid"] == 0
         assert active["release"] == read(version / "release-info.json")
@@ -351,18 +382,18 @@ def preflight(origin, target=NEW):
 
 def install_candidate():
     Path("/root/development").rename(DEV)
-    assert (DEV / "requirements.txt").read_bytes() == (MATERIAL / m.NEXT / "offline_wheels/requirements.txt").read_bytes()
-    shutil.copytree(MATERIAL / m.NEXT / "offline_wheels", DEV / "offline_wheels")
-    shutil.copyfile(MATERIAL / m.NEXT / ".env", DEV / ".env")
+    assert (DEV / "requirements.txt").read_bytes() == (MATERIAL / UPGRADE / "offline_wheels/requirements.txt").read_bytes()
+    shutil.copytree(MATERIAL / UPGRADE / "offline_wheels", DEV / "offline_wheels")
+    shutil.copyfile(MATERIAL / UPGRADE / ".env", DEV / ".env")
     write(DEV / "release-info.json", dict(version=DEV.name.removeprefix("AITC-V"), commit=sys.argv[-1]))
 
 
 def rejected():
-    if MODE == "retry":
+    if MODE == "retry" and UPGRADE != m.FIX:
         install_candidate()
         target = DEV
     else:
-        shutil.copytree(MATERIAL / m.NEXT, NEW)
+        shutil.copytree(MATERIAL / UPGRADE, NEW)
         target = NEW
     before = pair(FIRST)
     pid = writer(FIRST)
@@ -505,11 +536,12 @@ main()
             try:
                 if not os.path.samestat(prior, alias.stat()) and pair(version):
                     break
-            except ConnectionRefusedError:
+            except (ConnectionRefusedError, FileNotFoundError):
                 pass
             time.sleep(.2)
         else:
             raise TimeoutError("隔离服务启动超时")
+        compiled(version, proc.pid)
         boot, = (p for p in (SHARED / "server_logs").glob("*/server.log") if alias.samefile(p))
         loopback(version, proc)
         for number in (1, 2):
@@ -520,8 +552,11 @@ main()
             os.replace(next_tick, clock)
             limit = time.monotonic() + 25
             while time.monotonic() < limit:
-                if not os.path.samestat(previous, alias.stat()) and alias.samefile(boot):
-                    break
+                try:
+                    if not os.path.samestat(previous, alias.stat()) and alias.samefile(boot):
+                        break
+                except FileNotFoundError:  # 在替换其中一条链接的瞬间继续等，随后仍须核验两者 inode。
+                    pass
                 assert proc.poll() is None
                 time.sleep(.1)
             archive = boot.with_name("server.log." + day)
@@ -544,6 +579,55 @@ main()
 
 
 
+def pickup(shared, day, result):
+    """只在隔离演练中模拟受权取件。接收进程仅获本次日包的只读描述符。"""
+    path = shared / "daily_exports" / f"{day}.tar.gz"
+    if (result.get("deliverable") is not True or result.get("status") != "complete"
+            or result.get("day") != day or result.get("path") != str(path)):
+        return False
+    assert path.resolve(strict=True) == path
+    before = {p: p.lstat() for p in (shared, path.parent, path)}
+    assert stat.S_IMODE(before[path.parent].st_mode) == 0o700
+    assert stat.S_IMODE(before[path].st_mode) == 0o600
+    assert all(s.st_uid == s.st_gid == 0 for s in before.values())
+    assert stat.S_ISREG(before[path].st_mode) and before[path].st_nlink == 1
+    if m.digest(path) != result.get("sha256"):
+        return False
+    # 接收端没有原目录视图。不同账号的 SFTP 认证另需现场验证。
+    receive = """
+import hashlib, os, sys
+os.chroot(".")
+os.chdir("/")
+assert not os.listdir("/")
+try:
+    os.open(sys.argv[1], os.O_RDONLY)
+except FileNotFoundError:
+    pass
+else:
+    raise AssertionError("接收端能直接访问原路径")
+with open("received.tar.gz", "xb") as dst:
+    while block := sys.stdin.buffer.read(1024 * 1024):
+        dst.write(block)
+with open("received.tar.gz", "rb") as src:
+    print(hashlib.file_digest(src, "sha256").hexdigest())
+"""
+    from tempfile import TemporaryDirectory
+    with TemporaryDirectory() as inbox, path.open("rb") as src:
+        assert os.path.samestat(before[path], os.fstat(src.fileno()))
+        incoming = subprocess.run([PYTHON, "-I", "-B", "-S", "-c", receive, path], cwd=inbox,
+                                  stdin=src, stdout=subprocess.PIPE, timeout=30, check=True, env=ENV)
+        saved = Path(inbox) / "received.tar.gz"
+        assert stat.S_IMODE(saved.stat().st_mode) == 0o600
+        assert incoming.stdout.decode().strip() == m.digest(saved) == result["sha256"]
+        assert saved.stat().st_size == result["size"]
+    for p, original in before.items():
+        now = p.lstat()
+        assert os.path.samestat(now, original) and original.st_ctime_ns == now.st_ctime_ns
+    log("pickup", day=day, receiver="empty_chroot", direct_access=False, mode="0600",
+        sha256=result["sha256"], size=result["size"])
+    return True
+
+
 def upgrades(road):
     preflight(FIRST)
     edit(road, 33)
@@ -560,6 +644,7 @@ def upgrades(road):
     output = invoke(BASE, "/bin/bash", "shared/export_daily.sh", rc=2)
     partial = json.loads(output.splitlines()[0])
     assert partial["status"] == "partial" and not partial["deliverable"] and writer(NEW) == pid
+    assert not pickup(SHARED, partial["day"], partial)
     # 上一套固定版本经过轮转后再向本次开发提交交接，二者绝不共用 .venv。
     stop(NEW)
     midnight(NEW)
@@ -595,18 +680,22 @@ def upgrades(road):
     assert m.digest(FIRST / "lib/road_info.json") == preserved
     audit("shutdown")
     # 北京相邻两日独立合成材料，完全隔离于上面真实启动、升级、回滚的实例。
-    sys.path[:0] = ["/root/fixture", str(MATERIAL / m.NEXT)]
+    sys.path[:0] = ["/root/fixture", str(MATERIAL / UPGRADE)]
     from test.test_daily_export import prepare
 
     for offset in (2, 1):
         day = str(datetime.now(ZoneInfo("Asia/Shanghai")).date() - timedelta(days=offset))
         root = Path("/root") / day
         prepare(root, day)
+        assert m.digest(root / "demo/tools/daily_export.py") == m.digest(MATERIAL / UPGRADE / "tools/daily_export.py")
         args = ["--date", day] if offset == 2 else []
         result = json.loads(invoke(root, "/bin/bash", "shared/export_daily.sh", *args).splitlines()[0])
         assert result["day"] == day and result["deliverable"] and m.digest(Path(result["path"])) == result["sha256"]
         with tarfile.open(result["path"]) as tar:
             assert json.load(tar.extractfile("manifest.json"))["gaps"] == []
+        assert not pickup(root / "shared", day, dict(result, path=str(root / "wrong.tar.gz")))
+        assert not pickup(root / "shared", day, dict(result, sha256="0" * 64))
+        assert pickup(root / "shared", day, result)
         audit(day, root)
         log("daily", simulated=True, day=day, sha256=result["sha256"])
 

@@ -115,6 +115,24 @@ class DailyExport(TestCase):
         self.assertEqual(Path(day["path"]).stat().st_mode & 0o777, 0o600)
         self.assertTrue(self.run_export()["reused"])
 
+    def test_one_archive_read_only_receipt_preserves_private_source(self):
+        result = self.run_export()
+        path = self.shared / "daily_exports" / f"{self.day}.tar.gz"
+        self.assertTrue(result["deliverable"])
+        self.assertEqual(result["path"], str(path))
+        self.assertEqual(path.parent.stat().st_mode & 0o777, 0o700)
+        before = path.stat()
+        self.assertEqual((before.st_uid, before.st_mode & 0o777, before.st_nlink), (os.geteuid(), 0o600, 1))
+        # 只传本次日包的只读描述符，接收方独立计算摘要。异账号访问另做受控专项。
+        with path.open("rb") as src:
+            read = subprocess.run([sys.executable, "-I", "-B", "-S", "-c",
+                                   "import hashlib,sys; print(hashlib.file_digest(sys.stdin.buffer,'sha256').hexdigest())"],
+                                  stdin=src, capture_output=True, check=True, timeout=30)
+        self.assertEqual(read.stdout.decode().strip(), result["sha256"])
+        after = path.stat()
+        self.assertTrue(os.path.samestat(before, after))
+        self.assertEqual(before.st_ctime_ns, after.st_ctime_ns)
+
     def test_one_command_retry_and_missing_core_log(self):
         self.assertFalse(self.run_export("--check")["deliverable"])
         self.assertFalse((self.shared/"daily_exports").exists())
