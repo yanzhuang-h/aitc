@@ -47,3 +47,24 @@ class InstalledChainProofTests(TestCase):
             distribution([])
         with self.assertRaises(AssertionError):
             distribution([1, float("nan")])
+
+    def test_revocation_requires_core_denial_and_no_disclosure(self):
+        from test.fixtures.service_chain import verify_denial
+
+        row = dict(batch_id="batch-b", decision_trace_id="decision-b")
+        read = dict(at=1, count=1, road=ROAD, batch="batch-b")
+        wire = dict(statuses=[403], sizes=[0])
+        refused = dict(data=dict(status="unavailable"))
+        verify_denial(refused, row, read, wire, 2, 3)
+        for response, observed, result, at in (
+            (dict(wire, statuses=[200]), read, refused, 2),
+            (dict(wire, sizes=[1]), read, refused, 2),
+            (wire, dict(read, count=0), refused, 2),
+            (wire, dict(read, batch="batch-a"), refused, 2),
+            (wire, read, dict(refused, summary="batch-b"), 2),
+            (wire, read, dict(refused, meta={"greens": [50, 35]}), 2),
+            (wire, read, refused, 0),
+            (wire, read, refused, 4),
+        ):
+            with self.assertRaises(AssertionError):
+                verify_denial(result, row, observed, response, at, 3)
