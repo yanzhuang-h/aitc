@@ -1,5 +1,5 @@
 {"schema": 1, "seed_sha256": "8c5f081d392b32ad6eea1e8a264f1d7a804590166f925be49f487a1cf3e3f9c0",
- "review": {"ids": ["OPS01"], "reason": "二次签发时保护既有许可，并保持与首轮一致的解释器可信路径检查。", "base": "b8146f25ac62ef8ce1ecb0f889cbd3939055a87c"},
+ "review": {"ids": ["QA04"], "reason": "仅统一评测采集模块发现，保留历史缺项、双轮计划与确认的原始证据断言。拒绝其他版本及同名遮蔽，实际来源按编译或源码分开核验。", "base": "ea365ada009acb97f33a367865bc840063c3c839"},
  "scenarios": {
 
   "QA04": {
@@ -7,6 +7,8 @@
     "expected": "旧命令可运行，别名在两种加载顺序下共享同一模块。配置与资源定位不依赖工作目录，Agent 纯时间与提示词读取不加载控制和推理服务。",
     "counterexample": "先加载新名再加载旧名造成状态分裂，或切换工作目录后误用当前目录的配置、经验或提示词。",
     "required": {
+      "QA04.15": {"test": "test/test_ops_trace_steps.py:TraceStepTests.test_projection_discovery_keeps_missing_versions_and_rejects_shadowing", "kind": "synthetic", "count": 5, "subtests": {"missing": 1, "outside": 1, "source": 1, "extension": 1, "duplicate": 1}},
+      "QA04.16": {"test": "test/test_ops_trace_steps.py:TraceStepTests.test_new_plan_and_confirmation_retain_bound_scope_and_request_ids", "kind": "isolated_tcp"},
       "QA04.14": {"test": "test/test_mixed_roads.py:MixedRoadTests.test_audit_rejects_shadowed_selector_before_reading_sources", "kind": "synthetic"},
       "QA04.11": {"test": "test/test_plan_cli_model.py:HostConfigurationTests.test_valid_ports_reach_memory_in_implementation", "kind": "synthetic"},
       "QA04.12": {"test": "test/test_plan_cli_model.py:HostConfigurationTests.test_defaults_and_remaining_harness_budget", "kind": "synthetic"},

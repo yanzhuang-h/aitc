@@ -17,6 +17,9 @@
 import argparse
 import hashlib
 import inspect
+from importlib import import_module
+from importlib.machinery import EXTENSION_SUFFIXES
+from importlib.util import find_spec
 import json
 import os
 from pathlib import Path
@@ -177,15 +180,38 @@ def grade(rule, reply, traces, plan, elapsed, planning):
     )
 
 
+def _projection():
+    """旧版本可能没有采集模块。当前版本的旧导入和实际实现都必须属于本次运行根。"""
+    name = "agents.ops_projection"
+    spec = find_spec(name)
+    if spec is None:
+        return None
+
+    def check(location):
+        path = Path(location or "")
+        if path.parent not in (ROOT / "agents", ROOT / "agent") or path.resolve() != path:
+            raise ImportError("追踪模块来自其他版本")
+        candidates = [path.parent / ("ops_projection" + suffix) for suffix in [".py", *EXTENSION_SUFFIXES]]
+        if [p for p in candidates if p.is_file()] != [path]:
+            raise ImportError("追踪模块缺失或同名遮蔽")
+
+    check(spec.origin)
+    module = import_module(name)
+    check(module.__file__)
+    if not callable(getattr(module, "turn_record", None)):
+        raise ImportError("追踪模块缺少 turn_record")
+    return module
+
+
 def _record_turn(rule, observed, row, number, observer, planning):
-    # 保持旧提交可独立复制本评测脚本。没有采集模块的历史环境不补造请求。
-    if not (ROOT / "agents/ops_projection.py").is_file():
+    # 没有采集模块的历史环境不补造请求。
+    projection = _projection()
+    if projection is None:
         return
     from agents.ops_answer import answer_facts
-    from agents.ops_projection import turn_record
 
     reply, traces, plan, _ = observed
-    turn = turn_record(traces, reply["meta"].get("memory") or {}, {}, number)
+    turn = projection.turn_record(traces, reply["meta"].get("memory") or {}, {}, number)
     assertions = {key: row[key] for key in (
         "http_ok", "intent_ok", "args_ok", "answered", "authorized", "evidence_ok", "multi_ok",
         "clarifying", "excluded_hit", "unsupported"
@@ -262,7 +288,7 @@ def run(split, port, *, model="Qwen3-8B", scripted=None, investigation=False, ob
         else:
             prepare(Path(name))
         snapshot = None
-        if (ROOT / "agents/ops_projection.py").is_file():
+        if _projection() is not None:
             from tools.eval_ops_agent import fixture_ref
             snapshot = fixture_ref(Path(name))
         server = serve(Path(name), port, planning, model, roads)
