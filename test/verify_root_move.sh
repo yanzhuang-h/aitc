@@ -2,12 +2,18 @@
 # 仅供受托开发机在 verify_control 同 SHA 核验后手动发起。禁止在现场运行。
 # 参数依次为模式、测试机无特权账号、独立 Python 3.11 目录、经核定的离线 wheel 目录。
 set -euo pipefail
-[[ $# == 4 ]] || { echo 'usage: verify_root_move.sh clean|full|blocked|retry|recovery LAB_USER PYTHON_DIR WHEEL_DIR' >&2; exit 2; }
+# 可选的两项只用于独立编译候选。目录内另需同次离线解析的 wheels.sha256。
+[[ $# == 4 || $# == 6 ]] || { echo 'usage: verify_root_move.sh clean|full|blocked|retry|recovery LAB_USER PYTHON_DIR WHEEL_DIR [BUILD_TAR SHA256]' >&2; exit 2; }
 case "$1" in full|clean|blocked|retry|recovery) ;; *) exit 2 ;; esac
 [[ $2 =~ ^[a-z_][a-z0-9_-]*$ ]]
 for path in "$3" "$4"; do
   [[ $path =~ ^/(srv|opt)/[a-zA-Z0-9._/-]+$ && $path != *..* && $path != /srv/shared* ]]
 done
+fix=95a80f2437fff12f38555bb973714644193ff20d
+if [[ $# == 6 ]]; then
+  [[ $5 =~ ^/srv/aitc-test/dev/permission-build\.[a-zA-Z0-9]{8}/build\.tar$ && $6 =~ ^[a-f0-9]{64}$ ]]
+  [[ $(git ls-remote origin refs/heads/fix/1228-root-only | cut -f1) == "$fix" ]]
+fi
 sha=$(git rev-parse HEAD)
 branch=$(git symbolic-ref --short HEAD)
 url=$(git remote get-url aitc-test)
@@ -22,7 +28,7 @@ verify_refs() {
 }
 verify_refs
 ssh -T -o BatchMode=yes -o StrictHostKeyChecking=yes -o ServerAliveInterval=30 "$host" \
-    "bash -se -- $sha $repo $1 $2 $3 $4" <<'REMOTE'
+    "bash -se -- $sha $repo $1 $2 $3 $4 $fix ${5:--} ${6:--}" <<'REMOTE'
 set -euo pipefail
 sha=$1 repo=$2 mode=$3 account=$4 runtime=$5 wheel=$6
 uid=$(id -u "$account")
@@ -43,7 +49,20 @@ old=38ae026599f8bd91b5d458287850893705fc4ee3
 next=88449a9746c1bd576bece1da62aa377cc2571fe4
 g merge-base --is-ancestor "$old" "$next"
 g merge-base --is-ancestor "$next" "$sha"
-echo "mode=$mode helper=$sha legacy=$old upgrade=$next"
+fix=$7 compiled=$8 digest=$9
+target=$next
+if [[ $compiled != - ]]; then
+  target=$fix
+  [[ $(g rev-parse --verify "refs/aitc/verify/$fix") == "$fix" && $(g rev-parse "$fix^") == "$next" ]]
+  dir=$(dirname "$compiled")
+  [[ $(realpath -e "$dir") == "$dir" && $(stat -c %u:%g:%a "$dir") == 0:0:700 ]]
+  for p in "$compiled" "$dir/wheels.sha256"; do
+    [[ -f $p && ! -L $p && $(stat -c %u:%g:%a:%h "$p") == 0:0:600:1 ]]
+  done
+  [[ $(sha256sum "$compiled" | cut -d" " -f1) == "$digest" ]]
+  sha256sum "$compiled" "$dir/wheels.sha256"
+fi
+echo "mode=$mode helper=$sha legacy=$old upgrade=$target"
 version() {
   local ref=$1 folder=$2 item
   local files=(Server_AITC.py Flow_predict.py Queue_predict.py Lambdas.py phase_check.py
@@ -66,8 +85,12 @@ version() {
 }
 inputs() {
   version "$old" AITC-V3.0.1221.0
-  version "$next" AITC-V3.0.1228.1
-  if [[ $mode == full || $mode == retry ]]; then version "$sha" development; fi
+  if [[ $compiled == - ]]; then
+    version "$next" AITC-V3.0.1228.1
+  else
+    tar -cf - -C "$dir" build.tar wheels.sha256
+  fi
+  if [[ $mode == full || ( $mode == retry && $digest == - ) ]]; then version "$sha" development; fi
   g archive --format=tar --prefix=fixture/ "$next" -- test/test_daily_{export,sources,logs}.py
   g archive --format=tar "$sha" -- deployment/root_move test/root_move_rehearsal.py
 }
@@ -81,7 +104,7 @@ inputs | systemd-run --quiet --wait --pipe --collect --uid="$account" \
   /usr/bin/unshare -Urmpfn --mount-proc /bin/bash -ec '
 set -euo pipefail
 umask 077
-uid=$1 gid=$2 mode=$3 sha=$4
+uid=$1 gid=$2 mode=$3 sha=$4 digest=$5
 [[ $BASHPID == 1 && $EUID == 0 && $(xargs </proc/self/uid_map) == "0 $uid 1" ]]
 [[ $(xargs </proc/self/gid_map) == "0 $gid 1" && ! -e /srv/shared ]]
 [[ $(findmnt -n -o FSTYPE --mountpoint /tmp) == tmpfs ]]
@@ -119,16 +142,23 @@ if [[ -r /etc/ld.so.cache ]]; then cp /etc/ld.so.cache etc/ld.so.cache; fi
 cp -R --no-preserve=ownership /opt/base-runtime opt/python
 [[ -x opt/python/bin/python3.11 && $(stat -c %u opt/python/bin/python3.11) == 0 ]]
 tar -xif - --no-same-owner --no-same-permissions -C srv/aitc/material
+if [[ $digest != - ]]; then
+  mv srv/aitc/material/{build.tar,wheels.sha256} root/
+  [[ $(sha256sum root/build.tar | cut -d" " -f1) == "$digest" ]]
+  dest=srv/aitc/material/AITC-V3.0.9999.71
+  mkdir "$dest"
+  tar -xf root/build.tar --no-same-owner --no-same-permissions -C "$dest"
+fi
 [[ -z $(find srv/aitc/material -type l -print -quit) ]]
 mv srv/aitc/material/deployment/root_move srv/aitc/helper/
 mv srv/aitc/material/test/root_move_rehearsal.py root/
 mv srv/aitc/material/fixture root/
-if [[ $mode == full || $mode == retry ]]; then mv srv/aitc/material/development root/; fi
+if [[ $mode == full || ( $mode == retry && $digest == - ) ]]; then mv srv/aitc/material/development root/; fi
 touch root/fixture/test/__init__.py
 rmdir srv/aitc/material/{deployment,test}
 exec /usr/sbin/chroot "$PWD" /usr/bin/env -i HOME=/root PATH=/opt/python/bin:/usr/sbin:/usr/bin:/sbin:/bin \
   TZ=Asia/Shanghai LANG=C.UTF-8 /opt/python/bin/python3.11 -I -B -S -u /root/root_move_rehearsal.py "$uid" "$mode" "$sha"
-' verify "$uid" "$gid" "$mode" "$sha"
+' verify "$uid" "$gid" "$mode" "$sha" "$digest"
 [[ $(g rev-parse --verify "refs/aitc/verify/$sha") == "$sha" ]]
 REMOTE
 verify_refs
