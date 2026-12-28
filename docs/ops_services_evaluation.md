@@ -56,20 +56,34 @@ flowchart LR
 
 ### 面向独立部署
 
-Core 可以按已验证的宿主身份向现有 MCP 适配器提供最小工具集。以下示例使用 Core 当前在用的查询层。
-
-~~~python
-from agents.mcp_server import create_mcp_server
-from agents.ops_backend import authorized_diagnostics
-
-registry = authorized_diagnostics(query_service, allowed_tools={"query_latest_plan"})
-server = create_mcp_server(registry)
-~~~
+| 工具来自哪里 | 允许的边界 |
+| --- | --- |
+| Agent 本地 | 计划、会话和证据整理在 Agent 侧执行。整包可使用本地 Python 注册表。独立安装不给本地处理器挂载业务数据 |
+| Core 只读 | [受限工厂和客户端示例](ops_mcp_pilot.md)只开放单口 `query_latest_plan(cross_id)`，在用 Core 核权并提供当前快照。断开时返回不可用 |
+| 外部 MCP | 固定的 stdio 连接只能由可信宿主注入。外部发现不自动授予调用权，不接收模型给出的地址、可执行命令或凭据 |
 
 1. 整包 Agent 默认在进程内用本地 Python 工具。单独启动 stdio Server 有自己的缓存，不能读到另一个进程的结果仓。进程内 SDK 测试覆盖了注入同一仓库、发现、调用、拒绝和断开。
 2. 需要按 Core 授权核实时，宿主注入提供 `scope()` 与 `invoke_scoped(..., expected_scope=...)` 的后端。目录由该主体实际访问的数据源给出，`ReadScope` 包括来源标识、有效配置修订、路口编号及名称、工具子集和全量许可。来源需区分不同档案和实例，修订必须随有效快照变化，不能以当前本地配置补缺。计划仅绑定摘要，摘要本身不授予权限。确认重建、逐次执行、服务端读取前和返回前复查，不符时停止。已查证的结果保留，换源后不得沿用旧指代。普通进程内 ToolRegistry 仅用于可信本地集成。
 3. `ScopedDiagnostics` 是宿主绑定注册表与授权提供方的进程内实现。[单口回环与 stdio 试点](ops_mcp_pilot.md)保留旧 MCP 与 HTTP 契约，显式开启时独立 Agent 可通过受控回环查询运行中 Core。内存结果仓仅能证明入仓，不提供历史、发送或执行证明。通用 MCP Client 和跨主机连接仍未启用。
 4. Agent 自有工具和其他服务的工具各自登记。外部发现结果不能自动进入主控白名单。Agent 只保留调查所需的摘要和引用，运行数据继续留在 Core。
+
+### 独立安装的跨进程验收
+
+按[隔离安装说明](ops_install_modes.md#独立安装与回切)准备非特权测试宿主和离线轮子。下列专项在测试机私有回环、无 `.env` 的候选 Git 导出根执行。服务清单之外只引入专项所需的夹具、工具和仓库基准。排除独立盲测材料、现场运行数据、权重和凭据。`sha`、`old_sha`、`model_sha` 均为完整提交号。`old_export` 对应 `80883e3`，`model_export` 对应有独立替身的 D3。宿主使用测试环境解释器，三个服务使用各自新建的虚拟环境。
+
+```bash
+for mode in core core-mcp agent; do
+  python -B -s -E -m test.fixtures.service_install "$mode" "$sha" "$old_export" "$old_sha" --wheels "$wheels" || exit 1
+done
+python -B -s -E -m test.fixtures.service_install model "$sha" "$model_export" "$model_sha" || exit 1
+python -B -s -E -m test.fixtures.service_chain "$sha" "$wheels" "$old_export" "$model_sha" "$model_export" || exit 1
+python -B -s -E -m test.fixtures.service_profiles || exit 1
+```
+
+- E1 分服务核对版本来源、文件清单、收据、缺件、缺轮子、错误激活与独立回切。E2 只测四组合时，省略 `service_chain` 的末两个参数。E3 完整命令已含四组合，不再重复。
+- 每组用合成输入走真实隔离配时和回环实收。批次 A 显式直查一次、零推理。另开会话规划时只核权、零业务读取。批次 B 发布后原主体确认一次，核对 B 的路口、批次、方案和有序绿秒。分别保留查询 Trace、模型调用及回执、工具步骤、读仓与决策依据。不给缺失字段补造 ID。
+- E3 检查停启、换版、撤权、失败与恢复。五种性能条件沿用 `tools/phase5_probe.py` 和 `test/test_phase5_control.py`。普通模式逐批对照仓、许可、帧序和实收，故障组单列。统计周期和锁等待的样本数、P50、P95、最大值以及超期与漏重帧。`service_profiles` 在源码环境另测，耗时与独立安装的跨进程记录分列。单测覆盖的登录、撤权或过期分项另列，不能算作四组实测。
+- 区分源码、独立安装、编译副本、协议替身、真实推理和现场日志。日包和完整业务回退另验。控制基线按同一 SHA 执行四套发现及 267 口 × 5 批逐口对照，记录首个差异。默认离线 92 题随主测试运行一次。上述专项不接常驻实例，不计入真实模型成绩。
 
 ### 专家接口
 

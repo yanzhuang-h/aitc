@@ -42,24 +42,57 @@ flowchart TB
 
 LangGraph 仍是 LangChain 的运行依赖。总控已移除轮次诊断中手写的状态图，后续如需持久化暂停与恢复，再评估显式编图。
 
-## 第 8 阶段目录与入口
+<a id="第-8-阶段目录与入口"></a>
+
+## 第 9 阶段目录与入口
 
 现有整包从 `Server_AITC.py` 启动。下表按维护任务列出实现和调用入口。目录划分不改变部署方式。
 
 | 要查什么 | 实现位置 | 调用与限制 |
 | --- | --- | --- |
 | 配时、协调、发送 | `runtime/`、`control/`、`lib/`、`datahub/`、`safety/` | 保留原装配和业务目录。周期任务无需等待模型、Agent 或 MCP |
-| 单口入仓结果 | [仓库快照与投影](../core/queries/plans.py)、[只读 MCP 授权](../core/mcp/plans.py) | `core/` 只承接这条只读路径。原 `agents.plan_bridge`、`agents.mcp_server` 和 `agents.tools` 保留入口与业务装配。查询需核对读权限，入仓结果不能证明发送或执行 |
-| 观测报文与工具字段 | [contracts/observation.py](../contracts/observation.py) | 复用数据类型、观测标识和工具参数契约。业务取数仍由宿主提供 |
-| 调查计划、确认、查证与追踪 | [agent/](../agent/)、[模型客户端](../agent/models/)、[单口客户端](../agent/ops_mcp.py) | 使用 `/api/agent/query` 或原 `agents.plan_cli`。宿主身份仍归 `runtime.ops_session`。`agents/` 保留旧导入、桥、工具和未迁业务，`models/` 保留旧客户端导入 |
+| 数据与试算 | [毫秒字段校验](../core/datahub/validation.py)、[同型日预测窗口](../core/datahub/prediction_windows.py)、[时基摘要](../core/runtime/input_diagnostics.py)、[单口试算适配](../core/signal_timing.py) | 原 `datahub.validation`、`datahub.prediction_windows`、`runtime.input_diagnostics`、`app.core.tools.signal_timing` 指向同一实现。试算不发布、不给 MCP 增加工具 |
+| 单口入仓结果 | [查询与授权](../core/queries/diagnostics.py)、[快照投影](../core/queries/plans.py)、[受限工厂](../core/mcp/plan_server.py)、[回环桥](../core/mcp/bridge.py) | `runtime.plan_core` 在当前 Core 内绑定 `app.http_server.query_service`。整包的 `agents.mcp_server` 仍保留原目录和受限模式 |
+| 跨服务契约 | [观测字段](../contracts/observation.py)、[ReadScope](../contracts/read_scope.py) | 旧导入复用同一类型。来源、修订和授权范围由 Core 生成，契约不提供凭据或授权 |
+| 调查计划、确认、查证与追踪 | [独立入口](../agent/plan_cli.py)、[登录与会话](../agent/plan_service.py)、[回环客户端](../agent/plan_backend.py)、[stdio 客户端](../agent/ops_mcp.py)、[模型客户端](../agent/models/) | `agents.plan_cli` 兼容转接。`agents.plan_bridge` 按需导出服务端和客户端。整包身份由 `runtime.ops_session` 管理，独立登录由 `PlanService` 绑定 |
 | 提示词与证据查证技能 | [提示词](../agent/ops_prompts.md)、[Skill](../agent/skills/aitc-timing-evidence/SKILL.md) | 每份资源只有一份正文。历史指纹沿用 `agents/` 开头的逻辑键，不能据此拼装磁盘路径 |
-| 本地模型冒烟 | [qwen/](../qwen/README.md) | 历史 0.6B 脚本保留 `infra/model/qwen/main.py` 入口和原权重定位。外部推理服务另行部署和验收 |
+| 推理侧 | [0.6B 冒烟实现](../model/qwen/main.py)、[8B 服务描述与探针](../model/service.py) | `qwen.main`、`infra.model.qwen.main` 兼容旧入口及权重位置。[Model 安装范围](ops_install_modes.md#独立安装与回切)不含推理引擎或权重 |
 | 离线评测与版本对照 | [评测执行器](../evaluation/ops_eval.py)、[统计](../evaluation/ops_metrics.py)、[跨版比较](../evaluation/core/compare_release_replays.py) | `python -m tools.ops_eval`、`python tools/compare_release_replays.py` 继续可用。实际日回放沿用 `tools/replay_day.py`，在线监控独立读取脱敏报告 |
 | 编译与交付清单 | [deployment/release_layout.py](../deployment/release_layout.py) | `tools/release.py` 保留命令和版本流程。`tools/deploy.sh`、`tools/start.sh` 和 `tools/export_daily.sh` 调用位置不变，保留 `shared/export_daily.sh` |
 
-新增同类实现优先改表中的归属模块。保留旧入口时，模块别名指向同一实现，避免拆成两份缓存、用量上下文或熔断状态。退出兼容前先核实整包、独立安装、回放、脚本和外部调用者全部迁移，再单独评审移除。运行配置、日志及经验继续由各实例分别管理。
+三服务隔离试点另见[独立进程与调用图](ops_install_modes.md#独立进程如何连接)。新增同类实现优先改表中的归属模块。保留旧入口时，模块别名指向同一实现，避免拆成两份缓存、用量上下文或熔断状态。退出兼容前先核实整包、独立安装、回放、脚本、并行分支和外部调用者全部迁移，确认历史回退不再依赖该入口，再单独评审移除。运行配置、日志及经验继续由各实例分别管理。
 
-**后续迁移条件**　控制类模块保持原位。后续若移动其中一项，先列明数据源、生命周期、锁和单例归属，排除对 Agent 与评测代码的反向依赖。保留调用路径和独立撤回点，执行[逐口控制对照](CONTRIBUTING.md)与[联合协调验证](coordination_handoff.md)。候选、拒发理由、仓内结果、许可或实收帧出现差异时暂停该项。
+### 仍有交叉依赖的位置
+
+- `runtime.application._build_agents` 与 `runtime.http_server` 仍为整包装配原 Agent、查询和会话。只关闭 LLM 时保留显式查询。移除这些连接前须有等价 HTTP、登录及错误响应对照。
+- 整包的 `agent.ops_agent` 按需加载 `agents.tools` 和轮次诊断，`agent.ops_plan` 的本地分支仍读取归档。`core.queries.diagnostics.authorized_diagnostics` 在单口工具之外仍用旧注册表。独立试点由 `ops_plan_only=True` 与单口工厂隔离。须逐项核对工具、来源、范围和错误契约后再拆其余读取。
+- `agent/` 仍复用 `app.core` 的注册表、通用类型及 `lib/_local_json_store.py` 的重复键校验。变更这些模块时同步核对独立清单、旧收据与编译入口。
+
+### B5 后续迁移条件
+
+预测窗口只处理同型日和十分钟边界，回归须覆盖周末、跨年和两类预测脚本的实际导入。下面列出仍在原位置的最小审查单元，每项先留旧入口，再单独迁移、撤回。涉及在用装配、写仓、周期、安全、控制或发送的变更，须先取得本版升级与回退记录、同期完整真实日包基线及[逐口对照](CONTRIBUTING.md)。缺证时保持原位。
+
+| 责任面 | 可先审查的最小单元 | 迁移前须证明 |
+| --- | --- | --- |
+| DataHub | `ResultWarehouse.road_snapshot` 的只读投影 | 快照帧和批次同锁，撤回后无旧帧，锁等待未恶化。仓、许可和锁保留单一所有者 |
+| runtime | `result_formatter.build_phase` | 保留首段零秒、顺序与报文类型。启动、停机、日志分段、数据根和交接各自另验 |
+| control | `control.schemas.SignalPlan` | 类型身份与序列化一致，候选、协调输入和降级原因逐口核对 |
+| safety | `safety.coverage.read_bounds_check` | 缺项保持未知，判定、回退复检和拒发理由逐项一致 |
+| lib | `_local_json_store.unique_keys` | 新旧导入同样拒绝重复键，独立 Agent 仍可安装。算法另需授权 |
+| time_schedule | `nacos_schedule_config.validate_time_schedule_manifest` | 核对日型、Data ID、文件名、修订和读回，保留同步锁与热更时机 |
+
+海淀静态、通州动态及历史路口分别比候选、入仓、许可和实收。首个差异即暂停该迁移。协调算法、接口、样例和联合验收等同门窗口，详见[现有交接](coordination_handoff.md)。
+
+### 源码撤回顺序
+
+只撤销受影响的依赖链。每步以原 PR 为单位同时还原调用、兼容入口、安装与编译清单，再验证前一版本。现场版本切换另按[安装与交付边界](ops_install_modes.md#版本兼容与回退边界)判定。
+
+| 先撤 | 再撤 | 保留的边界 |
+| --- | --- | --- |
+| F 的专项与 E3 切换夹具 | E2 联调 → E1 安装器 | 先保留旧收据及可执行的回切入口，禁止删除实例状态或撤销部署安全保护 |
+| D3 描述与替身 | D2 冒烟迁移 → D1 目录检查 | `model/` 仍有文件时保留目录检查，避免与客户端 `models/` 混淆 |
+| C6 装配与 CLI | C5 客户端 → C4 桥 → C3 工厂 → C2 授权 → C1 契约 | 旧调用仍按原作用域核权，不扩大全量 MCP 权限 |
+| B5 预测窗口、B4 试算、B2 时基、B1 校验 | 各自恢复原模块和导入，互不依赖时可单撤 | B3 保持路径规则。保留原行为测试与同一模块身份 |
 
 ## 第 8 阶段迁移前的兼容面
 

@@ -16,7 +16,9 @@
 
 ## 单个 ZIP 上线
 
-开发机在主分支运行 `.venv/bin/python tools/release.py`，只交付这次生成的 ZIP。由原服务账户在 shared 同级目录解压、进入版本目录。需 Linux、Python 3.11 及 venv、flock、nice，依赖已随包提供。
+仅在获准正式交付时由开发机在主分支运行 `.venv/bin/python tools/release.py`，只交付本次生成的 ZIP。日常升级沿用已核实的服务账户和可信安装根。对于约定使用 root 的实例，先按 `sudo -i` 登录。由交付方确保程序、解释器和上级目录可信，核准材料后再在 shared 同级目录解压，进入版本目录。需 Linux、Python 3.11 及 venv、flock、nice，依赖随包提供。
+
+下列命令仅适用于同根升级。旧树混合属主、父目录可被替换或首次迁根时，先核对[独立迁根与权限验收](../docs/root_move.md)。不能在上传暂存区直接运行脚本。预检失败禁止停旧，保留原实例、目录和回执，不要递归改权。
 
 ```bash
 unzip -q AITC-V3.0.1221.0.zip
@@ -33,6 +35,18 @@ bash tools/start.sh       # 确认旧服务已停后执行，新服务在后台�
 - 部署和启动会自动复核本版待用结果。原池、历史输入或配置变化时保留旧服务，重新执行补训。跨零点时只复核本次处理的历史，后续日期由日更接续。无需填写任务编号或等待回传审批。
 - 启动脚本确认子进程监听 HTTP 和 TCP 后才记录在用池。后续升级、重启和导出均使用这个记录。请始终使用 start.sh 启动，直接执行 Server_AITC.py 会绕过池选择。保留 shared/experience_reviews/current 及其指向的目录。若旧服务正在日更，请等日更结束再取快照。
 - 导出只读取在用池，包含运行表、样本池、可用滚动表、日记录、活动与可用回滚快照、时段表和校验清单，不包含原始报文、.env 或密钥。
+
+## 日包与按日回放
+
+在已外置配置的实例中，由同一服务账户在版本目录和 `shared` 的共同父目录执行 `bash shared/export_daily.sh`。默认导出北京时间昨天 D，可用 `--date YYYY-MM-DD` 指定日期。仅缺 D−1 的经验日更按原规则提示。正常包在 `shared/daily_exports/YYYY-MM-DD.tar.gz`。重试使用同一命令，核对本次返回值、路径及清单。
+
+| 导出退出码 | 如何处理 |
+| --- | --- |
+| 0 | 仅交付本次 `deliverable=true` 的完整包 |
+| 2 | 若产生 `partial`，保留本次路径和 `manifest.gaps`，仅供已核实范围的诊断 |
+| 1 | 失败，禁止交付。不能用旧文件代替本次输出 |
+
+日包可能含现场数据，按授权渠道取件，保留私有权限。经授权手动传到测试端 `/srv/shared/YYYY-MM-DD/YYYY-MM-DD.tar.gz`。不用解压。在隔离源码根执行 `python tools/replay_day.py YYYY-MM-DD --base "$base" --road 1700452 --brief`，`base` 指向获准的归档父目录，单口展示仍计算全仓。核验清单、校验和、版本段与证据缺口，不借当前配置或在线经验。新旧日包、模拟与真实资料分别报告。
 
 ## 手动日期和只读诊断
 
@@ -115,6 +129,7 @@ bash tools/start.sh       # 确认旧服务已停后执行，新服务在后台�
 | `bash tools/verify_control.sh` | 在短分支推送后从受托开发机发起测试机隔离验证。预先核对[协作流程](../docs/CONTRIBUTING.md)和测试机 Git 源 |
 | `python -m tools.ops_eval` | [离线评测执行器](../evaluation/ops_eval.py)。主测试已含默认矩阵，每个 CI 作业只执行一次 |
 | `python tools/compare_release_replays.py` | [跨版比较](../evaluation/core/compare_release_replays.py)。只读取两侧的回放输出 |
+| `python -m tools.compile_sources` | CI 和测试机使用的源码编译检查。Cython 编译副本和[分服务安装](../docs/ops_install_modes.md#独立安装与回切)另验，均不登记发布版本 |
 | `tools/release.py` | [发布清单](../deployment/release_layout.py)与原命令配合。正式出包另行授权 |
 
 ## 生产基线回放结果对比
@@ -152,4 +167,4 @@ python tools/fine_turn_candidates.py --min-days 3 /path/to/day1/server.log /path
   `config_check.py` 与 `gen_online_config.py` 读取的 `lib/*.json` 仍按进程工作目录解析，
   所以推荐在仓库根目录执行。
 - 维护脚本不在服务启动路径中；改动后验证脚本入口和必要测试，正式补训仅在生产数据具备时执行。
-- 维护命令保留在 `tools/`。离线评测与版本对照实现归 `evaluation/`，发布清单归 `deployment/`。新模块按[目录与兼容说明](../docs/v2_current_architecture.md#第-8-阶段目录与入口)核对现有调用方。
+- 维护命令保留在 `tools/`。离线评测与版本对照实现归 `evaluation/`，发布清单归 `deployment/`。新模块按[目录与兼容说明](../docs/v2_current_architecture.md#第-9-阶段目录与入口)核对现有调用方。

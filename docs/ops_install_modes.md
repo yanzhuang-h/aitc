@@ -1,4 +1,4 @@
-# 单口只读试点的安装与回退
+# 三服务隔离安装与回退
 
 以下命令仅供隔离验证。使用 Linux、CPython 3.11、同一提交的全新源码、无 `.env` 的独立目录和私有回环网络。不得在运行中的版本目录、共享数据根或生产网络上执行。命令从仓库根目录运行。
 
@@ -7,29 +7,73 @@
 | Core | `requirements/core.txt` | 保留 TCP、HTTP、计算、协调、校验、发送与回放。无 MCP、LangChain、LangGraph、Langfuse 或 vLLM。 |
 | Core 加只读适配器 | `requirements/core-mcp.txt` | 复用 Core 进程内的结果仓。MCP SDK 在 Linux 上一并安装其 ASGI、回环 HTTP 依赖。无 LangChain 和模型服务。 |
 | 独立 Agent | `requirements/agent.txt` | 独立进程、会话 SQLite 和受限 MCP 客户端。复用报文定义，不启用调度器，不挂载 Core 配置、日志或经验。 |
+| Model 描述与协议替身 | `model/service.py`、`model/qwen8b.json`、`test/fixtures/openai_stub.py` | 仅 Python 标准库、配置核验和私有回环。真实 vLLM、GPU 与权重单独管理 |
 | 原整包 | `requirements.txt` | 保留原入口、整包依赖和离线升级方式。无需启动另两个服务。 |
+
+## 独立进程如何连接
+
+~~~mermaid
+flowchart LR
+    Host[同一提交的干净导出] --> IC[core 或 core-mcp]
+    Host --> IA[agent]
+    Host --> IM[model 描述与协议替身]
+    IC --> C["独立 Core · runtime.plan_core"]
+    IA --> A["独立 Agent · agents.plan_cli"]
+    IM --> M["OpenAI 兼容回环替身"]
+    User["合成登录 · /api/agent/query"] --> A
+    A -. "显式启用规划" .-> M
+    A -. "只读授权与查询" .-> Bridge["仅 core-mcp 可选的单口桥"]
+    Bridge --> R["在用结果仓"]
+    C --> R
+    C --> Traffic["隔离周期与回环发送"]
+~~~
+
+每种模式按下方命令安装到独立的临时根。单次演练只运行一个 Core。保留同一进程内的结果仓，Agent 通过单口桥读取。模拟推理和查询不持有控制进程的业务目录。图中连接只用于隔离验证。
 
 ## 安装
 
+本页示例使用 Bash，`wheels` 指向测试机已核准的离线 wheel 目录。下面只准备源码依赖对照环境。验证文件能否独立交付，另用下一节的安装器和新进程。
+
 ```bash
 umask 077
-lab=$(mktemp -d)
+lab=$(mktemp -d) || exit 1
 for mode in core core-mcp full; do
   req="requirements/$mode.txt"
   if [ "$mode" = full ]; then req=requirements.txt; fi
-  python3.11 -m venv "$lab/$mode" || break
-  "$lab/$mode/bin/python" -m pip install -r "$req" || break
-  "$lab/$mode/bin/python" -m pip check || break
+  python3.11 -m venv "$lab/$mode" || exit 1
+  "$lab/$mode/bin/python" -m pip --isolated install --no-index --find-links "${wheels:?}" --only-binary=:all: -r "$req" || exit 1
+  "$lab/$mode/bin/python" -m pip --isolated check || exit 1
 done
 ```
 
-有配套轮子时，在 `pip install` 后加 `--no-index --find-links "$WHEELS" --only-binary=:all:`。三份源码清单通过 `-c` 复用整包版本约束。正式交付仍走原 `requirements.txt` 和部署脚本，裁剪时排除源码清单。新入口按现有 `python -m` 包装方式登记，编译清单测试不等于正式出包验证。
+三份源码清单通过 `-c` 复用整包版本约束。正式交付仍走原 `requirements.txt` 和部署脚本，裁剪时排除源码清单。新入口按现有 `python -m` 包装方式登记，编译清单测试不等于正式出包验证。
+
+## 独立安装与回切
+
+在测试机私有网络命名空间内用非特权账号操作。按服务与夹具白名单从已推送且核对过完整 SHA 的提交生成干净 `git archive` 导出，保留 `tools/eval_ops_agent.py` 的 `export-subst` 版本标记，仅用于核对来源。排除候选留出材料及真实业务数据。不要直接复制工作树、凭据或运行数据。令 `sha` 为 40 位提交号，`wheels` 为本机配套离线轮子绝对路径。下例在导出根执行，所有安装均在独立临时目录中。
+
+```bash
+umask 077
+service_lab=$(mktemp -d) || exit 1
+install_service=(python3.11 -I -B requirements/install_service.py)
+for mode in core core-mcp agent; do
+  "${install_service[@]}" "$mode" "$service_lab/srv/aitc-$mode" --install "${sha:?}" --wheels "${wheels:?}" || exit 1
+done
+"${install_service[@]}" model "$service_lab/srv/aitc-llm" --install "$sha" || exit 1
+(cd "$service_lab/srv/aitc-llm/current" && .venv/bin/python -s -E -B -m model.service check) || exit 1
+```
+
+`core-files.txt` 加载 Core 业务文件和版本基准，安装器另收两组编号时段表。带桥版追加 `core-mcp-files.txt`。仅旧版 `80883e3` 的桥使用 `core-mcp-80883e3.txt`，其中仍有旧 Agent 导入。Agent 复用原清单与安装器。Model 的 `check` 只校验服务描述，[独立替身协议](../qwen/README.md)另验，历史 0.6B 脚本、真实 8B 服务均不在这次安装中。
+
+**独立 Core 的配置根**　若工作目录在安装目录之外，请为每个实例单独准备该版本的完整测试配置副本，设置绝对路径 `AITC_CONFIG_ROOT` 和独立的 `AITC_DATA_ROOT`。前者须包含 `time_schedule/schedule_json` 下的工作日和周末方向底数表。旧版未设配置根时有些读取依赖当前目录，HTTP 健康检查通过后首个计算周期仍可能失败。隔离验收以首批真实计算、入仓、许可与回环实收为准。整包沿用原部署入口。
+
+每个根下有自己的 `versions/<SHA>/.venv`、`current` 和安装收据。切换链接不会启停进程。旧版本使用同一安装器，以 `--source "$old_export" --install "$old_sha"` 替换安装参数。Core 和 Agent 仍需传 `--wheels "$wheels"`。Model 选已有服务描述和替身的旧版本，不传轮子。安装成功会同时切换选择，故先准备旧版，确认其收据后再安装候选。需回切时先停止本次试验中对应的进程，复核原收据后再启动。例如只切 Agent 用 `"${install_service[@]}" agent "$service_lab/srv/aitc-agent" --activate "$old_sha"`。缺件、错版本、额外文件或同服务收据缺失时保留原选择，不能手改链接绕过。启动后的服务就绪、会话重建和查证须另验。
 
 ### 独立 Agent 的源码范围
 
-旧入口 `agents.plan_cli` 经 `plan_bridge`、`plan_service` 和 Harness 导入 `observation_queries` 和 `round_diagnosis` 以复用参数和答复。这也加载本地归档与结果仓。`datahub/__init__.py` 会加载 `datahub.config`，接着加载 `phase_check`、`Lambdas` 和路口安全基准。因此旧演练复制了大批业务文件。
+历史安装曾经由查询实现间接加载 DataHub、路口配置和算法。当前 `agents.plan_cli` 转接 `agent.plan_cli`，`PlanService` 仅装配已授权的单口后端。
 
-新安装逐项读取 [源码清单](../requirements/agent-files.txt)。在非特权、只有回环网卡的临时环境，从干净 Git 导出目录执行。先在外部核对导出版本的 40 位 `sha`，准备匹配的本机离线轮子目录 `wheels`。下面只操作独立临时根，模拟 `/srv/aitc-agent/`。
+如仅验证旧的独立 Agent 安装命令，亦可在上述环境直接使用下列入口。它和统一安装器复用[同一清单](../requirements/agent-files.txt)与收据。
 
 ```bash
 umask 077
@@ -42,10 +86,10 @@ agent_install=(python3.11 -I requirements/install_agent.py "$root")
 
 | 保留文件 | 用途 |
 |---|---|
-| `agents/` | 原 `agents.plan_cli`、桥客户端、授权契约和兼容导入。`plan_bridge.py` 在 Core 创建服务端时才需要 MCP Server。 |
+| `agents/` | 原 CLI、报文注册和兼容导入。独立安装只用桥客户端，不包含 `core.mcp.bridge` |
 | `agent/` | 清单所列的 Harness、规划、确认、记忆、追踪、受限客户端、模型客户端和两份 Markdown 资源。 |
 | `app/`、`lib/`、`models/` | 按清单保留注册表、通用类型、重复键校验和模型兼容入口。不给处理器注入配时或协调实现。 |
-| `contracts/` | 共用报文与六项工具的参数契约。新清单无需复制 DataHub。旧版本仍按原收据加载。 |
+| `contracts/` | 共用观测字段和 `ReadScope`。契约可描述多个工具，独立试点只注册一个。旧版本仍按原收据加载 |
 
 每个版本按自己的文件清单和安装收据逐项核验。不要从新目录向旧版本追加文件，或按目录整包复制。单口仓库读取和授权适配分别留在 Core 的 `core/queries/` 与 `core/mcp/`。
 
@@ -53,7 +97,7 @@ Core 和整包保留完整 DataHub 初始化及原来的安全校验。旧接口
 
 ## 隔离启动与检查
 
-使用相同源码同时只启动一种 Core。下面沿用仓库基准配置和独立数据根，关闭外部同步、模型、预测和日更。设置 `AITC_CONFIG_ROOT` 时只允许指向另备的有效测试配置副本。不要复用现场配置或写入共享目录。
+以下手工示例使用前文的源码依赖环境（`$lab/core`、`$lab/core-mcp`、`$lab/full`）和原独立 Agent 命令，不能替代[独立安装的跨进程验收](ops_services_evaluation.md#独立安装的跨进程验收)。手工示例沿用 `lab`，与分服务安装的 `service_lab` 分开。同时只启动一种 Core。下面沿用仓库基准配置和独立数据根，关闭外部同步、模型、预测和日更。设置 `AITC_CONFIG_ROOT` 时只允许指向另备的有效测试配置副本。不要复用现场配置或写入共享目录。
 
 ```bash
 core_env=(
@@ -148,6 +192,16 @@ core_pid=$!
 kill -0 "$core_pid" && curl --noproxy '*' -fsS http://127.0.0.1:8088/health
 kill -TERM "$core_pid" && wait "$core_pid"
 ```
+
+## 版本兼容与回退边界
+
+| 对照 | 检查与回退条件 |
+| --- | --- |
+| 独立源码安装 | `80883e3` 和候选的 Core 加桥、Agent 分别测旧旧、旧新、新旧、新新。协议、范围或收据不兼容即拒绝，回到已验组合后重新发放凭据。Model 替身另取首个带该描述的提交，不将两份相同描述计为推理升级 |
+| 同布局编译副本 | `80883e3`、`88449a9` 和候选按两个不同提交分别检查正反向。原版 `80883e3` 只接受自己的固定导出入口，遇增强版 `shared/export_daily.sh` 可能拒绝预检。拒绝时保持当前实例、配置、经验和入口，不停旧、不替换脚本。拒绝保护与成功回切分列 |
+| 旧布局兼容副本 | `tools/config_upgrade.py prepare-rollback` 只适用于核实过的 `1221.0 / 38ae0265`，不适用于 `1228.0`。无法保留授权、配置或经验掩码时阻止降级。不能删 `control_scope.json`、清空 shared 或直接重启旧目录 |
+
+首次跨根迁移按[部署权限专项](root_move.md)另验。独立服务的源码收据不能证明整包升级或首次迁移成功。以上是验收条件。实际支持范围以相同提交的演练记录为准。原整包依旧在预检成功后按原流程停旧，再由启动脚本检查 HTTP、TCP、配置回读和实例身份。切换失败先核对活动记录和中断交接，不能用临时安装的 `current` 替换生产入口。
 
 ## 自动验证
 
