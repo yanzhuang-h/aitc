@@ -7,11 +7,11 @@
 在持仓的 Core 子进程中，`service` 指向其实际在用的结果仓查询层。`scope_provider()` 每次返回当前身份的 `ReadScope`，`tools` 仅含 `query_latest_plan`，`all_roads=False`。撤权或来源失效时应拒绝查询。读取前后都复核授权，发生变更时抛弃结果。
 
 ```python
-from agents.mcp_server import create_mcp_server
-from agents.ops_backend import authorized_diagnostics
+from core.mcp.plan_server import create_plan_server
+from core.queries.diagnostics import authorized_diagnostics
 
 registry = authorized_diagnostics(service, allowed_tools={"query_latest_plan"})
-create_mcp_server(registry, plan_scope_provider=scope_provider).run()
+create_plan_server(registry, plan_scope_provider=scope_provider).run()
 ```
 
 在 Agent 进程中，`params` 由可信宿主预设为固定的 `StdioServerParameters`，命令、路径、环境变量和端点不能来自请求或模型。宿主管理连接生命周期，按各自会话隔离。自然语言仍经原有会话计划和确认流程，显式查询直达只读工具。超时、断连或授权失败时，不会改查本地结果仓。
@@ -30,6 +30,16 @@ with start_blocking_portal() as portal, portal.wrap_async_context_manager(
 ```
 
 在独立目录执行 `python -m unittest test.test_ops_mcp test.test_mcp_server test.test_ops_backend_scope`。夹具子进程使用独立合成结果仓，模型和确认操作用桩。此试点只核实跨进程取回已入仓的方案，不代表已接入常驻 Core，也无法证明发送和信号机执行。另启普通 MCP Server 不会自动共享现有常驻实例的内存。撤去试点注入即可沿用旧入口，旧计划不应跨来源重用。
+
+## 工具来源和授权范围
+
+| 来源 | 已有入口 | 边界 |
+|---|---|---|
+| Agent 本地 | 计划、确认、会话与证据整理 | 使用已确认的参数和返回的证据，不读交通目录，不启动业务实例 |
+| Core 只读 | 受限试点通过 [回环客户端](../agent/plan_backend.py) 或 [stdio 客户端](../agent/ops_mcp.py) 访问 [单口工厂](../core/mcp/plan_server.py) | 仅 plan-v1 的 query_latest_plan 和 cross_id。目录 aitc://core/read-scope 只供核权，版本用 aitc/scope-ref 传递。整包原有进程内查询和普通 stdio 工具继续保留，不自动加入独立试点 |
+| 外部 MCP | 由可信宿主预先建立的连接 | 本次不增加外部连接或自动发现，不允许模型提供命令、端点或凭据。新增工具须单独确定来源、可见字段、授权与断连处理 |
+
+旧的 agents.mcp_server.create_mcp_server、agents.ops_backend.authorized_diagnostics 和 agents.plan_bridge 导入兼容。只安装 Agent 时不包含 Core 服务端。后端不可用时保留查证缺口，不回读本机缓存。
 
 ## 第 5 阶段的回环模式
 

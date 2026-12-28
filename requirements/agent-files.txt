@@ -1,6 +1,7 @@
 agent/ops_mcp.py
 agent/ops_backend.py
 agent/plan_service.py
+agent/plan_backend.py
 agent/ops_agent.py
 agent/ops_answer.py
 agent/ops_plan.py
