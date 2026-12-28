@@ -225,6 +225,15 @@ def check_migration(version, shared):
         check_node(history / name, directory=False, optional=True, writable=False)
 
 
+_INPUT_KINDS = ("flow", "extend", "queue", "send", "stage", "radar", "heartbeat",
+                "boyan", "overflowWarning", "flow_pre", "queue_pre", "online", "shadow")
+
+
+def _log_day():
+    from datetime import datetime, timedelta, timezone
+    return str(datetime.now(timezone(timedelta(hours=8))).date())
+
+
 def _check_data(shared):
     for name in ("datahub", "datahub/runtime", "experience_reviews", "logs_data",
                  "server_logs", "daily_exports"):
@@ -233,8 +242,12 @@ def _check_data(shared):
     for name in ("experience_reviews/current", "export_daily.sh",
                  ".aitc-upgrade/active.json", ".aitc-upgrade/handover.json", ".aitc-upgrade/ready.json"):
         check_node(shared / name, directory=False, optional=True, writable=False)
-    for kind in ("flow", "extend", "queue", "send"):
-        check_node(shared / "logs_data" / kind, optional=True)
+    day = _log_day()
+    for kind in _INPUT_KINDS:
+        folder = shared / "logs_data" / kind
+        check_node(folder, optional=True)
+        name = f"flow_time_allocator_{day}.jsonl" if kind == "shadow" else f"{day}_{kind}.txt"
+        check_existing(folder / name, os.O_WRONLY | os.O_APPEND)
     marker = shared / "experience_reviews/current"
     if marker.exists():
         token = marker.read_text().strip()
@@ -397,6 +410,11 @@ def launch(action, version, *, writer=None):
     if os.environ.get("AITC_CONFIG_ROOT") not in (None, "", root):
         raise ValueError("AITC_CONFIG_ROOT 与实例目录不一致")
     if action in ("preflight", "backfill"):
+        import shutil
+        if not (version / ".venv/.aitc-release").exists():
+            interpreter = os.getenv("AITC_PYTHON") or shutil.which("python3.11") or "python3"
+            if not shutil.which(interpreter):
+                raise ValueError("无法找到可用的 Python 3.11，请核对服务账户解释器")
         subprocess.run(["/bin/bash", "tools/update_env.sh", "--ensure"], check=True)
         if check(version) != writer:
             raise ValueError("环境准备期间写入者发生变化")
@@ -413,10 +431,95 @@ def launch(action, version, *, writer=None):
                    env=dict(env, AITC_CONFIG_ROOT=root), check=True)
 
 
+def _lock_state(info):
+    """读取本命名空间锁快照，不创建文件、不短暂占锁。"""
+    try:
+        with Path("/proc/locks").open() as locks:
+            for row in locks:
+                fields = row.split()
+                if len(fields) < 6 or fields[1] != "FLOCK":
+                    continue
+                major, minor, inode = fields[5].split(":")
+                if (os.makedev(int(major, 16), int(minor, 16)), int(inode)) == (info.st_dev, info.st_ino):
+                    return "已观察到占锁"
+    except (OSError, ValueError):
+        return "占锁未知"
+    return "当前可见范围未见占锁"
+
+
+def diagnose(version):
+    """受信的独立守卫只读核对。检查结果不能作为切换许可。"""
+    root = version.parent
+    print(f"EUID={os.geteuid()}，仅做只读诊断，禁止停旧。请按原服务身份复核属主、ACL、写入方与占锁状态。")
+    denied = set()
+    for ancestor in reversed(root.parents):
+        meta = ancestor.lstat()
+        if (not stat.S_ISDIR(meta.st_mode) or meta.st_uid not in (0, os.geteuid())
+                or (meta.st_mode & 0o022 and not meta.st_mode & stat.S_ISVTX)):
+            print("上级路径不可信，禁止向下探测", ancestor.name, describe(ancestor))
+            return 1
+
+    def show(path, kind="目录"):
+        if any(parent in denied for parent in path.parents):
+            return
+        label = path.relative_to(root)
+        try:
+            info = path.lstat()
+            attrs = f"UID={info.st_uid} GID={info.st_gid} 模式={stat.S_IMODE(info.st_mode):04o}"
+            if kind == "锁" and stat.S_ISREG(info.st_mode):
+                attrs += " " + _lock_state(info)
+            print(label, attrs, kind, end=" ")
+            if kind == "目录":
+                check_node(path, writable=path != root)
+                if path == root:
+                    _inheritance(path)
+            elif kind == "只读":
+                check_node(path, directory=False, writable=False)
+            else:
+                check_existing(path, os.O_RDWR if path.name in (".lock", "events.jsonl") else os.O_WRONLY | os.O_APPEND)
+            print("通过")
+        except FileNotFoundError:
+            print(label, "未创建")
+        except (ValueError, OSError) as exc:
+            denied.add(path)
+            reason = str(exc) if isinstance(exc, ValueError) else (
+                "无权限" if isinstance(exc, PermissionError) else f"未知，系统错误 {exc.errno}")
+            print("拒绝", reason)
+
+    shared = root / "shared"
+    show(root)
+    show(version)
+    show(shared)
+    if root in denied:
+        return 1
+    for name in ("tools", ".venv", ".venv/bin"):
+        show(version / name)
+    show(version / ".aitc-maintenance.lock", "锁")
+    for name in (".aitc-upgrade", "config", "config/lib", "config_versions", "experience_pool",
+                 "experience_versions", "experience_reviews", "daily_exports", "logs_data", "server_logs"):
+        show(shared / name)
+    for name in _INPUT_KINDS:
+        show(shared / "logs_data" / name)
+    for name in (".aitc-start.lock", "config_versions/.lock", "daily_exports/.export.lock"):
+        show(shared / name, "锁")
+    show(shared / "config_versions/events.jsonl", "追加")
+    show(shared / ".aitc-upgrade/active.json", "只读")
+    if denied:
+        print("只核实上述冲突，勿改活动文件、锁或递归改权。禁止停旧。")
+        return 1
+    # 仅运行系统库中的守卫。既不加载环境，也不执行候选解释器。
+    check(version, report=True)
+    print("当前可见路径检查通过，未验证 Python 3.11 和完整预检，禁止停旧。")
+    return 0
+
+
+
 def main(action):
     os.umask(0o077)
     version = Path.cwd()
     try:
+        if action == "inspect":
+            sys.exit(diagnose(version))
         exporting = action in ("daily", "export")
         writer = check(version, report=not exporting)
         if os.geteuid() == 0 and not (exporting and (version / ".venv").exists()):

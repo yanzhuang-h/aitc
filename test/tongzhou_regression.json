@@ -1,5 +1,5 @@
 {"schema": 1, "seed_sha256": "8c5f081d392b32ad6eea1e8a264f1d7a804590166f925be49f487a1cf3e3f9c0",
- "review": {"ids": ["OPS01", "REG05", "LRN04", "OPS03"], "reason": "补训和导出复用账户检查和锁。仅允许可信旧固定入口升级，恢复需保留原件。补充日包固定入口用例，归档日期和缺项语义不变。", "base": "f41513574a6e30c2c939eab729a818e3dc06050f"},
+ "review": {"ids": ["OPS01"], "reason": "诊断只读，核对锁和部署时当日新写入的日志路径，不将历史文件视为追加对象。", "base": "557d5865ce271e8f5ffb7e9d4abbfb315175533c"},
  "scenarios": {
 
   "QA04": {
@@ -475,6 +475,8 @@
     "expected": "shared 与实例隔离，旧版升级保留接口写入、命名空间和已删除配置，异常恢复保持可回退。",
     "counterexample": "预检后平台继续更新、启动中断、迁移后回切、编译包启动。不能重新播种旧平台名单、覆盖用户配置或改运维原命令。",
     "required": {
+      "OPS01.82": {"test": "test/test_release_commands.py:ReleaseCommandTests.test_readonly_diagnosis_lists_conflicts_without_following_links_or_claiming_locks", "kind": "synthetic"},
+      "OPS01.83": {"test": "test/test_release_commands.py:ReleaseCommandTests.test_only_todays_runtime_log_requires_append_access", "kind": "synthetic"},
       "OPS01.76": {"test": "test/test_release_commands.py:ReleaseCommandTests.test_side_commands_check_identity_before_lock_or_interpreter", "kind": "synthetic", "count": 2, "subtests": {"backfill": 1, "export_experience": 1}},
       "OPS01.77": {"test": "test/test_release_commands.py:ReleaseCommandTests.test_backfill_preserves_lock_and_rechecks_after_environment", "kind": "synthetic", "count": 1},
       "OPS01.78": {"test": "test/test_daily_export.py:DailyExport.test_launcher_rejects_unsafe_paths_before_loading_environment", "kind": "synthetic", "count": 5, "subtests": {"state": 1, "entry": 1, "venv": 1, "uid": 1, "marker": 1}},
