@@ -1,0 +1,41 @@
+{
+  "wave-device-wrap": {
+    "corridor_id": "wave-device-wrap",
+    "config_version": "wave-device-wrap-v1",
+    "captured_at_ms": 1800000000000,
+    "roads": {
+      "A": {
+        "source": "synthetic:common-clock:A",
+        "program": "2",
+        "stage_numbers": [
+          "1",
+          "2"
+        ],
+        "coordination_stage_no": "1",
+        "stage_greens_seconds": [
+          35,
+          35
+        ],
+        "cycle_seconds": 80,
+        "observed_at_ms": 1799999999000,
+        "green_start_ms": 1799999940000
+      },
+      "B": {
+        "source": "synthetic:common-clock:B",
+        "program": "2",
+        "stage_numbers": [
+          "6",
+          "3"
+        ],
+        "coordination_stage_no": "3",
+        "stage_greens_seconds": [
+          32,
+          38
+        ],
+        "cycle_seconds": 80,
+        "observed_at_ms": 1799999999000,
+        "green_start_ms": 1799999970000
+      }
+    }
+  }
+}
