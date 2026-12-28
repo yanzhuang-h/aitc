@@ -15,6 +15,23 @@ def process_uid(proc):
     raise ValueError("无法核实服务有效 UID")
 
 
+def _server_script(args):
+    """只认脚本入口。挂载选项、-c 的字符串、其他脚本的数据参数都不是写者。"""
+    skip = False
+    for arg in args:
+        if skip:
+            skip = False
+        elif arg in (b"-c", b"-m"):
+            break
+        elif arg in (b"-W", b"-X", b"--check-hash-based-pycs"):
+            skip = True
+        elif not arg.startswith(b"-"):
+            if arg.rsplit(b"/", 1)[-1] == b"Server_AITC.py" and b"=" not in arg.partition(b"/")[0]:
+                return Path(os.fsdecode(arg))
+            break
+    return None
+
+
 def inspect_writer(parent):
     """只读识别同一实例。看不见工作目录的疑似服务不能当作无进程。"""
     if not process_table_visible():
@@ -25,13 +42,14 @@ def inspect_writer(parent):
             continue
         try:
             args = (proc / "cmdline").read_bytes().split(b"\0")[1:]
-            scripts = [Path(os.fsdecode(arg)) for arg in args if arg.rsplit(b"/", 1)[-1] == b"Server_AITC.py"]
-            if not scripts:
+            script = _server_script(args)
+            if script is None:
                 continue
             version = (proc / "cwd").readlink()
-            if version.parent != parent:
+            entry = (version / script).resolve()
+            if version.parent != parent and entry.parent.parent != parent:
                 continue
-            if not any((version / arg).resolve() == version / "Server_AITC.py" for arg in scripts):
+            if entry != version / "Server_AITC.py":
                 raise ValueError("服务入口和工作目录不一致")
             matches.append((int(proc.name), version, process_uid(proc)))
         except (FileNotFoundError, ProcessLookupError):

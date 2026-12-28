@@ -173,3 +173,11 @@ class ReleaseCommandTests(TestCase):
                 config_upgrade._source(self.root, shared)
         self.assertFalse((self.root / config_upgrade.PLAN).exists())
         self.assertEqual(list(shared.iterdir()), [])
+
+    def test_only_entry_arguments_identify_an_aitc_writer(self):
+        name = b"Server_AITC.py"
+        for argv in ([b"-p", b"BindReadOnlyPaths=/tmp/source:/tmp/old/Server_AITC.py"],
+                     [b"-c", name], [b"another.py", name]):
+            self.assertIsNone(guard._server_script(argv))
+        self.assertEqual(guard._server_script([b"-I", b"-X", b"utf8", name]), Path("Server_AITC.py"))
+        self.assertEqual(guard._server_script([b"/tmp/old/Server_AITC.py"]), Path("/tmp/old/Server_AITC.py"))
