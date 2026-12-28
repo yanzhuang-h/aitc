@@ -1,5 +1,5 @@
 {"schema": 1, "seed_sha256": "8c5f081d392b32ad6eea1e8a264f1d7a804590166f925be49f487a1cf3e3f9c0",
- "review": {"ids": ["CTL05"], "reason": "基于 B 系列。CTL05.16–18。来源、引用摘要及精确类型身份一致。独立安装新旧契约清单显式校验，保留原工具名和 Schema。", "base": "1b5b9a2314d90f03259a836c0c494816f1bd1b07"},
+ "review": {"ids": ["OPS01"], "reason": "70 号 P0 的第一项，独立工具层只接受可信路径和受信端给出的两份逐文件清单。覆盖旧包替换、路径重叠、ACL、不可执行挂载、空间不足与错误的虚拟环境绑定，不接管服务。", "base": "57b1d8a5d7ecb4f3d44fd5b4b3c68d5b85dd4f16"},
  "scenarios": {
 
   "QA04": {
@@ -486,6 +486,10 @@
     "expected": "shared 与实例隔离，旧版升级保留接口写入、命名空间和已删除配置，异常恢复保持可回退。",
     "counterexample": "预检后平台继续更新、启动中断、迁移后回切、编译包启动。不能重新播种旧平台名单、覆盖用户配置或改运维原命令。",
     "required": {
+      "OPS01.91": {"test": "test/test_root_move_materials.py:MaterialTests.test_preflight_is_read_only_and_rejects_unverified_input", "kind": "synthetic"},
+      "OPS01.92": {"test": "test/test_root_move_materials.py:MaterialTests.test_unsafe_parent_even_when_inner_directory_is_private", "kind": "synthetic"},
+      "OPS01.93": {"test": "test/test_root_move_materials.py:MaterialTests.test_space_mount_and_acl_rejections", "kind": "synthetic"},
+      "OPS01.94": {"test": "test/test_root_move_materials.py:MaterialTests.test_mismatched_commit_or_environment_binding_blocks", "kind": "synthetic"},
       "OPS01.88": {"test": "test/test_release_roots.py:ReleaseRootTests.test_replay_child_uses_only_segment_roots", "kind": "synthetic"},
       "OPS01.87": {"test": "test/test_release_tests.py:ReleaseCopyTests.test_audit_is_outside_pytest_package_parent_and_cannot_be_imported", "kind": "synthetic"},
       "OPS01.86": {"test": "test/test_release_commands.py:ReleaseCommandTests.test_retry_requires_same_trusted_root_interpreter_as_initial_deploy", "kind": "synthetic"},
