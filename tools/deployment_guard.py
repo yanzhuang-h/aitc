@@ -15,21 +15,41 @@ def process_uid(proc):
     raise ValueError("无法核实服务有效 UID")
 
 
+def _server_script(args):
+    """只认脚本入口。挂载选项、-c 的字符串、其他脚本的数据参数都不是写者。"""
+    skip = False
+    for arg in args:
+        if skip:
+            skip = False
+        elif arg in (b"-c", b"-m"):
+            break
+        elif arg in (b"-W", b"-X", b"--check-hash-based-pycs"):
+            skip = True
+        elif not arg.startswith(b"-"):
+            if arg.rsplit(b"/", 1)[-1] == b"Server_AITC.py" and b"=" not in arg.partition(b"/")[0]:
+                return Path(os.fsdecode(arg))
+            break
+    return None
+
+
 def inspect_writer(parent):
     """只读识别同一实例。看不见工作目录的疑似服务不能当作无进程。"""
+    if not process_table_visible():
+        raise ValueError("/proc 隐藏进程，无法确认唯一写入者")
     matches = []
     for proc in Path("/proc").iterdir():
         if not proc.name.isdigit():
             continue
         try:
             args = (proc / "cmdline").read_bytes().split(b"\0")[1:]
-            scripts = [Path(os.fsdecode(arg)) for arg in args if arg.rsplit(b"/", 1)[-1] == b"Server_AITC.py"]
-            if not scripts:
+            script = _server_script(args)
+            if script is None:
                 continue
             version = (proc / "cwd").readlink()
-            if version.parent != parent:
+            entry = (version / script).resolve()
+            if version.parent != parent and entry.parent.parent != parent:
                 continue
-            if not any((version / arg).resolve() == version / "Server_AITC.py" for arg in scripts):
+            if entry != version / "Server_AITC.py":
                 raise ValueError("服务入口和工作目录不一致")
             matches.append((int(proc.name), version, process_uid(proc)))
         except (FileNotFoundError, ProcessLookupError):
@@ -52,7 +72,9 @@ def check_node(path, *, directory=True, optional=False, writable=True):
     kind_ok = stat.S_ISDIR(info.st_mode) if directory else stat.S_ISREG(info.st_mode) and info.st_nlink == 1
     if not kind_ok:
         raise ValueError(f"{path.name} 类型异常，禁止链接")
-    if info.st_uid != os.geteuid() or info.st_mode & 0o022:
+    if info.st_mode & 0o022:
+        raise ValueError(f"请核实 {path.name} 归属，组或其他用户可写，UID={info.st_uid} 模式={stat.S_IMODE(info.st_mode):04o}")
+    if info.st_uid != os.geteuid():
         raise ValueError(f"请核实 {path.name} 归属和写入权限，UID={info.st_uid} 模式={stat.S_IMODE(info.st_mode):04o}")
     bits = (os.X_OK if directory else 0) | (os.W_OK if writable else os.R_OK)
     if not os.access(path, bits, effective_ids=True):
@@ -67,6 +89,115 @@ def describe(path):
     return f"UID={info.st_uid} 模式={stat.S_IMODE(info.st_mode):04o}"
 
 
+def process_table_visible():
+    # hidepid 可将另一 UID 的整个进程目录隐去，连 PermissionError 都不会产生。
+    with Path("/proc/mounts").open() as mounts:
+        for entry in mounts:
+            fields = entry.split()
+            if fields[1:3] == ["/proc", "proc"]:
+                return not any(opt.startswith("hidepid=") and opt not in ("hidepid=0", "hidepid=off")
+                               for opt in fields[3].split(","))
+    return False
+
+
+def trusted_root(path):
+    """路径及其祖先必须可由 root 独占维护。允许 /tmp 下由 root 创建的私有沙箱。"""
+    for part in (path, *path.parents):
+        info = part.lstat()
+        sticky_parent = part != path and stat.S_ISDIR(info.st_mode) and info.st_mode & stat.S_ISVTX
+        if (info.st_uid or stat.S_ISLNK(info.st_mode)
+                or (info.st_mode & 0o022 and not sticky_parent)):
+            raise ValueError("root 禁止使用其他账户可改写的安装路径或解释器")
+
+
+def _check_install(version):
+    check_node(version)
+    for name in ("tools", ".venv", ".venv/bin"):
+        check_node(version / name, optional=True)
+    for name in ("release-info.json", "Server_AITC.py", ".env", ".venv/.aitc-release",
+                 "tools/update_env.sh", "tools/experience_review.py", "tools/config_upgrade.py"):
+        check_node(version / name, directory=False, optional=True, writable=False)
+    for name in ("server.log", "AITC.log", ".aitc-config-plan.json", ".aitc-deploy-attempt"):
+        check_node(version / name, directory=False, optional=True)
+    interpreter = version / ".venv/bin/python"
+    if interpreter.is_symlink():
+        real = interpreter.resolve(strict=True)
+        if real.stat().st_uid != os.geteuid():
+            trusted_root(real)
+    else:
+        check_node(interpreter, directory=False, optional=True, writable=False)
+    if os.geteuid() != 0:
+        return
+
+    trusted_root(version)
+    # 在导入任意随包代码前检查整个 root 版本，包括 wheels 与已建环境。
+    # 只接受 venv 自建的 lib64/python 链接，且最终解释器仍须属于可信来源。
+    def fail(error):
+        raise error
+    for folder, dirs, files in os.walk(version, onerror=fail):
+        for name in dirs + files:
+            path = Path(folder) / name
+            info = path.lstat()
+            if info.st_uid or (not stat.S_ISLNK(info.st_mode) and info.st_mode & 0o022):
+                raise ValueError("版本树含其他账户可修改的材料，禁止 root 加载")
+            if stat.S_ISLNK(info.st_mode):
+                if not (path == version / ".venv/lib64"
+                        or path.parent == version / ".venv/bin" and name.startswith("python")):
+                    raise ValueError("root 版本树含未授权链接")
+                trusted_root(path.resolve(strict=True))
+
+
+def _check_data(shared):
+    for name in ("config", "config/lib", "config_versions", ".aitc-upgrade",
+                 "datahub", "datahub/runtime", "experience_reviews", "logs_data",
+                 "server_logs", "daily_exports"):
+        check_node(shared / name, optional=True)
+    for name in ("experience_reviews/current", "export_daily.sh", "daily_exports/.export.lock",
+                 ".aitc-upgrade/active.json", ".aitc-upgrade/handover.json", ".aitc-upgrade/ready.json"):
+        check_node(shared / name, directory=False, optional=True, writable=False)
+    for kind in ("flow", "extend", "queue", "send"):
+        check_node(shared / "logs_data" / kind, optional=True)
+    marker = shared / "experience_reviews/current"
+    if marker.exists():
+        token = marker.read_text().strip()
+        if not token or token in (".", "..") or Path(token).name != token:
+            raise ValueError("在用经验标识无效")
+        work = marker.parent / token
+        check_node(work)
+        active = work / "candidate"
+        check_node(active)
+    else:
+        active = shared
+    for name in ("experience_pool", "experience_pool/runs", "experience_versions"):
+        check_node(active / name, optional=True)
+    for name in ("experience_pool/online_experience.json", "experience_pool/online_experience_samples.json",
+                 "experience_pool/online_experience_rolling.json", "experience_versions/active_manifest.json"):
+        check_node(active / name, directory=False, optional=True)
+
+
+def verify_service(version, writer):
+    shared = version.parent / "shared"
+    if writer:
+        origin = writer[1]
+        check_node(origin)
+        check_node(origin / "Server_AITC.py", directory=False, writable=False)
+        if origin != version:
+            _check_install(origin)
+    elif (shared / ".aitc-upgrade/active.json").exists():
+        import json
+        active = json.loads((shared / ".aitc-upgrade/active.json").read_bytes())
+        if not isinstance(active, dict) or active.get("service_uid", os.geteuid()) != os.geteuid():
+            raise ValueError("最近活动记录与当前服务身份不一致")
+        name = active.get("directory")
+        if not name or not isinstance(name, str) or Path(name).name != name or name in (".", ".."):
+            raise ValueError("无法核实最近活动版本目录")
+        origin = version.parent / name
+        if origin != version:
+            _check_install(origin)
+    _check_install(version)
+
+
+
 def check(version, report=False):
     shared = version.parent / "shared"
     if report:
@@ -76,15 +207,15 @@ def check(version, report=False):
     if report:
         status = f"{writer[1].name} PID={writer[0]} UID={writer[2]}" if writer else "未确认在用实例"
         print(f"服务进程核对：{status}。预检完成前禁止停旧。", flush=True)
+    check_node(shared, optional=True)
     if writer and writer[2] != os.geteuid():
         raise ValueError("服务进程 UID 与部署账户不同")
     if version.resolve() != version:
         raise ValueError("版本路径含链接")
     check_node(version.parent, writable=not shared.exists())
     check_node(version)
-    check_node(shared, optional=True)
-    check_node(version / ".venv", optional=True)
-    check_node(shared / ".aitc-upgrade", optional=True)
+    _check_data(shared)
+    verify_service(version, writer)
     for lock in (version / ".aitc-maintenance.lock", shared / ".aitc-start.lock"):
         check_node(lock, directory=False, optional=True)
     return writer
@@ -128,6 +259,15 @@ def main(action):
     version = Path.cwd()
     try:
         writer = check(version, report=True)
+        if os.geteuid() == 0:
+            # SUDO_UID 仅代表调用来源。它不能授予加载其他用户脚本或解释器的权限。
+            import shutil
+            base = os.getenv("AITC_PYTHON") or shutil.which("python3.11") or shutil.which("python3")
+            if not base or not Path(base).is_absolute():
+                raise ValueError("root 需要可核实的绝对解释器路径")
+            trusted_root(Path(base).parent)
+            trusted_root(Path(base).resolve(strict=True))
+            os.environ.update(AITC_PYTHON=base, PATH="/usr/sbin:/usr/bin:/sbin:/bin")
         with locked(version / ".aitc-maintenance.lock"):
             if writer != check(version):
                 raise ValueError("服务身份发生变化")
