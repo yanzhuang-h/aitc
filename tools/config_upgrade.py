@@ -83,10 +83,11 @@ def _env(version):
 
 
 def _root(version, env, shared):
-    if (version / env.get("AITC_DATA_ROOT", "")).resolve() != shared:
+    if (shared != version.parent / "shared"
+            or config_store.data_root_path(version, env.get("AITC_DATA_ROOT", "")) != shared):
         raise ValueError(f"{version.name} 数据根与本实例不一致")
-    root = Path(os.path.abspath(version / env.get("AITC_CONFIG_ROOT", "")))
-    if root not in (version, shared / "config") or root.resolve() != root:
+    root = config_store.checked_path(version / env.get("AITC_CONFIG_ROOT", ""), "AITC_CONFIG_ROOT")
+    if root not in (version, shared / "config"):
         raise ValueError(f"实例配置根异常：{root}")
     return root
 
@@ -95,7 +96,7 @@ def _overrides(version, root, env):
     result = {}
     for key, name in SINGLE.items():
         if value := env.get(key, "").strip():
-            path = Path(os.path.abspath(version / value))
+            path = config_store.checked_path(version / value, key)
             if root != version and path != root / name:
                 raise ValueError(f"{key} 与共享配置冲突")
             result[name] = str(_regular(path))
@@ -606,9 +607,13 @@ def main():
     if not args.legacy:
         parser.error("prepare-rollback 需要 --legacy 指明待回切版本")
     import fcntl
+    config_store.checked_path(shared, "shared")
+    if ".." in args.legacy.parts and args.legacy.parts != ("..", args.legacy.name):
+        raise ValueError("旧版本必须是同一实例的独立目录")
+    legacy = config_store.checked_path(args.legacy, "旧版目录")
     with (shared / ".aitc-start.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        print("已准备旧布局副本，未启动服务", legacy_copy(ROOT, shared, args.legacy.absolute()))
+        print("已准备旧布局副本，未启动服务", legacy_copy(ROOT, shared, legacy))
 
 
 if __name__ == "__main__":

@@ -468,6 +468,7 @@ def main(argv=None):
         (ROOT / PENDING).unlink(missing_ok=True)
         return prepare(ROOT, shared, _source(shared))
 
+    from app import config_store
     from app.config import RuntimeSettings
 
     if any(key in os.environ for key in _paths(shared)):
@@ -476,7 +477,7 @@ def main(argv=None):
     for key, path in _paths(shared).items():
         if os.environ.get(key) and (ROOT / os.environ[key]).resolve() != path:
             raise ValueError(f"版本 .env 指定了其他经验路径，请核对 {key}")
-    if (ROOT / os.environ.get("AITC_DATA_ROOT", "")).resolve() != shared:
+    if config_store.data_root_path(ROOT, os.environ.get("AITC_DATA_ROOT", "")) != shared:
         raise ValueError("版本 .env 的 AITC_DATA_ROOT 与 shared 位置不一致")
     if not (ROOT / "Server_AITC.py").is_file():
         raise ValueError("版本缺少 Server_AITC.py")
