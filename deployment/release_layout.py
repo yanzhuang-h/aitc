@@ -128,6 +128,8 @@ CRITICAL_IMPORTS = [
     "runtime",
     "runtime.application",
     "runtime.decision_pipeline",
+    "core.runtime.input_diagnostics",
+    "runtime.input_diagnostics",
     "runtime.tcp_server",
     "runtime.http_server",
     "runtime.plan_core",

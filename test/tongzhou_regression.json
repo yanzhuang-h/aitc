@@ -1,5 +1,5 @@
 {"schema": 1, "seed_sha256": "8c5f081d392b32ad6eea1e8a264f1d7a804590166f925be49f487a1cf3e3f9c0",
- "review": {"ids": ["IN01", "QA04"], "reason": "时间戳校验原样迁移，保留 DataHub 包级导入和运行时注入。验证 int 旧边界与两类预测保留原始值。两种加载顺序各增一项。", "base": "88449a9746c1bd576bece1da62aa377cc2571fe4"},
+ "review": {"ids": ["IN01", "QA04"], "reason": "迁移只读摘要，沿用 IN01 缓存窗口、缺测与逆序断言。验证两实例切换、退出作用域、缓存不变、无文件或线程副作用和每批一次快照。QA04 冷导入不装配旧运行时，两种顺序各增一项。", "base": "5a3d1ccade349d96b83f99ab3faf0bd808092068"},
  "scenarios": {
 
   "QA04": {
@@ -19,7 +19,7 @@
       "QA04.06": {"test": "test/test_evaluation_cli.py:EvaluationCliTests.test_commands_without_running_cases", "kind": "synthetic", "count": 4, "subtests": {"ops_eval": 1, "eval_ops_agent": 1, "eval_ops_planning": 1, "ops_eval_ci": 1}},
       "QA04.07": {"test": "test/test_evaluation_cli.py:EvaluationCliTests.test_version_local_paths_and_old_bindings", "kind": "synthetic"},
       "QA04.05": {"test": "test/test_qwen_smoke.py:QwenSmokeTests.test_local_only_entries_and_import_orders", "kind": "synthetic", "count": 5, "subtests": {"old_script": 1, "old_module": 1, "new_module": 1, "old_first": 1, "new_first": 1}},
-      "QA04.01": {"test": "test/test_module_name_compatibility.py:ModuleNameCompatibilityTests.test_both_import_orders_share_a_single_module", "kind": "synthetic", "count": 68, "subtests": {"old_first": 34, "new_first": 34}},
+      "QA04.01": {"test": "test/test_module_name_compatibility.py:ModuleNameCompatibilityTests.test_both_import_orders_share_a_single_module", "kind": "synthetic", "count": 70, "subtests": {"old_first": 35, "new_first": 35}},
       "QA04.02": {"test": "test/test_layout_compatibility.py:LayoutCompatibilityTests.test_public_module_commands", "kind": "synthetic", "count": 5, "subtests": {"plan_core": 1, "plan_cli": 1, "replay": 1, "capture": 1, "safety_audit": 1}},
       "QA04.03": {"test": "test/test_layout_compatibility.py:LayoutCompatibilityTests.test_core_paths_from_foreign_cwd", "kind": "synthetic", "count": 2, "subtests": {"baseline": 1, "shared": 1}},
       "QA04.04": {"test": "test/test_layout_compatibility.py:LayoutCompatibilityTests.test_agent_resources_without_control_or_inference", "kind": "synthetic"}
@@ -215,6 +215,8 @@
     "expected": "实时窗口按实际过车与阶段观测时钟，回放按到达时间推进。保留真实接收时刻和推断标记。",
     "counterexample": "迟到、批量到达、边界秒、乱序、重复、未来和非法时间。两窗数据归属一致，不能把无证据解释为空窗。",
     "required": {
+      "IN01.08": {"test": "test/test_input_timebase_diagnostics.py:InputTimebaseDiagnosticsTests.test_legacy_and_core_share_scope_and_read_only_snapshot", "kind": "synthetic"},
+      "IN01.09": {"test": "test/test_input_timebase_diagnostics.py:InputTimebaseDiagnosticsTests.test_real_pipeline_emits_one_batch_summary_without_changing_selector_or_wire", "kind": "synthetic"},
       "IN01.06": {"test": "test/test_validation.py:MillisecondTimestampTest.test_old_import_and_int_contract", "kind": "synthetic"},
       "IN01.07": {"test": "test/test_validation.py:MillisecondTimestampTest.test_injected_prediction_checks_preserve_original_values", "kind": "synthetic"},
       "IN01.01": {"test": "test/test_input_timebase_diagnostics.py:InputTimebaseDiagnosticsTests.test_frozen_windows_preserve_passage_and_receipt_boundaries", "kind": "synthetic"},

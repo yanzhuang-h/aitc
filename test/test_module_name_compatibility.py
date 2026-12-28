@@ -25,6 +25,7 @@ MODULE_PAIRS = (
     ("agents.ops_trace", "agent.ops_trace"),
     ("agents.ops_projection", "agent.ops_projection"),
     ("agents.ops_memory", "agent.ops_memory"),
+    ("runtime.input_diagnostics", "core.runtime.input_diagnostics"),
     ("agents.ops_conversation", "agent.ops_conversation"),
     ("agents.harness", "agent.harness"),
     ("agents.registry", "agent.registry"),
@@ -58,6 +59,8 @@ from pathlib import Path
 a = importlib.import_module(first)
 if first == "core.datahub.validation":
     assert "datahub" not in sys.modules
+if first == "core.runtime.input_diagnostics":
+    assert "runtime.application" not in sys.modules
 if new.startswith("core."):
     path = Path(a.__file__).resolve()
     assert path.parent == Path.cwd().joinpath(*new.split(".")[:-1]), path
@@ -71,6 +74,10 @@ for path in (old, new):
 if old == "datahub.validation":
     assert sys.modules["datahub"].is_millisecond_timestamp is a.is_millisecond_timestamp
     assert a.is_millisecond_timestamp.__module__ == new
+if old == "runtime.input_diagnostics":
+    assert a.summarize_input_timebases.__module__ == new
+    assert sys.modules["runtime.decision_pipeline"].summarize_input_timebases is a.summarize_input_timebases
+    assert sys.modules["lib.intersection_strategy"].supports_online_experience_growth is a.supports_online_experience_growth
 probe = object()
 a._compatibility_probe = probe
 assert b._compatibility_probe is probe
