@@ -15,8 +15,11 @@ def _probe(root, mode):
     legacy = root / "infra/model/qwen/main.py"
     weights = legacy.with_name("Qwen3-0.6B")
     old, new = "infra.model.qwen.main", "qwen.main"
-    thinking = mode in ("old_module", "new_first")
+    current = "model.qwen.main"
+    thinking = mode in ("old_module", "new_first", "current_script")
     sys.argv = ["main.py", "--prompt", "probe", "--max-new-tokens", "3"]
+    if mode == "bad_args":
+        sys.argv[-1] = "invalid"
     if thinking:
         sys.argv.append("--thinking")
 
@@ -29,26 +32,31 @@ def _probe(root, mode):
         input_ids = SimpleNamespace(shape=(1, 2))
 
     tokenizer.return_value.to.return_value = Inputs()
-    tokenizer.decode.side_effect = ("", "probe")
+    tokenizer.decode.side_effect = ("reason" if thinking else "", "probe")
     model = api.AutoModelForCausalLM.from_pretrained.return_value
-    model.generate.return_value.__getitem__.return_value.__getitem__.return_value.tolist.return_value = [7]
+    model.generate.return_value.__getitem__.return_value.__getitem__.return_value.tolist.return_value = [5, 151668, 7] if thinking else [7]
     exists = Path.exists
     with patch.object(Path, "exists", lambda path: path == weights or exists(path)):
         # 发布包原本只编译该辅助脚本，包内测试走编译模块，源码另验证直接调用和 -m。
-        if mode == "old_script" and legacy.is_file():
-            sys.path.insert(0, str(legacy.parent))
-            runpy.run_path(str(legacy), run_name="__main__")
+        if mode.endswith("_script") and legacy.is_file():
+            source = {"old_script": legacy, "new_script": root / "qwen/main.py",
+                      "current_script": root / "model/qwen/main.py"}[mode]
+            sys.path.insert(0, str(source.parent))
+            runpy.run_path("main.py" if mode == "old_script" else str(source), run_name="__main__")
         else:
             sys.path.insert(0, str(root))
             if mode.endswith("_module") and legacy.is_file():
-                runpy.run_module(old if mode == "old_module" else new, run_name="__main__")
+                name = {"old_module": old, "new_module": new, "current_module": current}[mode]
+                runpy.run_module(name, run_name="__main__")
             else:
-                first, second = (new, old) if mode.startswith("new") else (old, new)
+                first = {"new_first": new, "current_first": current}.get(mode, old)
                 module = import_module(first)
-                assert module is import_module(second)
+                assert all(module is import_module(name) for name in (old, new, current))
                 assert module.MODEL_PATH == weights
                 module.main()
 
+    tokenizer.decode.assert_any_call([5, 151668] if thinking else [], skip_special_tokens=True)
+    tokenizer.decode.assert_any_call([7], skip_special_tokens=True)
     api.AutoTokenizer.from_pretrained.assert_called_once_with(weights, local_files_only=True)
     api.AutoModelForCausalLM.from_pretrained.assert_called_once_with(
         weights, torch_dtype="auto", device_map="auto", local_files_only=True,
@@ -65,14 +73,21 @@ class QwenSmokeTests(TestCase):
     def test_local_only_entries_and_import_orders(self):
         here = Path(__file__).resolve()
         with TemporaryDirectory() as tmp:
-            for mode in ("old_script", "old_module", "new_module", "old_first", "new_first"):
+            for mode in ("old_script", "old_module", "new_module", "old_first", "new_first",
+                         "new_script", "current_script", "current_module", "current_first", "bad_args"):
                 with self.subTest(guard=mode):
                     proc = subprocess.run(
                         [sys.executable, "-I", "-S", "-B", str(here), str(here.parents[1]), mode],
-                        cwd=tmp, env={"HOME": tmp}, capture_output=True, text=True, timeout=15,
+                        cwd=here.parents[1] / "infra/model/qwen" if mode == "old_script" else tmp,
+                        env={"HOME": tmp}, capture_output=True, text=True, timeout=15,
                     )
-                    self.assertEqual(proc.returncode, 0, proc.stderr)
-                    self.assertEqual(proc.stdout.strip(), "content:\nprobe")
+                    if mode == "bad_args":
+                        self.assertEqual(proc.returncode, 2, proc.stderr)
+                        self.assertIn("--max-new-tokens", proc.stderr)
+                    else:
+                        self.assertEqual(proc.returncode, 0, proc.stderr)
+                        prefix = "thinking content:\nreason\n\n" if mode in ("old_module", "new_first", "current_script") else ""
+                        self.assertEqual(proc.stdout.strip(), prefix + "content:\nprobe")
 
     def test_only_compile_smoke_sources(self):
         from tools import release

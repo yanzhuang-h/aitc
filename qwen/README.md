@@ -1,10 +1,10 @@
 # Qwen 模型服务
 
-AITC 的模型网关通过 OpenAI 兼容接口发起推理。交通服务与模型服务各自使用独立 Python 环境。这里的 `main.py` 只保留早期 0.6B 样例，测试机使用受管的 vLLM 服务。
+AITC 的模型网关通过 OpenAI 兼容接口发起推理。交通服务与模型服务各自使用独立 Python 环境。这里的 `main.py` 转至 `model/qwen/main.py` 的早期 0.6B 样例，测试机使用受管的 vLLM 服务。
 
 ## 本地 0.6B 冒烟入口
 
-从仓库根使用独立推理环境执行 `python -m qwen.main`。旧用法 `python -m infra.model.qwen.main`、`python infra/model/qwen/main.py` 和在旧目录运行 `python main.py` 保持兼容。四种调用共用原有的 `--prompt`、`--max-new-tokens` 与 `--thinking` 参数。仅从仓库内的 `infra/model/qwen/Qwen3-0.6B/` 加载本地文件，不移动或复制权重。
+在源码仓根使用独立推理环境执行 `python -m model.qwen.main`，兼容 `python -m qwen.main` 和 `python qwen/main.py`。旧用法 `python -m infra.model.qwen.main`、`python infra/model/qwen/main.py` 和在旧目录运行 `python main.py` 保持兼容。这些调用共用原有的 `--prompt`、`--max-new-tokens` 与 `--thinking` 参数。仅从仓库内的 `infra/model/qwen/Qwen3-0.6B/` 加载本地文件，不移动或复制权重。
 
 此脚本需要独立环境中的 torch、transformers 及兼容的 numpy。Core 与独立 Agent 的安装清单不增加推理依赖。隔离测试仅验证入口、路径和参数，无法证明 Qwen3-8B 服务可用。
 
