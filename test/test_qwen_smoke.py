@@ -100,14 +100,17 @@ class QwenSmokeTests(TestCase):
                     path.parent.mkdir(parents=True, exist_ok=True)
                     path.touch()
             for name in ("qwen/__init__.py", "model/__init__.py", "model/qwen/__init__.py",
-                         "model/payload.py", "model/.env", "model/tokenizer.json"):
+                         "model/payload.py", "model/.env", "model/tokenizer.json",
+                         "model/service.py", "model/qwen8b.json"):
                 (root / name).touch()
             release.prune(root)
             self.assertEqual({p.relative_to(root).as_posix() for p in root.rglob("*") if p.is_file()},
                              {"qwen/__init__.py", "infra/model/qwen/main.py", "qwen/main.py",
-                              "model/__init__.py", "model/qwen/__init__.py", "model/qwen/main.py"})
+                              "model/__init__.py", "model/qwen/__init__.py", "model/qwen/main.py",
+                              "model/service.py", "model/qwen8b.json"})
             modules, _ = release.collect_modules(root)
-            self.assertCountEqual(modules, [("model.qwen.main", "model/qwen/main.py"),
+            self.assertCountEqual(modules, [("model.service", "model/service.py"),
+                                            ("model.qwen.main", "model/qwen/main.py"),
                                             ("infra.model.qwen.main", "infra/model/qwen/main.py"),
                                             ("qwen.main", "qwen/main.py")])
 

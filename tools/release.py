@@ -260,6 +260,7 @@ def prune(root: Path) -> list[str]:
             drop = rel.as_posix() not in {
                 "qwen/__init__.py", "qwen/main.py", "infra/model/qwen/main.py",
                 "model/__init__.py", "model/qwen/__init__.py", "model/qwen/main.py",
+                "model/service.py", "model/qwen8b.json",
             }
         elif name in PRUNE_FILE_NAMES or name.endswith(PRUNE_FILE_SUFFIXES):
             drop = True
