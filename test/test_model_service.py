@@ -1,5 +1,6 @@
 """仅测试回环替身和脱敏描述。无需安装推理 SDK。"""
 import json
+import signal
 from pathlib import Path
 from secrets import token_hex
 from select import select
@@ -10,6 +11,16 @@ from unittest import TestCase
 from unittest.mock import patch
 
 from model import service
+
+
+def _stop_stub(proc):
+    # 私有 PID 命名空间的进程可能继承 SIG_IGN。避免 Popen.__exit__ 再次无限等待。
+    proc.terminate()
+    try:
+        return proc.communicate(timeout=1)[0]
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        return proc.communicate(timeout=3)[0]
 
 
 class ServiceTests(TestCase):
@@ -62,8 +73,7 @@ class ServiceTests(TestCase):
                                                    "--port", str(port), "--timeout", "1"],
                                                   cwd=tmp, env=env, text=True, capture_output=True, timeout=6)
                         finally:
-                            proc.terminate()
-                            out, _ = proc.communicate(timeout=3)
+                            out = _stop_stub(proc)
                     self.assertNotIn(env["AITC_MODEL_API_KEY"], out + call.stdout + call.stderr)
                     rows = [json.loads(row) for row in out.splitlines()]
                     self.assertEqual([row["path"] for row in rows],
@@ -82,3 +92,15 @@ class ServiceTests(TestCase):
                     else:
                         self.assertEqual(call.returncode, 1)
                         self.assertEqual(result, {"status": "timeout" if mode == "timeout" else "invalid_or_unavailable"})
+
+    def test_ignored_termination_preserves_stub_receipt(self):
+        script = ("import signal; signal.signal(signal.SIGTERM, signal.SIG_IGN); "
+                  "print('ready', flush=True); signal.pause()")
+        with subprocess.Popen([sys.executable, "-I", "-B", "-S", "-c", script],
+                              env={}, text=True, stdout=subprocess.PIPE) as proc:
+            try:
+                self.assertTrue(select([proc.stdout], [], [], 5)[0])
+            finally:
+                receipt = _stop_stub(proc)
+            self.assertEqual(receipt.strip(), "ready")
+            self.assertEqual(proc.returncode, -signal.SIGKILL)
