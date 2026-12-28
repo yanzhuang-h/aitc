@@ -1,5 +1,5 @@
 {"schema": 1, "seed_sha256": "8c5f081d392b32ad6eea1e8a264f1d7a804590166f925be49f487a1cf3e3f9c0",
- "review": {"ids": ["OPS01"], "reason": "70 号 P0。可信交付侧给出完整摘要。仅复制上传件到私有目录，完成两个核验后才解析 ZIP，拒绝篡改、特殊文件、路径越界、重复和错误版本。不在上传区执行程序，不使用真实包或发布。", "base": "d4233bc55c106cb5e05db95efcabc441ee0350ed"},
+ "review": {"ids": ["OPS01"], "reason": "70 号 P0。跨根锁与进程复查、最终增删改、清洁恢复副本、先写入启动意图和中断认领。拒绝共享树权限漂移，不按历史 PID 停服务。同根新版交回原部署流程。需现场核对干净包、受信解释器、Nacos 生效参数和无竞争写入。", "base": "8857ff03ea974e3373f6d06067f8f93dcb3c13c1"},
  "scenarios": {
 
   "QA04": {
@@ -486,6 +486,15 @@
     "expected": "shared 与实例隔离，旧版升级保留接口写入、命名空间和已删除配置，异常恢复保持可回退。",
     "counterexample": "预检后平台继续更新、启动中断、迁移后回切、编译包启动。不能重新播种旧平台名单、覆盖用户配置或改运维原命令。",
     "required": {
+      "OPS01.123": {"test": "test/test_root_move_cli.py:TransferTest.test_prepare_and_final_capture_then_independent_upgrade", "kind": "synthetic"},
+      "OPS01.124": {"test": "test/test_root_move_cli.py:TransferTest.test_first_journal_interruption_never_claims_unknown_tree", "kind": "synthetic"},
+      "OPS01.125": {"test": "test/test_root_move_cli.py:TransferTest.test_binding_collision_and_concurrent_prepare", "kind": "synthetic"},
+      "OPS01.126": {"test": "test/test_root_move_cli.py:TransferTest.test_interrupted_sync_and_busy_lock", "kind": "synthetic"},
+      "OPS01.127": {"test": "test/test_root_move_cli.py:TransferTest.test_failed_start_preserves_new_root_and_recovers_to_unused_version", "kind": "synthetic"},
+      "OPS01.128": {"test": "test/test_root_move_cli.py:TransferTest.test_root_replaced_or_permission_drift_blocks_switch", "kind": "synthetic"},
+      "OPS01.129": {"test": "test/test_root_move_cli.py:TransferTest.test_claim_after_interrupted_recovery_does_not_copy_over_new_writes", "kind": "synthetic"},
+      "OPS01.130": {"test": "test/test_root_move_cli.py:TransferTest.test_new_tree_permission_drift_blocks_before_publication", "kind": "synthetic"},
+      "OPS01.131": {"test": "test/test_root_move_cli.py:TransferTest.test_user_writable_interpreter_startup_hook_rejected", "kind": "synthetic"},
       "OPS01.115": {"test": "test/test_root_move_import.py:KitImport.test_staged_only_no_execution_no_overwrite", "kind": "synthetic"},
       "OPS01.116": {"test": "test/test_root_move_import.py:KitImport.test_check_both_copies_before_parsing_either", "kind": "synthetic"},
       "OPS01.117": {"test": "test/test_root_move_import.py:KitImport.test_reject_replaced_approval_and_relative_inbox", "kind": "synthetic"},
