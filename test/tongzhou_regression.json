@@ -1,5 +1,5 @@
 {"schema": 1, "seed_sha256": "8c5f081d392b32ad6eea1e8a264f1d7a804590166f925be49f487a1cf3e3f9c0",
- "review": {"ids": ["CTL05", "QA04"], "reason": "依赖 C1。CTL05.09、19–20 与 QA04.01。显式旧导出惰性承接，单口不装配历史工具。两种查询层均核对归档状态，守住读前和读后撤权。", "base": "bb22d84b2ffbcee05ced8de8def0e7d9b8cb057e"},
+ "review": {"ids": ["CTL05"], "reason": "依赖 C2。CTL05.12、13、15、21–22、31。保持 stdio、原全量和诊断入口，单口限制唯一工具，直接计数授权资源而非普通校验。保留原动态资源和逐次核权。", "base": "a9f407da34bf5dcc4661d7aa44c88b1290b3efaa"},
  "scenarios": {
 
   "QA04": {
@@ -459,6 +459,9 @@
     "expected": "Agent、模型、MCP 故障不阻断控制。登记范围与账号查询权限独立，禁止空缓存冒充运行实况。",
     "counterexample": "新口热增叠加查询超时、在途撤权、切批和代理故障。健康控制帧与关闭 Agent 时一致，未授权用户看不到新增口。",
     "required": {
+      "CTL05.21": {"test": "test/test_plan_server_boundary.py:PlanServerBoundaryTests.test_selects_single_tool_without_full_assembly", "kind": "synthetic", "count": 2, "subtests": {"old": 1, "core": 1}},
+      "CTL05.22": {"test": "test/test_plan_server_boundary.py:PlanServerBoundaryTests.test_only_valid_scope_reaches_host_handler", "kind": "synthetic", "count": 8, "subtests": {"unknown": 1, "extra": 1, "road": 1, "all": 1, "many": 1, "renewed": 1, "during": 1, "valid": 1}},
+      "CTL05.31": {"test": "test/test_plan_bridge.py:LivePlanTests.test_only_the_confirming_login_reads_the_batch_current_at_confirmation", "kind": "isolated_tcp"},
       "CTL05.19": {"test": "test/test_read_backend_boundary.py:ReadBackendBoundaryTests.test_service_and_client_import_in_isolation", "kind": "synthetic", "count": 2, "subtests": {"client": 1, "core": 1}},
       "CTL05.20": {"test": "test/test_read_backend_boundary.py:ReadBackendBoundaryTests.test_shared_binding_rechecks_and_no_fallback", "kind": "synthetic", "count": 4, "subtests": {"direct": 1, "binding": 1, "revoked": 1, "archive": 1}},
       "CTL05.16": {"test": "test/test_read_scope_wire.py:ReadScopeWireTests.test_contract_imports_in_either_order", "kind": "synthetic", "count": 2, "subtests": {"old": 1, "new": 1}},
