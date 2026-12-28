@@ -455,7 +455,8 @@ def main(argv=None):
     shared = ROOT.parent / "shared"
     upgrade = None
     if action in ("preflight", "start") and os.environ.get("AITC_CONFIG_ROOT"):
-        from tools import config_upgrade as upgrade
+        from tools import config_upgrade as upgrade, deployment_guard
+        deployment_guard.check(ROOT)
         if shared.is_symlink():
             raise ValueError("shared 不得使用链接")
         if action == "preflight":
@@ -481,8 +482,10 @@ def main(argv=None):
         raise ValueError("版本 .env 的 AITC_DATA_ROOT 与 shared 位置不一致")
     if not (ROOT / "Server_AITC.py").is_file():
         raise ValueError("版本缺少 Server_AITC.py")
-    with (shared / ".aitc-start.lock").open("a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    from tools import deployment_guard
+    deployment_guard.check(ROOT)
+    with deployment_guard.locked(shared / ".aitc-start.lock"):
+        deployment_guard.check(ROOT)
         stage = upgrade.preflight(ROOT, shared) if upgrade and action == "preflight" else None
         if upgrade and action == "start":
             stage = Path(upgrade._read(ROOT / upgrade.PLAN)["backup"])

@@ -105,31 +105,21 @@ def _overrides(version, root, env):
 
 def running(parent):
     """只关联同一安装目录下的服务。以实际 argv、cwd 和环境判别，不能从版本号排序。"""
-    found = []
-    for proc in Path("/proc").glob("[0-9]*"):
-        try:
-            args = (proc / "cmdline").read_bytes().split(b"\0")
-            if len(args) < 2 or not any(arg.rsplit(b"/", 1)[-1] == b"Server_AITC.py" for arg in args[1:]):
-                continue
-            version = (proc / "cwd").readlink()
-            if version.parent != parent:
-                continue
-            if not any((version / os.fsdecode(arg)).resolve() == version / "Server_AITC.py"
-                       for arg in args[1:] if arg.rsplit(b"/", 1)[-1] == b"Server_AITC.py"):
-                raise ValueError(f"服务进程 {proc.name} 入口和工作目录不一致")
-            env = _env(version)
-            for pair in (proc / "environ").read_bytes().split(b"\0"):
-                key, sep, value = os.fsdecode(pair).partition("=")
-                if sep and (key.startswith("AITC_") or key == "NACOS_CONTROLLER_NAMESPACE"):
-                    env[key] = value
-        except (FileNotFoundError, ProcessLookupError):
-            if proc.exists() and (proc / "cwd").exists():
-                raise
-            continue
-        found.append((int(proc.name), version, env))
-    if len(found) > 1:
-        raise ValueError("检测到多个服务写入者，禁止迁移")
-    return found[0] if found else None
+    from tools.deployment_guard import inspect_writer
+    record = inspect_writer(parent)
+    if not record:
+        return None
+    pid, version, uid = record
+    if uid != os.geteuid():
+        raise ValueError("无法确认跨账户写入者")
+    env = _env(version)
+    for pair in (Path("/proc") / str(pid) / "environ").read_bytes().split(b"\0"):
+        key, sep, value = os.fsdecode(pair).partition("=")
+        if sep and (key.startswith("AITC_") or key == "NACOS_CONTROLLER_NAMESPACE"):
+            env[key] = value
+    if inspect_writer(parent) != record:
+        raise ValueError("服务进程已经变化")
+    return pid, version, env
 
 
 def _inventory(root, overrides=None):
