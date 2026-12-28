@@ -15,6 +15,7 @@ MODULE_PAIRS = (
     ("agents.ops_time", "agent.ops_time"),
     ("models.errors", "agent.models.errors"),
     ("models.gateway", "agent.models.gateway"),
+    ("datahub.validation", "core.datahub.validation"),
     ("models.openai_compatible", "agent.models.openai_compatible"),
     ("models.providers", "agent.models.providers"),
     ("models.schemas", "agent.models.schemas"),
@@ -53,13 +54,23 @@ import importlib
 import sys
 old, new, legacy_first = sys.argv[1:]
 first, second = (old, new) if legacy_first == 'yes' else (new, old)
+from pathlib import Path
 a = importlib.import_module(first)
+if first == "core.datahub.validation":
+    assert "datahub" not in sys.modules
+if new.startswith("core."):
+    path = Path(a.__file__).resolve()
+    assert path.parent == Path.cwd().joinpath(*new.split(".")[:-1]), path
+    assert path.name.split(".")[0] == new.split(".")[-1], path
 b = importlib.import_module(second)
 assert a is b, (first, second)
 for path in (old, new):
     package, _, name = path.rpartition('.')
     assert sys.modules[path] is b
     assert getattr(importlib.import_module(package), name) is b
+if old == "datahub.validation":
+    assert sys.modules["datahub"].is_millisecond_timestamp is a.is_millisecond_timestamp
+    assert a.is_millisecond_timestamp.__module__ == new
 probe = object()
 a._compatibility_probe = probe
 assert b._compatibility_probe is probe
