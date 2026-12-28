@@ -1,0 +1,171 @@
+"""一次性迁根的离线输入。清单由可信交付端提供，不能在旧安装树生成。"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+import hashlib
+import json
+import os
+from pathlib import Path
+import shutil
+import stat
+import subprocess
+
+OLD = "AITC-V3.0.1221.0"
+NEXT = "AITC-V3.0.1228.1"
+RESERVE = OLD + "-recovery"
+COMMITS = {
+    OLD: "38ae026599f8bd91b5d458287850893705fc4ee3",
+    NEXT: "88449a9746c1bd576bece1da62aa377cc2571fe4",
+}
+
+
+def require(known, message):
+    if not known:
+        raise ValueError(message)
+
+
+def digest(path):
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def _node(path, folder):
+    info = path.lstat()
+    kind = stat.S_ISDIR(info.st_mode) if folder else stat.S_ISREG(info.st_mode) and info.st_nlink == 1
+    require(kind and info.st_uid in {0, os.geteuid()} and not info.st_mode & 0o6022,
+            "安装来源、属主、类型或可写权限不可信")
+    require(not set(os.listxattr(path, follow_symlinks=False)).intersection(
+        {"system.posix_acl_access", "system.posix_acl_default", "security.capability"}),
+        "需核实扩展权限或继承 ACL")
+
+
+def trusted(path, *, folder=True):
+    require(path.is_absolute() and ".." not in path.parts, "请提供绝对物理路径")
+    for parent in reversed(path.parents):
+        if parent == Path("/tmp") and parent.lstat().st_uid == 0 and parent.lstat().st_mode & stat.S_ISVTX:
+            continue
+        _node(parent, True)
+    _node(path, folder)
+
+
+def inventory(root):
+    """禁止跟随链接或遗漏无权限子目录。只对交付材料使用，不能对现场程序建信任。"""
+    result = {}
+
+    def visit(parent):
+        for child in parent.iterdir():
+            folder = stat.S_ISDIR(child.lstat().st_mode)
+            _node(child, folder)
+            require(child.name not in {".venv", "__pycache__", ".git", ".aitc-backfill",
+                                      ".aitc-config-plan.json", ".aitc-deploy-attempt"},
+                    "材料混有安装或运行状态")
+            if folder:
+                visit(child)
+            else:
+                result[str(child.relative_to(root))] = digest(child)
+
+    trusted(root)
+    visit(root)
+    return result
+
+
+def _disjoint(paths):
+    for i, path in enumerate(paths):
+        require(path.is_absolute() and ".." not in path.parts and path != Path("/"), "安装布局无效")
+        for other in paths[:i]:
+            require(not (path.is_relative_to(other) or other.is_relative_to(path)), "路径重叠")
+
+
+@dataclass(frozen=True)
+class Site:
+    source: Path
+    target: Path
+    material: Path
+    python: Path
+    http: int
+    tcp: int
+
+    def __post_init__(self):
+        _disjoint([self.source, self.target, self.material, self.python])
+        require(self.http != self.tcp and all(type(port) is int and 1 <= port <= 65535
+                                             for port in (self.http, self.tcp)), "端口冲突或无效")
+
+    @classmethod
+    def load(cls, folder):
+        trusted(folder)
+        path = folder / "instance.json"
+        trusted(path, folder=False)
+        args = json.loads(path.read_bytes())
+        require(isinstance(args, dict) and args.keys() == cls.__annotations__.keys(), "缺少已核定实例配置")
+        for name in ("source", "target", "material", "python"):
+            args[name] = Path(args[name])
+        site = cls(**args)
+        _disjoint([site.source, site.target, folder / "root_move"])
+        return site
+
+
+def capacity(site, needed):
+    parent = site.target.parent
+    trusted(parent)
+    flags = os.statvfs(parent).f_flag
+    require(not flags & (os.ST_RDONLY | os.ST_NOEXEC), "目标挂载只读或禁止执行")
+    require(needed >= 0, "预计占用无效")
+    require(shutil.disk_usage(parent).free >= needed, "目标可用空间不足，保留原实例")
+    # 目标要求同一文件系统，可原子重命名。子挂载（含 bind）会破坏此约束。
+    for row in Path("/proc/self/mountinfo").read_text().splitlines():
+        fields = row.split()
+        mount = Path(fields[4].replace(r"\040", " ").replace(r"\134", "\\"))
+        require(not mount.is_relative_to(site.target), "目标内存在独立挂载")
+        if parent.is_relative_to(mount) and fields[fields.index("-")+1] in {"nfs", "nfs4", "cifs", "9p", "fuse.sshfs"}:
+            raise ValueError("目标挂载未确认支持本地锁与原子改名")
+
+
+def verify(site):
+    """即使版本号相符也必须逐件匹配受信清单。调用前不创建任何目标。"""
+    trusted(site.python, folder=False)
+    trusted(site.material)
+    manifest = site.material / "manifest.json"
+    trusted(manifest, folder=False)
+    expected = json.loads(manifest.read_bytes())
+    require(isinstance(expected, dict) and expected.keys() == COMMITS.keys(), "材料清单不完整")
+    for name, commit in COMMITS.items():
+        root = site.material / name
+        files = inventory(root)
+        require(files == expected[name], "交付材料与可信清单不一致")
+        required = {"release-info.json", "Server_AITC.py", "tools/deploy.sh", "tools/start.sh",
+                    "tools/update_env.sh", "tools/experience_review.py", ".env",
+                    "offline_wheels/requirements.txt"}
+        if name == NEXT:
+            required.update({"tools/deployment_guard.py", "tools/config_upgrade.py", "tools/export_daily.sh"})
+        require(required <= files.keys() and any(root.glob("offline_wheels/*.whl")), "随包工具或离线依赖缺失")
+        require(json.loads((root / "release-info.json").read_bytes()) ==
+                {"version": name.removeprefix("AITC-V"), "commit": commit}, "版本来源不符")
+    return expected
+
+
+def clean_env(site):
+    return {"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "LANG": "C.UTF-8",
+            "AITC_PYTHON": str(site.python), "TZ": "Asia/Shanghai"}
+
+
+def install(site, name, files):
+    """仅在最终路径创建私有环境，原 deploy.sh 留给同根正式升级。"""
+    require(name in (*COMMITS, RESERVE), "未知安装版本")
+    original = OLD if name == RESERVE else name
+    path = site.target / name
+    require(not os.path.lexists(path), "目标版本已存在，禁止覆盖")
+    trusted(site.target)
+    shutil.copytree(site.material / original, path, copy_function=shutil.copyfile)
+    require(inventory(path) == files[original], "安装副本与可信材料不一致")
+    subprocess.run(["/bin/bash", "tools/update_env.sh", "--isolated"], cwd=path, env=clean_env(site),
+                   stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                   check=True, timeout=900)
+    binding(path, site.python)
+
+
+def binding(path, python):
+    trusted(path)
+    marker = path / ".venv/.aitc-release"
+    trusted(marker, folder=False)
+    require(marker.read_text().strip() == str(path) and
+            (path / ".venv/bin/python").resolve(strict=True) == python, "解释器或环境绑定不符")
