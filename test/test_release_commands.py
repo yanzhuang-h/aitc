@@ -308,3 +308,21 @@ class ReleaseCommandTests(TestCase):
             with self.assertRaisesRegex(ValueError, "链接"):
                 guard.check(self.root)
             self.assertEqual(old.read_bytes(), b"preserve")
+
+    def test_retry_requires_same_trusted_root_interpreter_as_initial_deploy(self):
+        # 仅替身，不提权、不执行解释器。模拟守卫拒绝 root 使用不受信路径。
+        with patch.object(Path, "cwd", return_value=self.root), patch.object(guard, "check"), \
+                patch.object(guard, "check_node"), patch.object(guard, "revoke_local_attempt") as revoke, \
+                patch.object(guard, "inspect_writer", return_value=None), patch.object(os, "geteuid", return_value=0), \
+                patch.dict(os.environ, {"AITC_PYTHON": str(self.python)}), patch.object(guard, "launch") as launch, \
+                patch.object(guard, "trusted_root", side_effect=ValueError("拒绝解释器")) as trusted:
+            with self.assertRaisesRegex(SystemExit, "拒绝解释器"):
+                guard.main("preflight")
+            revoke.assert_not_called()
+            (self.root / ".aitc-maintenance.lock").touch()
+            (self.root / guard.ATTEMPT).write_text("previous")
+            with self.assertRaisesRegex(SystemExit, "拒绝解释器"):
+                guard.main("preflight")
+            revoke.assert_called_once()
+            self.assertEqual(trusted.call_count, 2)
+            launch.assert_not_called()

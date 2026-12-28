@@ -547,29 +547,30 @@ def main(action):
     try:
         if action == "inspect":
             sys.exit(diagnose(version))
-        if action == "preflight" and (version / ATTEMPT).exists():
-            # 已签发版本已有互斥锁。抢锁失败或身份不符不得撤销他人的许可。
-            check_node(version.parent, writable=False)
-            check_node(version, writable=False)
-            with locked(version / ".aitc-maintenance.lock", create=False):
+        with contextlib.ExitStack() as stack:
+            lock = version / ".aitc-maintenance.lock"
+            retry = action == "preflight" and (version / ATTEMPT).exists()
+            if retry:
+                # 只打开已存在的锁。并发抢锁失败或身份不符不得撤销他人的许可。
+                check_node(version.parent, writable=False)
+                check_node(version, writable=False)
+                stack.enter_context(locked(lock, create=False))
                 revoke_local_attempt(version, version.parent / "shared")
-                writer = check(version, report=True)
-                launch(action, version, writer=writer)
-            return
-        exporting = action in ("daily", "export")
-        writer = check(version, report=not exporting)
-        if os.geteuid() == 0 and not (exporting and (version / ".venv").exists()):
-            # SUDO_UID 仅代表调用来源。它不能授予加载其他用户脚本或解释器的权限。
-            import shutil
-            base = os.getenv("AITC_PYTHON") or shutil.which("python3.11") or shutil.which("python3")
-            if not base or not Path(base).is_absolute():
-                raise ValueError("root 需要可核实的绝对解释器路径")
-            trusted_root(Path(base).parent)
-            trusted_root(Path(base).resolve(strict=True))
-            os.environ.update(AITC_PYTHON=base, PATH="/usr/sbin:/usr/bin:/sbin:/bin")
-        if exporting:
-            return _export(action, version, sys.argv[2:])
-        with locked(version / ".aitc-maintenance.lock"):
+            exporting = action in ("daily", "export")
+            writer = check(version, report=not exporting)
+            if os.geteuid() == 0 and not (exporting and (version / ".venv").exists()):
+                # SUDO_UID 仅代表调用来源。它不能授予加载其他用户脚本或解释器的权限。
+                import shutil
+                base = os.getenv("AITC_PYTHON") or shutil.which("python3.11") or shutil.which("python3")
+                if not base or not Path(base).is_absolute():
+                    raise ValueError("root 需要可核实的绝对解释器路径")
+                trusted_root(Path(base).parent)
+                trusted_root(Path(base).resolve(strict=True))
+                os.environ.update(AITC_PYTHON=base, PATH="/usr/sbin:/usr/bin:/sbin:/bin")
+            if exporting:
+                return _export(action, version, sys.argv[2:])
+            if not retry:
+                stack.enter_context(locked(lock))
             if writer != check(version):
                 raise ValueError("服务身份发生变化")
             launch(action, version, writer=writer)
