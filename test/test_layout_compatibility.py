@@ -93,6 +93,9 @@ class LayoutCompatibilityTests(unittest.TestCase):
             threads = threading.enumerate()
             entry = importlib.import_module(name)
             impl = importlib.import_module(getattr(entry, attr).__module__)
+            if name == "agents.plan_cli":
+                assert impl.__name__ == "agent.plan_cli"
+                assert entry.local_gateway is impl.local_gateway
             for module in (entry, impl):
                 assert Path(module.__file__).resolve().is_relative_to(root), module.__name__
             forbidden.extend(('evaluation', 'torch', 'transformers', 'vllm', 'qwen', 'model'))
@@ -104,7 +107,7 @@ class LayoutCompatibilityTests(unittest.TestCase):
             ("bridge", "core.mcp.bridge", "PlanBridge", ("agent", "agents", "models", "mcp", "datahub")),
             ("binding", "core.mcp.plans", "register_scope", ("agent", "agents", "models", "datahub")),
             ("backend", "agent.plan_backend", "PlanBackend", ("core", "datahub", "runtime", "control", "safety")),
-            ("agent", "agents.plan_cli", "main", ("datahub", "runtime", "control", "Lambdas", "safety")),
+            ("agent", "agents.plan_cli", "main", ("core", "datahub", "runtime", "control", "Lambdas", "safety")),
             ("wire", "contracts.observation", "parameters", ("agent", "agents", "app", "datahub", "runtime")),
         ):
             with self.subTest(guard=role):

@@ -105,6 +105,7 @@ CRITICAL_IMPORTS = [
     "agent.ops_mcp",
     "agent.plan_service",
     "agent.plan_backend",
+    "agent.plan_cli",
     "agent.ops_agent",
     "agent.ops_runtime",
     "agent.ops_plan",

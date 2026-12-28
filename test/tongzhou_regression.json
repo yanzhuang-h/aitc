@@ -1,5 +1,5 @@
 {"schema": 1, "seed_sha256": "8c5f081d392b32ad6eea1e8a264f1d7a804590166f925be49f487a1cf3e3f9c0",
- "review": {"ids": ["CTL05", "QA04"], "reason": "依赖 C4。CTL05.27 与 QA04.10。只读单口、授权变化与连接失败拒绝交付。保留历史导出、原白名单与接口，不引入本地仓回退。", "base": "40f039204818b7d6cd1ac5db929d56e36fd9dd90"},
+ "review": {"ids": ["QA04"], "reason": "依赖 C5。QA04.10–13。公开命令薄转接，核对实现路径、传输和记忆故障注入真实命中，以及独立安装入口身份。", "base": "69fb8c5a597e10feee34e77ee7fc28af1f315ff8"},
  "scenarios": {
 
   "QA04": {

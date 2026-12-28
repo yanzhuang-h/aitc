@@ -266,14 +266,20 @@ class PlanCliTests(unittest.TestCase):
 
 class HostConfigurationTests(unittest.TestCase):
     def setUp(self):
-        # 公开入口在成品中仅转发。替换函数实际读取的全局变量。
+        # C6a 后公开入口和编译包装都应转发到唯一的 agent.plan_cli。
         self.cli = sys.modules[main.__module__]
-        root = Path(__file__).resolve().parents[1] / "agents"
-        if self.cli.__name__ == "agents.plan_cli":
-            self.assertEqual(Path(self.cli.__file__).resolve(), root / "plan_cli.py")
+        root = Path(__file__).resolve().parents[1]
+        self.assertEqual(self.cli.__name__, "agent.plan_cli")
+        self.assertEqual(Path(sys.modules["agents.plan_cli"].__file__).resolve(), root / "agents/plan_cli.py")
+        native = sys.modules.get("agents._plan_cli")
+        if native is None:
+            self.assertEqual(Path(self.cli.__file__).resolve(), root / "agent/plan_cli.py")
         else:
-            self.assertEqual(self.cli.__name__, "agents._plan_cli")
-            self.assertIn(Path(self.cli.__file__).resolve(), [root / ("_plan_cli" + s) for s in EXTENSION_SUFFIXES])
+            self.assertIs(native.main, main)
+            self.assertIn(Path(native.__file__).resolve(),
+                          [root / "agents" / ("_plan_cli" + s) for s in EXTENSION_SUFFIXES])
+            self.assertIn(Path(self.cli.__file__).resolve(),
+                          [root / "agent" / ("plan_cli" + s) for s in EXTENSION_SUFFIXES])
         self.assertIs(self.cli.main, main)
         self.assertIs(self.cli.local_gateway, local_gateway)
         self.connect = self.enterContext(patch("socket.socket.connect", side_effect=AssertionError("真实连接")))

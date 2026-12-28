@@ -59,6 +59,10 @@ assert Path(sys.prefix) == root / ".venv" and sys.prefix != sys.base_prefix
 sys.path.insert(0, str(root))
 import agents.plan_cli, agents.ops_agent, agents.ops_runtime
 files = set(sys.argv[1:])
+if "agent/plan_cli.py" in files:
+    from agent import plan_cli as cli
+    assert agents.plan_cli.main is cli.main and agents.plan_cli.local_gateway is cli.local_gateway
+    assert not {"core", "datahub", "runtime", "control", "safety"} & sys.modules.keys()
 packages = {f.partition("/")[0] for f in files}
 for name, module in tuple(sys.modules.items()):
     if name.partition(".")[0] in packages and getattr(module, "__file__", None):
