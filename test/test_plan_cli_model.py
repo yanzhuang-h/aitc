@@ -2,6 +2,7 @@
 import asyncio
 from contextlib import closing, contextmanager
 from http.client import HTTPConnection
+from importlib.machinery import EXTENSION_SUFFIXES
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
@@ -264,6 +265,20 @@ class PlanCliTests(unittest.TestCase):
 
 
 class HostConfigurationTests(unittest.TestCase):
+    def setUp(self):
+        # 公开入口在成品中仅转发。替换函数实际读取的全局变量。
+        self.cli = sys.modules[main.__module__]
+        root = Path(__file__).resolve().parents[1] / "agents"
+        if self.cli.__name__ == "agents.plan_cli":
+            self.assertEqual(Path(self.cli.__file__).resolve(), root / "plan_cli.py")
+        else:
+            self.assertEqual(self.cli.__name__, "agents._plan_cli")
+            self.assertIn(Path(self.cli.__file__).resolve(), [root / ("_plan_cli" + s) for s in EXTENSION_SUFFIXES])
+        self.assertIs(self.cli.main, main)
+        self.assertIs(self.cli.local_gateway, local_gateway)
+        self.connect = self.enterContext(patch("socket.socket.connect", side_effect=AssertionError("真实连接")))
+        self.addCleanup(self.connect.assert_not_called)
+
     def test_reject_untrusted_settings_and_reused_credentials(self):
         settings = dict(AITC_MODEL_BASE_URL=["http://localhost:18093/v1", "http://127.0.0.1:0/v1",
                                            "http://127.0.0.1:65536/v1", "http://127.0.0.1:80@invalid/v1",
@@ -284,18 +299,31 @@ class HostConfigurationTests(unittest.TestCase):
             args = ["plan_cli", "--core-port", str(core), "--port", str(agent), "--memory", "unused", "--qwen"]
             with (self.subTest(core=core, agent=agent), patch.dict(os.environ, env, clear=True),
                   patch.object(sys, "argv", args), patch("sys.stderr"), patch("os.umask"),
-                  patch("agents.plan_cli.OpsMemory") as memory):
+                  patch.object(self.cli, "OpsMemory") as memory):
                 with self.assertRaises(SystemExit) as error:
                     main()
                 self.assertEqual(error.exception.code, 2)
                 memory.assert_not_called()
+
+    def test_valid_ports_reach_memory_in_implementation(self):
+        env = dict(AITC_AGENT_SESSION_KEY=token_hex(32), AITC_CORE_READ_KEY=token_hex(32))
+        args = ["plan_cli", "--core-port", "18094", "--port", "18096", "--memory", "unused"]
+        with (patch.dict(os.environ, env, clear=True), patch.object(sys, "argv", args),
+              patch("os.umask"), patch("signal.signal"), patch.object(self.cli, "PlanService", side_effect=AssertionError("意外启动")) as service,
+              patch.object(self.cli, "OpsMemory", side_effect=OSError("memory disabled")) as memory):
+            with self.assertRaisesRegex(OSError, "memory disabled"):
+                main()
+            memory.assert_called_once_with(Path("unused"), ttl_seconds=600)
+            service.assert_not_called()
 
     def test_defaults_and_remaining_harness_budget(self):
         with patch.dict(os.environ, {"AITC_MODEL_API_KEY": "test"}, clear=True):
             gateway = local_gateway()
             self.assertEqual(gateway.base_url, "http://127.0.0.1:18093/v1")
             self.assertEqual(gateway.model, "Qwen3-8B")
-            with patch("agents.plan_cli._LoopbackClient._receive", new_callable=AsyncMock) as receive:
+            client = gateway.provider.client
+            self.assertIs(type(client), self.cli._LoopbackClient)
+            with patch.object(client, "_receive", new_callable=AsyncMock) as receive:
                 receive.return_value = b'{"choices":[{"message":{}}]}'
                 for budget in (8, 0.01):
                     query = ModelRequest(messages=[dict(role="user", content="test")], timeout_seconds=budget)
@@ -309,6 +337,10 @@ class HostConfigurationTests(unittest.TestCase):
 
                 asyncio.run(check_async())
                 self.assertEqual(receive.await_count, 3)
+                receive.side_effect = ModelRequestError("transport blocked")
+                with self.assertRaisesRegex(ModelRequestError, "transport blocked"):
+                    gateway.invoke_sync(query)
+                self.assertEqual(receive.await_count, 4)
 
 
 if __name__ == "__main__":
