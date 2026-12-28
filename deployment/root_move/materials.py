@@ -32,11 +32,13 @@ def digest(path):
 def _node(path, folder):
     info = path.lstat()
     kind = stat.S_ISDIR(info.st_mode) if folder else stat.S_ISREG(info.st_mode) and info.st_nlink == 1
+    desc = (f"{str(path)!r}，实际 {info.st_uid}:{info.st_gid} {stat.S_IMODE(info.st_mode):04o}，"
+            f"要求属主 root 或部署账户 {os.geteuid()}，无组写、其他写及特殊授权")
     require(kind and info.st_uid in {0, os.geteuid()} and not info.st_mode & 0o6022,
-            "安装来源、属主、类型或可写权限不可信")
+            f"安装来源、属主、类型或可写权限不可信 {desc}")
     require(not set(os.listxattr(path, follow_symlinks=False)).intersection(
         {"system.posix_acl_access", "system.posix_acl_default", "security.capability"}),
-        "需核实扩展权限或继承 ACL")
+        f"需核实扩展权限或继承 ACL {desc}")
 
 
 def trusted(path, *, folder=True):
@@ -169,3 +171,22 @@ def binding(path, python):
     trusted(marker, folder=False)
     require(marker.read_text().strip() == str(path) and
             (path / ".venv/bin/python").resolve(strict=True) == python, "解释器或环境绑定不符")
+
+    # 仅对新建的受信环境做全树检查。兼容 venv 自建的解释器与 lib64 两种链接。
+    env = path / ".venv"
+
+    def audit(parent):
+        for item in parent.iterdir():
+            info = item.lstat()
+            if stat.S_ISLNK(info.st_mode):
+                allowed = (item == env / "lib64" and item.resolve(strict=True) == env / "lib"
+                           or item.parent == env / "bin" and item.name.startswith("python")
+                           and item.resolve(strict=True) == python)
+                require(allowed and info.st_uid == os.geteuid(), f"未经授权的环境链接 {str(item)!r}")
+            else:
+                folder = stat.S_ISDIR(info.st_mode)
+                _node(item, folder)
+                if folder:
+                    audit(item)
+
+    audit(env)
