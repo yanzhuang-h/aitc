@@ -27,7 +27,7 @@ import inspect
 import logging
 import sys
 from pathlib import Path
-from typing import Any
+from typing import Any, TYPE_CHECKING
 
 # 以独立进程启动时，保证能 import 项目根目录的顶层模块（Lambdas 等）。
 _PROJECT_ROOT = Path(__file__).resolve().parent.parent
@@ -37,20 +37,12 @@ if str(_PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(_PROJECT_ROOT))
 
 
-from agents.ops_agent import OpsAgent
-from agents.ops_routing import DIAGNOSTICS, missing_fields
-from agents.tools import DataQueryTools
-from app.config import RuntimeSettings
 from app.core.tool_registry import ToolRegistry
-from datahub import (
-    ConfigService,
-    DataKind,
-    DataQualityMonitor,
-    LongTermMemory,
-    MemoryQueryLayer,
-    ResultWarehouse,
-    ShortTermMemory,
-)
+from contracts.read_scope import DIAGNOSTICS
+
+if TYPE_CHECKING:
+    from agents.ops_agent import OpsAgent
+    from app.config import RuntimeSettings
 
 logger = logging.getLogger("aitc.mcp")
 
@@ -67,6 +59,18 @@ _TYPE_MAP: dict[str, type] = {
 
 def build_unified_registry(settings: RuntimeSettings | None = None) -> ToolRegistry:
     """保留旧客户端读取接口，独立启动时不装配控制策略。"""
+    from agents.tools import DataQueryTools
+    from app.config import RuntimeSettings
+    from datahub import (
+        ConfigService,
+        DataKind,
+        DataQualityMonitor,
+        LongTermMemory,
+        MemoryQueryLayer,
+        ResultWarehouse,
+        ShortTermMemory,
+    )
+
     settings = (settings or RuntimeSettings.from_environment(optional_model=True)).validate_core()
     cache = ShortTermMemory({
         DataKind.FLOW: 600, DataKind.QUEUE: 240, DataKind.STAGE: 600,
@@ -122,21 +126,17 @@ def _tool_callable(spec, registry: ToolRegistry, diagnostics: OpsAgent):
 
 def create_mcp_server(registry: ToolRegistry | None = None, *, plan_scope_provider=None):
     """拒绝包含未授权能力的注册表，不自动向外提供新工具。"""
+    if plan_scope_provider is not None:
+        from core.mcp.plan_server import create_plan_server
+
+        return create_plan_server(registry, plan_scope_provider=plan_scope_provider)
+
+    from agents.ops_agent import OpsAgent
+    from agents.ops_routing import missing_fields
+    from agents.tools import DataQueryTools
     from jsonschema import Draft202012Validator
     from mcp.server.mcpserver import MCPServer
     from mcp.server.mcpserver.exceptions import ToolError
-
-    scoped = None
-    if plan_scope_provider is not None:
-        from core.mcp import plans
-        from agents.observation_queries import GENERATED
-        from agents.ops_backend import ScopedDiagnostics, current_scope
-        from agents.ops_mcp import SCOPE_META, SCOPE_URI, plan_scope
-
-        if registry is None or registry.names() != [GENERATED]:
-            raise ValueError("受限试点只允许单口结果仓查询")
-        scoped = ScopedDiagnostics(registry, lambda: plan_scope(plan_scope_provider()))
-        invoke_plan = plans.plan_caller(scoped, SCOPE_META)
 
     registry = registry if registry is not None else build_unified_registry()
     if set(registry.names()) - DIAGNOSTICS - DataQueryTools.READ_QUERIES:
@@ -158,8 +158,6 @@ def create_mcp_server(registry: ToolRegistry | None = None, *, plan_scope_provid
             return tools
 
         async def call_tool(self, name, arguments, context=None):
-            if scoped is not None:
-                return await invoke_plan(name, arguments, context)
             if name in validators:
                 error = next(validators[name].iter_errors(arguments), None)
                 if error:
@@ -177,12 +175,9 @@ def create_mcp_server(registry: ToolRegistry | None = None, *, plan_scope_provid
 
     server = RegistryServer(
         "aitc",
-        # SDK 会调用 basicConfig，未装日志的独立 Core 不能因此开启 INFO 流量明细。
-        log_level="WARNING" if scoped is not None else "INFO",
+        log_level="INFO",
         instructions="AITC 只读诊断与查询。只能查证已有交通、配时及学习记录。",
     )
-    if scoped is not None:
-        plans.register_scope(server, SCOPE_URI, lambda: current_scope(scoped))
 
     for spec in registry.all_specs():
         server.add_tool(
@@ -200,6 +195,8 @@ def main() -> None:
         level=logging.INFO,
         format="%(asctime)s %(name)s %(levelname)s %(message)s",
     )
+    from agents.tools import DataQueryTools
+
     registry = DataQueryTools.register_diagnostics(ToolRegistry()) if "--diagnostics-only" in sys.argv else None
     create_mcp_server(registry).run()
 

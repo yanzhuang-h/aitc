@@ -34,13 +34,17 @@ def _core(pipe, secret, port):
         scope = ReadScope("probe", "v1", {ROAD: "示例路口"}, {GENERATED})
 
         # 只计资源处理器真正收到的目录读取，不把 ASGI 每次鉴权计为一次往返。
-        from agents.ops_backend import current_scope
+        from core.mcp import plans
+        register = plans.register_scope
 
-        def catalog(backend):
-            counts["catalog"] += 1
-            return current_scope(backend)
+        def register_counted(server, uri, current):
+            def catalog():
+                counts["catalog"] += 1
+                return current()
 
-        with patch("agents.ops_backend.current_scope", catalog):
+            return register(server, uri, catalog)
+
+        with patch.object(plans, "register_scope", register_counted):
             bridge = PlanBridge(service, grants={secret: scope}, port=port)
         snapshot = service.result_snapshot
 
