@@ -1,0 +1,30 @@
+{
+  "bottleneck-bc": {
+    "region_id": "bottleneck-bc",
+    "config_version": "bottleneck-bc-v1",
+    "captured_at_ms": 1800000000000,
+    "region_link": {
+      "upstream": "B",
+      "downstream": "C",
+      "upstream_program": "2",
+      "downstream_program": "2",
+      "upstream_stage_no": "1",
+      "downstream_stage_no": "7",
+      "upstream_movement": "L",
+      "downstream_movement": "L",
+      "queue_vehicles": 29,
+      "capacity_vehicles": 49,
+      "upstream_vehicles_per_hour": 2400,
+      "downstream_vehicles_per_hour": 2100,
+      "observed_at_ms": 1799999999000,
+      "valid_until_ms": 1800000005000
+    },
+    "sources": {
+      "topology": "synthetic:bc-v1:topology",
+      "stages": "synthetic:bc-v1:stages",
+      "queue": "synthetic:bc-v1:queue",
+      "capacity": "synthetic:bc-v1:capacity",
+      "service_rates": "synthetic:bc-v1:service_rates"
+    }
+  }
+}

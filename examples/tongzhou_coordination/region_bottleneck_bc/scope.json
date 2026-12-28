@@ -1,0 +1,10 @@
+{
+  "region_id": "bottleneck-bc",
+  "config_version": "bottleneck-bc-v1",
+  "members": [
+    "B",
+    "C"
+  ],
+  "max_feedback_age_seconds": 30,
+  "enabled": true
+}
