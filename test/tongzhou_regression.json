@@ -1,5 +1,5 @@
 {"schema": 1, "seed_sha256": "8c5f081d392b32ad6eea1e8a264f1d7a804590166f925be49f487a1cf3e3f9c0",
- "review": {"ids": ["CTL05", "QA04"], "reason": "只迁旧单口试算适配器，复用原装配与 HTTP 入口、上游注入、失败传播和原控制算法。保留旧包和新模块同一对象，双向导入各增一项。", "base": "156ddb8f647a3469c24c17c9952c038b4f5b7e53"},
+ "review": {"ids": ["CTL05"], "reason": "基于 B 系列。CTL05.16–18。来源、引用摘要及精确类型身份一致。独立安装新旧契约清单显式校验，保留原工具名和 Schema。", "base": "1b5b9a2314d90f03259a836c0c494816f1bd1b07"},
  "scenarios": {
 
   "QA04": {
@@ -459,6 +459,9 @@
     "expected": "Agent、模型、MCP 故障不阻断控制。登记范围与账号查询权限独立，禁止空缓存冒充运行实况。",
     "counterexample": "新口热增叠加查询超时、在途撤权、切批和代理故障。健康控制帧与关闭 Agent 时一致，未授权用户看不到新增口。",
     "required": {
+      "CTL05.16": {"test": "test/test_read_scope_wire.py:ReadScopeWireTests.test_contract_imports_in_either_order", "kind": "synthetic", "count": 2, "subtests": {"old": 1, "new": 1}},
+      "CTL05.17": {"test": "test/test_read_scope_wire.py:ReadScopeWireTests.test_exact_type_ref_and_roundtrip", "kind": "synthetic", "count": 4, "subtests": {"all": 1, "two": 1, "road": 1, "write": 1}},
+      "CTL05.18": {"test": "test/test_read_scope_wire.py:ReadScopeWireTests.test_distribution_limits_new_contract_and_keeps_legacy_manifest", "kind": "synthetic"},
       "CTL05.23": {"test": "test/test_http_core_boundary.py:HttpCoreBoundaryTests.test_single_intersection_adapter_is_the_same_without_agent", "kind": "isolated_tcp"},
       "CTL05.24": {"test": "test/test_http_core_boundary.py:HttpCoreBoundaryTests.test_single_intersection_adapter_does_not_hide_failures", "kind": "synthetic"},
       "CTL05.15": {"test": "test/test_core_plan_mcp.py:CorePlanMcpTests.test_scope_resource_reads_each_grant_without_function_decorator", "kind": "synthetic", "count": 3, "subtests": {"v1": 1, "v2": 1, "revoked": 1}},

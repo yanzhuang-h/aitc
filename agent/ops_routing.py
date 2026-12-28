@@ -7,13 +7,9 @@ import re
 from agents.observation_contract import (
     BJ, FIELDS, GENERATED, KINDS, LATEST, LEARNING, PASSAGES, SENT, TOOLS,
 )
-from agents.tools import DataQueryTools
+from contracts.read_scope import DIAGNOSTICS, ROUND_PARAMS, ROUND_TOOLS, SEND, WAVE, WHY
 
-SEND = "query_round_send"
-WHY = "diagnose_round"
-WAVE = "query_round_green_wave"
-DIAGNOSTICS = TOOLS.keys() | DataQueryTools.ROUND_TOOLS.keys()
-ROUND_FIELDS = set(DataQueryTools.ROUND_PARAMS["properties"])
+ROUND_FIELDS = set(ROUND_PARAMS["properties"])
 MERGED_FIELDS = ROUND_FIELDS | {key for _, fields, _ in TOOLS.values() for key in fields}
 
 
@@ -141,7 +137,7 @@ def _fields(body, text, name, route, *, planning=False):
             if (right - left).total_seconds() not in (60, 60 - 86400):
                 return {}, _MINUTE_PROMPT
         else:
-            if (name in DataQueryTools.ROUND_TOOLS and {"cross_id", "date"} == fields.keys()
+            if (name in ROUND_TOOLS and {"cross_id", "date"} == fields.keys()
                     and not body.keys() & MERGED_FIELDS):
                 route.update(time_tool=name, time_choices=clocks[:12], date=fields["date"])
             return fields, "请指定一个查询时间，避免混用不同轮次。"
@@ -195,12 +191,12 @@ def missing_fields(name, args, *, provided=()):
         if name in (LATEST, SENT) and (args.get("date") or args.get("time")):
             required = (*required, "date", "time")
     else:
-        required = DataQueryTools.ROUND_PARAMS["required"]
+        required = ROUND_PARAMS["required"]
     labels = {"cross_id": "路口编号", "date": "北京时间日期", "time": "时刻",
               "observation_id": "FLOW 接收标识或文件行号", "batch_id": "批次 ID"}
     missing = [labels[k] for k in required if k not in provided and not args.get(k)]
     if missing:
-        return "请补充" + "、".join(missing) + ("，以定位目标批次。" if name in DataQueryTools.ROUND_TOOLS else "。")
+        return "请补充" + "、".join(missing) + ("，以定位目标批次。" if name in ROUND_TOOLS else "。")
 
 
 def tool_arguments(name, args, *, fixed_time=False):

@@ -122,6 +122,10 @@ def install(root, src, version, wheels):
     # 旧导出仍使用三个 DataHub 模块。新版本只带纯契约，不允许混装。
     shared = {"contracts/__init__.py", "contracts/observation.py"}
     if (Path(src) / "contracts/observation.py").is_file() or any(f.startswith("contracts/") for f in files):
+        # 旧版本只有 observation。新契约须随源码完整安装，禁止按目录放行。
+        scope = "contracts/read_scope.py"
+        if (Path(src) / scope).is_file() or scope in files:
+            shared.add(scope)
         if not shared.issubset(files):
             raise ValueError("独立清单缺少只读观测契约")
     else:

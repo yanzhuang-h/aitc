@@ -4,50 +4,11 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass
-from hashlib import sha256
-import json
-import re
-from types import MappingProxyType
 from typing import Any, Mapping, Protocol
 
 from app.core.models import ToolResponse
 from app.core.tool_registry import ToolRegistry
-
-
-@dataclass(frozen=True)
-class ReadScope:
-    """由数据所属 Core 按当前主体生成。revision 应覆盖配置和本次读取的归档版本。"""
-
-    source: str
-    revision: str
-    roads: Mapping[str, str]
-    tools: frozenset[str]
-    all_roads: bool = False
-
-    def __post_init__(self):
-        from .ops_routing import DIAGNOSTICS
-
-        if (not all(isinstance(x, str) and x.strip() for x in (self.source, self.revision))
-                or not isinstance(self.roads, Mapping) or type(self.all_roads) is not bool
-                or not all(isinstance(k, str) and re.fullmatch("[0-9]{1,16}", k)
-                           and isinstance(v, str) for k, v in self.roads.items())
-                or not isinstance(self.tools, (set, frozenset)) or not self.tools <= DIAGNOSTICS):
-            raise ValueError("Core 只读范围无效")
-        object.__setattr__(self, "roads", MappingProxyType(dict(self.roads)))
-        object.__setattr__(self, "tools", frozenset(self.tools))
-
-    @property
-    def ref(self):
-        payload = [self.source, self.revision, dict(self.roads), sorted(self.tools), self.all_roads]
-        return sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
-
-    def permits(self, name, args):
-        if name not in self.tools:
-            return False
-        if args.get("all_roads") is True:
-            return self.all_roads and "cross_id" not in args
-        return args.get("cross_id") in self.roads
+from contracts.read_scope import DIAGNOSTICS, ReadScope
 
 
 class OpsReadBackend(Protocol):
@@ -149,7 +110,6 @@ def authorized_diagnostics(service, *, allowed_tools):
 
     service 应为 Core 在用的查询层，便于读取同一个结果仓。会话鉴权由挂载方负责。
     """
-    from .ops_routing import DIAGNOSTICS
     from .tools import DataQueryTools
 
     allowed = frozenset(allowed_tools)
