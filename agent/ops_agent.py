@@ -22,8 +22,7 @@ from agents.ops_backend import bind_scope
 from .ops_projection import _args, bound_steps, result_facts
 from .ops_trace import query_trace, step
 from .endpoint_breaker import endpoint_id, shared_breakers
-from agents.qwen_agent import _parse_json_response
-from agents.tools import DataQueryTools
+from .models.answer_json import _parse_json_response
 
 _TIMING_SECTIONS = {WHY: "decision", LEARNING: "learning", WAVE: "wave"}
 
@@ -189,7 +188,7 @@ def _clarify(message):
 
 class OpsAgent:
     def __init__(self, gateway=None, backup=None, registry=None, *, breakers=None, query_service=None,
-                 planning=True, roads=None, ops_backend=None, review=None):
+                 planning=True, roads=None, ops_backend=None, review=None, plan_only=False):
         self.planning = planning
         self.review = review
         self._execution = "custom" if registry is not None else "backend" if ops_backend is not None else "local"
@@ -197,11 +196,18 @@ class OpsAgent:
             raise ValueError("后端模式不能叠加自定义注册表或旧评测路由")
         self.backend = ops_backend
         self.roads = roads
-        self.registry = (
-            registry
-            if registry is not None
-            else DataQueryTools.register_diagnostics(ToolRegistry(), query_service, backend=ops_backend)
-        )
+        if plan_only:
+            from agents.observation_contract import register
+
+            if ops_backend is None or isinstance(ops_backend, ToolRegistry) or query_service is not None:
+                raise ValueError("独立试点只接受有范围绑定的查询后端")
+            registry = ToolRegistry()
+            register(registry, backend=ops_backend, plan_only=True)
+        elif registry is None:
+            from agents.tools import DataQueryTools
+
+            registry = DataQueryTools.register_diagnostics(ToolRegistry(), query_service, backend=ops_backend)
+        self.registry = registry
         self.gateway = gateway
         self.backup = backup
         self.breakers = breakers

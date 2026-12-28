@@ -27,13 +27,16 @@ def _moment(day, clock):
     return datetime.fromisoformat(f"{Date.fromisoformat(day)}T{clock}").replace(tzinfo=BJ)
 
 
-def register(registry, service=None, *, backend=None):
+def register(registry, service=None, *, backend=None, plan_only=False):
     # 独立 Agent 仅绑定后端。只在 Core 本地注册时导入读仓、历史文件等实现。
+    if plan_only and backend is None:
+        raise ValueError("独立试点缺少查询后端")
     if backend is None:
         from .observation_queries import _local_handlers
 
         methods = _local_handlers(service)
-    for name, (description, _, _) in TOOLS.items():
+    for name in (GENERATED,) if plan_only else TOOLS:
+        description = TOOLS[name][0]
         schema = parameters(name)
         local = methods[name] if backend is None else None
         registry.register(name, description, schema, read_handler(name, schema, local, backend))

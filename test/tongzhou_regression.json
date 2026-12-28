@@ -1,5 +1,5 @@
 {"schema": 1, "seed_sha256": "8c5f081d392b32ad6eea1e8a264f1d7a804590166f925be49f487a1cf3e3f9c0",
- "review": {"ids": ["QA04"], "reason": "依赖 C5。QA04.10–13。公开命令薄转接，核对实现路径、传输和记忆故障注入真实命中，以及独立安装入口身份。", "base": "69fb8c5a597e10feee34e77ee7fc28af1f315ff8"},
+ "review": {"ids": ["CTL05"], "reason": "依赖 C6a。CTL05.28–30。将只读单口注册与旧整包装配隔离，解析实现复用，独立试点不再引入全量工具与交通宿主。", "base": "835b1b8c241190813809f0577a603b4a256267cc"},
  "scenarios": {
 
   "QA04": {
@@ -459,6 +459,9 @@
     "expected": "Agent、模型、MCP 故障不阻断控制。登记范围与账号查询权限独立，禁止空缓存冒充运行实况。",
     "counterexample": "新口热增叠加查询超时、在途撤权、切批和代理故障。健康控制帧与关闭 Agent 时一致，未授权用户看不到新增口。",
     "required": {
+      "CTL05.28": {"test": "test/test_agent_shell_boundary.py:AgentShellBoundaryTests.test_single_login_imports_no_traffic_implementation", "kind": "synthetic"},
+      "CTL05.29": {"test": "test/test_agent_shell_boundary.py:AgentShellBoundaryTests.test_cannot_mix_plan_login_with_legacy_capabilities", "kind": "synthetic", "count": 6, "subtests": {"unbound": 1, "unscoped": 1, "control": 1, "fallback": 1, "legacy": 1, "local": 1}},
+      "CTL05.30": {"test": "test/test_agent_shell_boundary.py:AgentShellBoundaryTests.test_full_host_retains_queries_and_parser_without_model", "kind": "synthetic"},
       "CTL05.27": {"test": "test/test_plan_backend_boundary.py:PlanBackendBoundaryTests.test_old_import_and_single_attempt", "kind": "synthetic", "count": 5, "subtests": {"tool": 1, "extra": 1, "scope": 1, "timeout": 1, "disconnected": 1}},
       "CTL05.25": {"test": "test/test_plan_boot.py:BridgeBootTests.test_cannot_steal_tcp_or_http_port_or_require_mcp", "kind": "synthetic"},
       "CTL05.26": {"test": "test/test_plan_boot.py:BridgeBootTests.test_optional_adapter_failure_never_changes_serving_or_hides_core_error", "kind": "synthetic", "count": 3, "subtests": {"missing_sdk": 1, "failed": 1, "held": 1}},

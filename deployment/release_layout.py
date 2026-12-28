@@ -127,6 +127,7 @@ CRITICAL_IMPORTS = [
     "agent.models.openai_compatible",
     "agent.models.providers",
     "agent.models.schemas",
+    "agent.models.answer_json",
     "agent.models.usage",
     "agent.models.usage_log",
     "agent.ops_time",
