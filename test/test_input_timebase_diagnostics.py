@@ -80,6 +80,50 @@ class InputTimebaseDiagnosticsTests(unittest.TestCase):
         self.assertEqual(row["cache_timestamp_first"], STAMP * 1000)
         self.assertEqual(row["payload_timestamp_first"], STAMP)
 
+    def test_legacy_and_core_share_scope_and_read_only_snapshot(self):
+        from core.runtime import input_diagnostics
+        from lib import intersection_strategy
+        from runtime import decision_pipeline
+
+        read = input_diagnostics.summarize_input_timebases
+        self.assertIs(read, summarize_input_timebases)
+        self.assertIs(read, decision_pipeline.summarize_input_timebases)
+        self.assertIs(input_diagnostics.supports_online_experience_growth,
+                      intersection_strategy.supports_online_experience_growth)
+        temporary = "9900851"
+        flow = [(STAMP, {"jtll_ddbh": 1, "ts": STAMP * 1000}),
+                (STAMP + 1, {"jtll_ddbh": 1, "ts": (STAMP - 1) * 1000})]
+        extend = [(STAMP, {"CrossId": temporary, "time": STAMP - 2}),
+                  (STAMP + 2, {"CrossId": temporary})]
+        locations = {1: (temporary, "U")}
+        original = copy.deepcopy((flow, extend, locations))
+        outer = intersection_strategy.get_platform_scope()
+        overrides = intersection_strategy._PLAN_OVERRIDES_CACHE
+        old_cache = copy.deepcopy(overrides)
+        with (patch("builtins.open", side_effect=AssertionError("unexpected file access")),
+              patch("io.open", side_effect=AssertionError("unexpected path access")),
+              patch("threading.Thread.start", side_effect=AssertionError("unexpected worker"))):
+            before = read(flow, extend, locations)
+            with intersection_strategy.platform_scope([temporary]) as first:
+                current = summarize_input_timebases(flow, extend, locations)
+                with intersection_strategy.platform_scope(["9900852"]):
+                    self.assertEqual(read(flow, extend, locations), before)
+                self.assertIs(intersection_strategy.get_platform_scope(), first)
+                self.assertEqual(read(flow, extend, locations), current)
+            after = read(flow, extend, locations)
+        self.assertIs(intersection_strategy._PLAN_OVERRIDES_CACHE, overrides)
+        self.assertEqual(overrides, old_cache)
+        self.assertIs(intersection_strategy.get_platform_scope(), outer)
+        self.assertEqual(before, after)
+        self.assertEqual(before["flow"]["outside_scope_records"], 2)
+        self.assertEqual(before["extend"]["outside_scope_records"], 2)
+        row = current["flow"]["by_road"][temporary]
+        self.assertEqual((row["payload_time_backwards_records"], row["cache_timestamp_last"]), (1, STAMP + 1))
+        self.assertEqual(row["cache_minus_payload_min_seconds"], 0)
+        stage = current["extend"]["by_road"][temporary]
+        self.assertEqual((stage["missing_payload_time_records"], stage["cache_minus_payload_min_seconds"]), (1, 2))
+        self.assertEqual((flow, extend, locations), original)
+
     def test_snapshot_business_payloads_and_diagnostic_tuples_share_one_read(self):
         cache = ShortTermMemory()
         payload = {"jtll_ddbh": 1, "ts": STAMP * 1000}
@@ -181,9 +225,12 @@ class InputTimebaseDiagnosticsTests(unittest.TestCase):
             app.datahub.cache.add(DataKind.EXTEND, {
                 "CrossId": ROAD, "curStageNo": "1", "time": (FIXED_TIME - 4) * 1000,
             }, timestamp=FIXED_TIME - 0.5)
-            with patch.object(app.decision_pipeline, "dqn_select",
-                              wraps=app.decision_pipeline.dqn_select) as select:
+            cache = app.datahub.cache
+            with (patch.object(cache, "snapshot", wraps=cache.snapshot) as snapshot,
+                  patch.object(app.decision_pipeline, "dqn_select",
+                               wraps=app.decision_pipeline.dqn_select) as select):
                 result = app.decision_pipeline.run_once()
+            snapshot.assert_called_once_with()
             batch, = [item for item in emitted(logger) if item["event"] == "aitc.decision_batch"]
             self.assertEqual(select.call_count, 235)
             self.assertCountEqual((r["additional"]["tlLogic"]["id"] for r in result), without_platform_observations())
