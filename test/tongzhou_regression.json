@@ -1,5 +1,5 @@
 {"schema": 1, "seed_sha256": "8c5f081d392b32ad6eea1e8a264f1d7a804590166f925be49f487a1cf3e3f9c0",
- "review": {"ids": ["OPS01"], "reason": "70 号 P0。新入口仅在测试机私有网络与映射 root 临时根中运行，使用合成输入和固定源码，不触碰常驻服务及真实包。保留日常部署命令，明确尚待现场核实的关键信息。", "base": "d367a4c5ab79bf4a65112bc13488c202c794bff9"},
+ "review": {"ids": ["CTL05", "QA04"], "reason": "依赖 C1。CTL05.09、19–20 与 QA04.01。显式旧导出惰性承接，单口不装配历史工具。两种查询层均核对归档状态，守住读前和读后撤权。", "base": "bb22d84b2ffbcee05ced8de8def0e7d9b8cb057e"},
  "scenarios": {
 
   "QA04": {
@@ -19,7 +19,7 @@
       "QA04.06": {"test": "test/test_evaluation_cli.py:EvaluationCliTests.test_commands_without_running_cases", "kind": "synthetic", "count": 4, "subtests": {"ops_eval": 1, "eval_ops_agent": 1, "eval_ops_planning": 1, "ops_eval_ci": 1}},
       "QA04.07": {"test": "test/test_evaluation_cli.py:EvaluationCliTests.test_version_local_paths_and_old_bindings", "kind": "synthetic"},
       "QA04.05": {"test": "test/test_qwen_smoke.py:QwenSmokeTests.test_local_only_entries_and_import_orders", "kind": "synthetic", "count": 5, "subtests": {"old_script": 1, "old_module": 1, "new_module": 1, "old_first": 1, "new_first": 1}},
-      "QA04.01": {"test": "test/test_module_name_compatibility.py:ModuleNameCompatibilityTests.test_both_import_orders_share_a_single_module", "kind": "synthetic", "count": 72, "subtests": {"old_first": 36, "new_first": 36}},
+      "QA04.01": {"test": "test/test_module_name_compatibility.py:ModuleNameCompatibilityTests.test_both_import_orders_share_a_single_module", "kind": "synthetic", "count": 74, "subtests": {"old_first": 37, "new_first": 37}},
       "QA04.02": {"test": "test/test_layout_compatibility.py:LayoutCompatibilityTests.test_public_module_commands", "kind": "synthetic", "count": 5, "subtests": {"plan_core": 1, "plan_cli": 1, "replay": 1, "capture": 1, "safety_audit": 1}},
       "QA04.03": {"test": "test/test_layout_compatibility.py:LayoutCompatibilityTests.test_core_paths_from_foreign_cwd", "kind": "synthetic", "count": 2, "subtests": {"baseline": 1, "shared": 1}},
       "QA04.04": {"test": "test/test_layout_compatibility.py:LayoutCompatibilityTests.test_agent_resources_without_control_or_inference", "kind": "synthetic"}
@@ -459,6 +459,8 @@
     "expected": "Agent、模型、MCP 故障不阻断控制。登记范围与账号查询权限独立，禁止空缓存冒充运行实况。",
     "counterexample": "新口热增叠加查询超时、在途撤权、切批和代理故障。健康控制帧与关闭 Agent 时一致，未授权用户看不到新增口。",
     "required": {
+      "CTL05.19": {"test": "test/test_read_backend_boundary.py:ReadBackendBoundaryTests.test_service_and_client_import_in_isolation", "kind": "synthetic", "count": 2, "subtests": {"client": 1, "core": 1}},
+      "CTL05.20": {"test": "test/test_read_backend_boundary.py:ReadBackendBoundaryTests.test_shared_binding_rechecks_and_no_fallback", "kind": "synthetic", "count": 4, "subtests": {"direct": 1, "binding": 1, "revoked": 1, "archive": 1}},
       "CTL05.16": {"test": "test/test_read_scope_wire.py:ReadScopeWireTests.test_contract_imports_in_either_order", "kind": "synthetic", "count": 2, "subtests": {"old": 1, "new": 1}},
       "CTL05.17": {"test": "test/test_read_scope_wire.py:ReadScopeWireTests.test_exact_type_ref_and_roundtrip", "kind": "synthetic", "count": 4, "subtests": {"all": 1, "two": 1, "road": 1, "write": 1}},
       "CTL05.18": {"test": "test/test_read_scope_wire.py:ReadScopeWireTests.test_distribution_limits_new_contract_and_keeps_legacy_manifest", "kind": "synthetic"},

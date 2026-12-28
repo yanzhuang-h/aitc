@@ -12,7 +12,6 @@ from threading import BoundedSemaphore, Lock, Thread
 import time
 
 from .observation_contract import GENERATED, plan_reply
-from .ops_backend import authorized_diagnostics
 from .ops_mcp import SCOPE_META, SCOPE_URI, parse_scope, plan_scope
 from .ops_projection import _link
 from .ops_trace import step
@@ -38,6 +37,7 @@ class PlanBridge:
     """每个密钥对应一个服务端主体。每次授权及重启均更新版本，批次不参与授权。"""
 
     def __init__(self, service, *, grants, port=0, max_clients=4, timeout=5.0):
+        from core.queries.diagnostics import authorized_diagnostics
         from .mcp_server import create_mcp_server
 
         _limits(port, max_clients, timeout)
