@@ -1,5 +1,5 @@
 {"schema": 1, "seed_sha256": "8c5f081d392b32ad6eea1e8a264f1d7a804590166f925be49f487a1cf3e3f9c0",
- "review": {"ids": ["OPS01", "REG05", "LRN04"], "reason": "逐项登记旧布局热更新与删除回切、磁盘写入中断及日志双链接重启。保留在用池与唯一部署账户。", "base": "fca9a13d0fa0c3216628082f4f9ad6b44100bba5"},
+ "review": {"ids": ["OPS01", "REG05", "LRN04"], "reason": "配置交接前后故障注入，区分新进程登记和目录切换，保护已生效热改与旧版回切副本。", "base": "2adac2a57196cc7c464cf79a5cde7cb53dc79586"},
  "scenarios": {
 
   "QA04": {
@@ -475,6 +475,16 @@
     "expected": "shared 与实例隔离，旧版升级保留接口写入、命名空间和已删除配置，异常恢复保持可回退。",
     "counterexample": "预检后平台继续更新、启动中断、迁移后回切、编译包启动。不能重新播种旧平台名单、覆盖用户配置或改运维原命令。",
     "required": {
+      "OPS01.50": {"test": "test/test_config_upgrade.py:UpgradeTests.test_first_record_and_between_directory_renames", "kind": "synthetic", "count": 1},
+      "OPS01.51": {"test": "test/test_config_upgrade.py:UpgradeTests.test_resume_committed_changes_without_reseeding_after_handover", "kind": "synthetic", "count": 1},
+      "OPS01.52": {"test": "test/test_config_upgrade.py:UpgradeTests.test_launch_failures_only_stop_this_child_and_allow_retry", "kind": "synthetic", "count": 1},
+      "OPS01.53": {"test": "test/test_config_upgrade.py:UpgradeTests.test_orphan_experience_marker_before_commit_and_unknown_writer", "kind": "synthetic", "count": 1},
+      "OPS01.54": {"test": "test/test_config_upgrade.py:UpgradeTests.test_error_after_active_replace_does_not_stop_registered_child", "kind": "synthetic", "count": 1},
+      "OPS01.55": {"test": "test/test_config_upgrade.py:UpgradeTests.test_stop_timeout_blocks_retry_and_never_kills_by_saved_pid", "kind": "synthetic", "count": 1},
+      "OPS01.56": {"test": "test/test_config_upgrade.py:UpgradeTests.test_external_switch_back_does_not_authorize_legacy_downgrade", "kind": "synthetic", "count": 1},
+      "OPS01.57": {"test": "test/test_config_upgrade.py:UpgradeTests.test_legacy_preflight_requires_closed_config_and_matching_authority", "kind": "synthetic", "count": 1},
+      "OPS01.58": {"test": "test/test_config_upgrade.py:UpgradeTests.test_unfinished_config_is_not_an_old_release_snapshot", "kind": "synthetic", "count": 1},
+      "OPS01.59": {"test": "test/test_config_upgrade.py:UpgradeTests.test_recovery_also_checks_matching_original_bytes_against_latest_revision", "kind": "synthetic", "count": 1},
       "OPS01.34": {"test": "test/test_config_upgrade.py:UpgradeTests.test_timeline_and_deletion_on_legacy_reupgrade", "kind": "synthetic"},
       "OPS01.35": {"test": "test/test_config_upgrade.py:UpgradeTests.test_no_space_before_new_ticket_cannot_resurrect_previous_permit", "kind": "synthetic"},
       "OPS01.36": {"test": "test/test_config_upgrade.py:UpgradeTests.test_failed_receipt_sync_also_invalidates_ticket", "kind": "synthetic"},

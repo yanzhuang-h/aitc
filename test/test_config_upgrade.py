@@ -70,6 +70,31 @@ class UpgradeTests(TestCase):
         self.process.return_value = None
         return result
 
+    def test_legacy_preflight_requires_closed_config_and_matching_authority(self):
+        old = self.parent / "previous"
+        release(old, OLD)
+        self.process.return_value = (10, old, upgrade._env(old))
+        pending = "config_versions/pending.json"
+        for name, message in ((pending, "未闭合事务"), (config_store.PUBLICATION, "平台授权")):
+            self.preview()
+            write(self.shared, name, {"simulated": True})
+            with self.assertRaisesRegex(ValueError, message):
+                self.preview()
+            self.assertEqual(read(self.shared, name), {"simulated": True})
+            self.assertEqual(read(self.shared / upgrade.STATE, upgrade.READY)["status"], "checking")
+            self.assertFalse(self.cfg.exists())
+            (self.shared / name).unlink()
+
+    def test_unfinished_config_is_not_an_old_release_snapshot(self):
+        self.preview()
+        self.switch()
+        old = self.parent / "previous"
+        release(old, OLD)
+        write(self.shared, "config_versions/pending.json", {"simulated": True})
+        with self.assertRaisesRegex(ValueError, "未闭合事务"):
+            upgrade.legacy_copy(self.version, self.shared, old)
+        self.assertFalse((self.shared / upgrade.STATE / "legacy.json").exists())
+
     def test_controller_scope_cannot_disappear_at_deploy_or_start(self):
         old = self.parent / "previous"
         release(old, OLD)
@@ -568,6 +593,215 @@ class UpgradeTests(TestCase):
         write(self.cfg, ROAD, {"current": {}})
         self.switch()
         self.assertEqual(read(self.cfg, ROAD), {"current": {}})
+
+    def test_first_record_and_between_directory_renames(self):
+        old = self.parent / "old"
+        release(old, OLD)
+        self.process.return_value = (10, old, upgrade._env(old))
+        shutil.copytree(old / "lib", self.cfg / "lib")
+        write(self.cfg, "intersection_result_config.json", {})
+        self.preview()
+        write(old, ROAD, {"post-preview": {}})
+        self.process.return_value = None
+        with patch.object(upgrade, "_save", side_effect=OSError("before journal")), self.assertRaises(OSError):
+            self.switch()
+        self.assertIsNone(upgrade._journal(self.shared))
+        self.assertEqual(read(self.cfg, ROAD), {})
+        rename = Path.rename
+        def fail_second(path, dest):
+            if dest == self.cfg:
+                raise OSError("second rename")
+            return rename(path, dest)
+        with patch.object(Path, "rename", fail_second), self.assertRaisesRegex(OSError, "second rename"):
+            self.switch()
+        event = upgrade._journal(self.shared)
+        self.assertEqual(event["step"], "replace_config")
+        self.assertFalse(self.cfg.exists())
+        self.assertEqual(read(Path(event["saved"]), ROAD), {})
+        (self.version / upgrade.PLAN).unlink()
+        self.switch()
+        self.assertEqual(read(self.cfg, ROAD), {"post-preview": {}})
+        self.assertEqual(read(Path(event["saved"]), ROAD), {})
+
+    def test_resume_committed_changes_without_reseeding_after_handover(self):
+        write(self.version, CODE, {"template": 1})
+        self.preview()
+        upgrade.handover(self.version, self.shared)
+        (self.cfg / CODE).unlink()
+        write(self.cfg, ROAD, {"http": {}})
+        config_store.snapshot(self.cfg, self.shared, "http:road")
+        write(self.version, ROAD, {"other": {}})
+        with self.assertRaisesRegex(ValueError, "旧配置"):
+            self.switch()
+        write(self.version, ROAD, {})
+        write(self.cfg, ROAD, {"unexpected": {}})
+        with self.assertRaisesRegex(ValueError, "已提交版本"):
+            self.switch()
+        self.assertEqual(read(self.cfg, ROAD), {"unexpected": {}})
+        write(self.cfg, ROAD, {"http": {}})
+        self.switch()
+        self.assertEqual(read(self.cfg, ROAD), {"http": {}})
+        self.assertFalse((self.cfg / CODE).exists())
+
+    def test_recovery_also_checks_matching_original_bytes_against_latest_revision(self):
+        self.preview()
+        upgrade.handover(self.version, self.shared)
+        saved = (self.cfg / ROAD).read_bytes()
+        write(self.cfg, ROAD, {"http": {}})
+        config_store.snapshot(self.cfg, self.shared, "http:road")
+        active = read(self.shared, "config_versions/active.json")
+        (self.cfg / ROAD).write_bytes(saved)
+        with self.assertRaisesRegex(ValueError, "已提交版本"):
+            self.switch()
+        self.assertEqual(read(self.shared, "config_versions/active.json"), active)
+        write(self.cfg, ROAD, {"http": {}})
+        previous = self.shared / "held"
+        self.cfg.rename(previous)
+        shutil.copytree(previous, self.cfg)
+        with self.assertRaisesRegex(ValueError, "目录身份"):
+            self.switch()
+        self.assertEqual(read(self.shared, "config_versions/active.json"), active)
+
+    def test_launch_failures_only_stop_this_child_and_allow_retry(self):
+        from types import SimpleNamespace
+        from contextlib import ExitStack
+
+        self.preview()
+        settings = SimpleNamespace(http_host="127.0.0.1", http_port=1)
+        (self.version / "tools/export_daily.sh").write_text("exit 0")
+        log = self.version / "AITC.log"
+        for step in ("review", "open_log", "spawn", "listen", "road_info", "cross_info", "export_daily", "active"):
+            with ExitStack() as stack:
+                mock = stack.enter_context
+                mock(patch.object(review, "_ports_free"))
+                spawn = mock(patch.object(review.subprocess, "Popen"))
+                wait = mock(patch.object(review, "_wait_listening"))
+                proc = spawn.return_value
+                proc.pid, proc.poll.return_value = 789, None
+                proc.terminate.side_effect = lambda: setattr(self.process, "return_value", None)
+                def listening(*args):
+                    self.process.return_value = (789, self.version, dict(os.environ))
+                wait.side_effect = OSError(step) if step == "listen" else listening
+                http = mock(patch.object(upgrade, "HTTPConnection"))
+                reply = http.return_value.getresponse.return_value
+                reply.status = 200
+                reply.read.side_effect = [b'{}' if name == step else b'{"status":"success","items":{}}'
+                                          for name in ("road_info", "cross_info")]
+                if step == "review":
+                    def target(*args, config_root=None):
+                        return self.shared if config_root else self.parent
+                    mock(patch.object(review, "_target", side_effect=target))
+                elif step == "open_log":
+                    log.symlink_to(self.parent / "forbidden")
+                    stack.callback(log.unlink)
+                elif step == "spawn":
+                    spawn.side_effect = OSError(step)
+                elif step in ("export_daily", "active"):
+                    original = upgrade._write
+                    def fail(path, data):
+                        if step == "active" and path == self.shared / upgrade.STATE / upgrade.ACTIVE:
+                            raise OSError(step)
+                        original(path, data)
+                        if step == "export_daily" and path == self.shared / "export_daily.sh":
+                            raise OSError(step)
+                    mock(patch.object(upgrade, "_write", side_effect=fail))
+                with self.assertRaises((ValueError, OSError), msg=step):
+                    review._launch(self.version, self.shared, self.shared, settings, upgrade=upgrade)
+                event = upgrade._journal(self.shared)
+                self.assertEqual((event["step"], event["status"]), (step, "failed"))
+                self.assertIsNone(upgrade._active(self.shared))
+                self.assertFalse((self.shared / "export_daily.sh").exists())
+                self.assertFalse((self.parent / "forbidden").exists())
+                self.assertEqual(spawn.call_count, int(step not in ("review", "open_log")))
+                self.assertEqual(proc.terminate.call_count, int(step not in ("review", "open_log", "spawn")))
+        self.switch()
+
+    def test_orphan_experience_marker_before_commit_and_unknown_writer(self):
+        old = self.parent / "old"
+        release(old, OLD)
+        self.process.return_value = (10, old, upgrade._env(old))
+        candidate = self.shared / "experience_reviews/test/candidate"
+        write(candidate.parent, review.REPORT, {})
+        write(candidate, review.MANIFEST, {})
+        with patch.object(review, "_target", return_value=candidate):
+            self.preview()
+            self.process.return_value = None
+            event = upgrade.handover(self.version, self.shared)
+            event.update(old_pool=str(self.shared), experience_root=str(candidate))
+            original = upgrade._write
+            def after_marker(path, data):
+                original(path, data)
+                if path == self.shared / review.ACTIVE:
+                    raise OSError("current")
+            with patch.object(upgrade, "_write", side_effect=after_marker), self.assertRaisesRegex(OSError, "current"):
+                upgrade.finish(self.version, self.shared, event, 321, candidate)
+            self.assertEqual(review._source(self.shared), candidate)
+            self.process.return_value = (321, self.version, dict(os.environ))
+            with self.assertRaisesRegex(ValueError, "写入者"):
+                upgrade.start_plan(self.version, self.shared)
+            self.assertEqual(review._source(self.shared), candidate)
+            self.process.return_value = None
+            upgrade.start_plan(self.version, self.shared)
+            self.assertEqual(review._source(self.shared), self.shared)
+            self.assertTrue((candidate / review.MANIFEST).exists())
+
+    def test_error_after_active_replace_does_not_stop_registered_child(self):
+        self.preview()
+        original = upgrade._write
+        def late_error(path, data):
+            original(path, data)
+            if path == self.shared / upgrade.STATE / upgrade.ACTIVE:
+                raise OSError("after replace")
+        with patch.object(upgrade, "_write", side_effect=late_error), patch.object(review, "_ports_free"), \
+                patch.object(review, "_wait_listening"), patch.object(upgrade, "check_child"), \
+                patch.object(review.subprocess, "Popen") as spawn:
+            spawn.return_value.pid = 789
+            spawn.return_value.poll.return_value = None
+            with self.assertRaisesRegex(RuntimeError, "已写入"):
+                review._launch(self.version, self.shared, self.shared, None, upgrade=upgrade)
+            spawn.return_value.terminate.assert_not_called()
+        active = upgrade._active(self.shared)
+        self.assertEqual(active["pid"], 789)
+        self.assertEqual(active["service_uid"], os.geteuid())
+        self.assertTrue(upgrade._committed(upgrade._journal(self.shared), active))
+
+    def test_stop_timeout_blocks_retry_and_never_kills_by_saved_pid(self):
+        self.preview()
+        with patch.object(review, "_ports_free"), patch.object(review, "_wait_listening", side_effect=OSError), \
+                patch.object(review.subprocess, "Popen") as spawn:
+            proc = spawn.return_value
+            proc.pid, proc.poll.return_value = 789, None
+            proc.wait.side_effect = subprocess.TimeoutExpired("synthetic", 10)
+            with self.assertRaisesRegex(RuntimeError, "未确认退出"):
+                review._launch(self.version, self.shared, self.shared, None, upgrade=upgrade)
+            self.assertEqual(upgrade._journal(self.shared)["pid"], 789)
+            self.process.return_value = (789, self.version, dict(os.environ))
+            with self.assertRaisesRegex(ValueError, "第二个"):
+                review._launch(self.version, self.shared, self.shared, None, upgrade=upgrade)
+            proc.terminate.assert_called_once()
+            proc.kill.assert_not_called()
+            spawn.assert_called_once()
+        self.assertIsNone(upgrade._active(self.shared))
+
+    def test_external_switch_back_does_not_authorize_legacy_downgrade(self):
+        self.preview()
+        self.switch()
+        original = self.version
+        self.version = self.parent / "next"
+        release(self.version, "d" * 40)
+        self.preview()
+        self.switch()
+        write(self.cfg, ROAD, {"latest": {}})
+        self.version = original
+        self.preview()
+        self.switch()
+        self.assertEqual(read(self.cfg, ROAD), {"latest": {}})
+        old = self.parent / "legacy"
+        release(old, OLD)
+        with patch.object(config_store, "checked_publication", return_value={}):
+            with self.assertRaisesRegex(ValueError, "有损回退"):
+                upgrade.legacy_copy(self.version, self.shared, old)
+        self.assertFalse((self.shared / upgrade.STATE / "legacy.json").exists())
 
     def test_selected_candidate_hash_follows_actual_config(self):
         self.preview()

@@ -123,6 +123,16 @@ class ReleaseRootTests(TestCase):
         old = self.parent / "old"
         release(old, OLD)
         commands = (str(self.version / "tools/config_upgrade.py"), "prepare-rollback", "--legacy")
+        lock = self.shared / ".aitc-start.lock"
+        marker = self.version / "guard-marker"
+        marker.write_bytes(b"original")
+        lock.symlink_to(marker)
+        denied = self.child(*commands, "../old", cwd=self.version)
+        self.assertNotEqual(denied.returncode, 0)
+        self.assertIn("链接", denied.stderr)
+        self.assertEqual(marker.read_bytes(), b"original")
+        self.assertFalse((self.shared / upgrade.STATE / "legacy.json").exists())
+        lock.unlink()
         for guard, cwd, path in (("relative", self.version, "../old"), ("absolute", self.cwd, str(old))):
             with self.subTest(guard=guard):
                 result = self.child(*commands, path, cwd=cwd)
