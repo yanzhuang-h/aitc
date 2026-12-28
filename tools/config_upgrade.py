@@ -417,6 +417,7 @@ def start_plan(version, shared):
 def preflight(version, shared, *, expected_writer=None):
     from tools import deployment_guard, experience_review as review
 
+    deployment_guard.check_migration(version, shared)
     state = _state(shared)
     # 直接调用预检也需撤销旧许可。环境准备入口另在创建虚拟环境前撤销一次。
     ticket = deployment_guard.begin_preflight(version)
@@ -471,6 +472,7 @@ def preflight(version, shared, *, expected_writer=None):
                 release_target=release, active=active, binding=binding, permit_id=ticket,
                 selected_pool=str(selected), selected_identity=_identity(selected))
     # 候选单独存在不生效。最后原子写入本实例唯一回执，跨版本、跨实例复制计划均无效。
+    deployment_guard.check_migration(version, shared)
     _save(version / PLAN, plan)
     raw = _regular(version / PLAN).read_bytes()
     if json.loads(raw) != plan:
@@ -557,6 +559,8 @@ def handover(version, shared):
     """仅在原启动互斥锁内、两端口预检通过后调用。停旧后的源目录才是最终修订。"""
     if running(version.parent):
         raise ValueError("仍有在用服务，禁止启动第二个写入进程")
+    from tools.deployment_guard import check_migration
+    check_migration(version, shared)
     plan = start_plan(version, shared)
     _platform_guard(version, shared)
     _bound_interrupted_runs(shared)
@@ -610,6 +614,7 @@ def handover(version, shared):
     event["origin_files"] = previous.get("origin_files", files)
     if previous.get("saved"):
         event["saved"] = previous["saved"]
+    check_migration(version, shared)
     if root != dest and target != files:
         recovering = (previous.get("status") == "prepared" and previous.get("files") == files
                       and previous.get("directory") == version.name and target is None
@@ -627,6 +632,7 @@ def handover(version, shared):
     event["installed_identity"] = _identity(dest)
     checkpoint(shared, event, "snapshot", status="starting", installed=True)
     source = "install" if root == version and not active and not plan["pid"] else "upgrade:handover"
+    check_migration(version, shared)
     event["snapshot"] = config_store.snapshot(dest, shared, source, deleted=plan["before"].keys() - files.keys())
     checkpoint(shared, event, "review")
     print(f"启动前核对 {len(files)} 项，预检后新增、修改或删除 {len(changes)} 项，记录 {journal}")

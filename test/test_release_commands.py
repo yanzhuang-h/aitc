@@ -220,3 +220,17 @@ class ReleaseCommandTests(TestCase):
                 out, error = proc.communicate("ok\n", timeout=10)
             self.assertEqual(proc.returncode, 0, out + error)
         self.assertEqual(len((self.root / "calls").read_text().splitlines()), 1)
+
+    def test_writer_and_active_uid_must_agree_even_while_running(self):
+        state = self.root.parent / "shared/.aitc-upgrade"
+        state.mkdir(parents=True)
+        entry = self.root / "Server_AITC.py"
+        entry.write_bytes(b"")
+        record = state / "active.json"
+        with patch.object(guard, "inspect_writer", return_value=(10, self.root, os.geteuid())):
+            for invalid in ("-1", "true", "null"):
+                record.write_text('{"directory":"version","service_uid":' + invalid + '}')
+                with self.assertRaisesRegex(ValueError, "身份"):
+                    guard.check(self.root)
+            record.write_text('{"directory":"version"}')
+            guard.check(self.root)
