@@ -3,6 +3,7 @@ from collections import Counter
 from contextlib import ExitStack
 from copy import deepcopy
 from datetime import date
+from importlib.machinery import EXTENSION_SUFFIXES
 import json
 import os
 from pathlib import Path
@@ -66,10 +67,29 @@ def capture(app, client, index):
                                "permissions_sha256", "writes", "sent", "broadcasts")})
 
 
+def _audit_inventory():
+    # 静态材料仅作为 audit 的显式文件输入。两种模式都核实业务模块的实际来源。
+    release = "AITC_RELEASE_AUDIT_ROOT" in os.environ or "AITC_RELEASE_TEST_SHA" in os.environ
+    if release:
+        from deployment.release_tests import verified_audit_root
+        audit_root = verified_audit_root(ROOT)
+    else:
+        audit_root = ROOT
+    for module in (Lambdas, selectors, AITC_tool):
+        stem = ROOT.joinpath(*module.__name__.split("."))
+        origin = Path(module.__file__).resolve(strict=True)
+        if release:
+            if stem.with_suffix(".py").exists() or origin not in [stem.with_name(stem.name + s) for s in EXTENSION_SUFFIXES]:
+                raise AssertionError(f"{module.__name__} 非目标编译模块")
+        elif origin != stem.with_suffix(".py"):
+            raise AssertionError(f"{module.__name__} 非本版源码")
+    return audit(root=audit_root, environ={})["inventory"]
+
+
 def evidence():
     if (ROOT / ".env").exists():
         raise RuntimeError("仅在无现场环境的干净导出目录运行混合对照")
-    inventory = audit(environ={})["inventory"]
+    inventory = _audit_inventory()
     catalog = {r["road_id"]: r for r in inventory}
     registered = list(Lambdas.intersection_list)
     assert {r for r in catalog if catalog[r]["registered"]} == set(registered)
@@ -127,6 +147,10 @@ class MixedRoadTests(TestCase):
             changed["batches"][0][key] = [ACADEMY, ROAD] if key == "order" else {ACADEMY: [35]}
             with self.assertRaisesRegex(AssertionError, key):
                 compare(ref, changed)
+
+    def test_audit_rejects_shadowed_selector_before_reading_sources(self):
+        with patch.object(selectors, "__file__", __file__), self.assertRaisesRegex(AssertionError, "DQN_Select"):
+            _audit_inventory()
 
     def test_academy_calendar(self):
         for day, prefix in ((date(2026, 9, 30), ""), (date(2026, 9, 13), "weekend_")):
