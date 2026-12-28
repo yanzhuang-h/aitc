@@ -140,6 +140,8 @@ CRITICAL_IMPORTS = [
     "agents.mcp_server",
     "app",
     "app.config",
+    "core.signal_timing",
+    "app.core.tools.signal_timing",
     "contracts.observation",
     "control",
     "control.policies",

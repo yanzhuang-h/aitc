@@ -1,5 +1,5 @@
 {"schema": 1, "seed_sha256": "8c5f081d392b32ad6eea1e8a264f1d7a804590166f925be49f487a1cf3e3f9c0",
- "review": {"ids": ["OPS01"], "reason": "依赖 B2。配合 QA04.03、OPS01.20–24。用 #307 的解压布局和实际日包私有代码筛选与进程创建，业务目标换成路径探针。核对干净解释器、宿主诱饵和新包来源。不调整 .env 加载和任何运行路径。", "base": "afba0dbd1671c6e4a0401f2e7fb8ff1f2af74a23"},
+ "review": {"ids": ["CTL05", "QA04"], "reason": "只迁旧单口试算适配器，复用原装配与 HTTP 入口、上游注入、失败传播和原控制算法。保留旧包和新模块同一对象，双向导入各增一项。", "base": "156ddb8f647a3469c24c17c9952c038b4f5b7e53"},
  "scenarios": {
 
   "QA04": {
@@ -19,7 +19,7 @@
       "QA04.06": {"test": "test/test_evaluation_cli.py:EvaluationCliTests.test_commands_without_running_cases", "kind": "synthetic", "count": 4, "subtests": {"ops_eval": 1, "eval_ops_agent": 1, "eval_ops_planning": 1, "ops_eval_ci": 1}},
       "QA04.07": {"test": "test/test_evaluation_cli.py:EvaluationCliTests.test_version_local_paths_and_old_bindings", "kind": "synthetic"},
       "QA04.05": {"test": "test/test_qwen_smoke.py:QwenSmokeTests.test_local_only_entries_and_import_orders", "kind": "synthetic", "count": 5, "subtests": {"old_script": 1, "old_module": 1, "new_module": 1, "old_first": 1, "new_first": 1}},
-      "QA04.01": {"test": "test/test_module_name_compatibility.py:ModuleNameCompatibilityTests.test_both_import_orders_share_a_single_module", "kind": "synthetic", "count": 70, "subtests": {"old_first": 35, "new_first": 35}},
+      "QA04.01": {"test": "test/test_module_name_compatibility.py:ModuleNameCompatibilityTests.test_both_import_orders_share_a_single_module", "kind": "synthetic", "count": 72, "subtests": {"old_first": 36, "new_first": 36}},
       "QA04.02": {"test": "test/test_layout_compatibility.py:LayoutCompatibilityTests.test_public_module_commands", "kind": "synthetic", "count": 5, "subtests": {"plan_core": 1, "plan_cli": 1, "replay": 1, "capture": 1, "safety_audit": 1}},
       "QA04.03": {"test": "test/test_layout_compatibility.py:LayoutCompatibilityTests.test_core_paths_from_foreign_cwd", "kind": "synthetic", "count": 2, "subtests": {"baseline": 1, "shared": 1}},
       "QA04.04": {"test": "test/test_layout_compatibility.py:LayoutCompatibilityTests.test_agent_resources_without_control_or_inference", "kind": "synthetic"}
@@ -459,6 +459,8 @@
     "expected": "Agent、模型、MCP 故障不阻断控制。登记范围与账号查询权限独立，禁止空缓存冒充运行实况。",
     "counterexample": "新口热增叠加查询超时、在途撤权、切批和代理故障。健康控制帧与关闭 Agent 时一致，未授权用户看不到新增口。",
     "required": {
+      "CTL05.23": {"test": "test/test_http_core_boundary.py:HttpCoreBoundaryTests.test_single_intersection_adapter_is_the_same_without_agent", "kind": "isolated_tcp"},
+      "CTL05.24": {"test": "test/test_http_core_boundary.py:HttpCoreBoundaryTests.test_single_intersection_adapter_does_not_hide_failures", "kind": "synthetic"},
       "CTL05.15": {"test": "test/test_core_plan_mcp.py:CorePlanMcpTests.test_scope_resource_reads_each_grant_without_function_decorator", "kind": "synthetic", "count": 3, "subtests": {"v1": 1, "v2": 1, "revoked": 1}},
       "CTL05.14": {"test": "test/test_model_gateway_integration.py:ModelGatewayIntegrationTest.test_agent_or_mcp_absence_preserves_receive_decide_send_content_and_order", "kind": "synthetic", "count": 5, "subtests": {"none": 1, "gateway": 1, "agent": 1, "missing_modules": 1, "mcp_disconnect": 1}},
       "CTL05.12": {"test": "test/test_core_plan_mcp.py:CorePlanMcpTests.test_scoped_bridge_uses_live_warehouse_and_rejects_stale_grant", "kind": "isolated_tcp", "count": 5, "subtests": {"empty": 1, "live": 1, "other": 1, "stale": 1, "offline": 1}},

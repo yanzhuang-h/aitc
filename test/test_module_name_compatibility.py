@@ -40,6 +40,7 @@ MODULE_PAIRS = (
     ("agents.ops_legacy", "agent.ops_legacy"),
     ("agents.ops_mcp", "agent.ops_mcp"),
     ("agents.plan_service", "agent.plan_service"),
+    ("app.core.tools.signal_timing", "core.signal_timing"),
     ("tools.ops_eval", "evaluation.ops_eval"),
     ("tools.ops_eval_catalog", "evaluation.ops_eval_catalog"),
     ("tools.ops_investigations", "evaluation.ops_investigations"),
@@ -78,6 +79,9 @@ if old == "runtime.input_diagnostics":
     assert a.summarize_input_timebases.__module__ == new
     assert sys.modules["runtime.decision_pipeline"].summarize_input_timebases is a.summarize_input_timebases
     assert sys.modules["lib.intersection_strategy"].supports_online_experience_growth is a.supports_online_experience_growth
+if old == "app.core.tools.signal_timing":
+    assert a.SingleIntersectionSignalTimingTool.__module__ == new
+    assert sys.modules["app.core.tools"].SingleIntersectionSignalTimingTool is a.SingleIntersectionSignalTimingTool
 probe = object()
 a._compatibility_probe = probe
 assert b._compatibility_probe is probe
