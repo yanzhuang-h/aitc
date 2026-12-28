@@ -7,7 +7,7 @@
 <!-- 按模块列出主要变更点；涉及行为变化请明确写出 -->
 
 ## 验证方式与结果
-- [ ] 编译通过：`python -m compileall -q app datahub control agents models safety runtime infra`
+- [ ] 在隔离目录执行统一编译检查 `python -m tools.compile_sources` 并记录结果
 - [ ] 执行[统一回归入口](../docs/CONTRIBUTING.md#五ci自动检查)，同一批四套 discover 仅一次
 - [通州场景清单](../test/tongzhou_regression.json)中新增、复用、改名或变更的 ID 及最小反例：
 - 基点与候选、脱敏摘要、跨版首个差异及待验项：
