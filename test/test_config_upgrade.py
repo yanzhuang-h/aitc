@@ -168,7 +168,11 @@ class UpgradeTests(TestCase):
         history = self.shared / "config_versions"
         history.mkdir()
         lock = history / ".lock"
+        old = self.parent / "old"
+        release(old, OLD)
+        self.process.return_value = (10, old, upgrade._env(old))
         self.preview()
+        self.process.return_value = None
         self.assertFalse(lock.exists())
         lock.symlink_to(self.version / ROAD)
         with self.assertRaisesRegex(ValueError, "链接"):
