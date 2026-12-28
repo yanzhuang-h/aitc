@@ -1,0 +1,623 @@
+"""仅由 verify_root_move.sh 在私有根内执行。固定历史源码、合成数据及实际离线安装，非正式包验收。"""
+from datetime import datetime, timedelta
+import fcntl
+import http.client
+import json
+import os
+from pathlib import Path
+import shutil
+import signal
+import socket
+import stat
+import struct
+import subprocess
+import sys
+import tarfile
+import zipfile
+import time
+from zoneinfo import ZoneInfo
+
+
+def sandbox():
+    if not (__debug__ and os.getpid() == 1 and os.geteuid() == os.getegid() == 0
+            and sys.version_info[:2] == (3, 11) and sys.flags.isolated and sys.flags.no_site and sys.dont_write_bytecode):
+        raise SystemExit("只能在隔离演练入口运行")
+    uid, mode, sha = sys.argv[1:]
+    assert int(uid) > 0 and Path("/proc/self/uid_map").read_text().split() == ["0", uid, "1"]
+    assert Path("/proc/self/root").readlink() == Path("/") and not Path("/srv/shared").exists()
+    assert any(row.split()[1:3] == ["/", "tmpfs"] for row in Path("/proc/mounts").read_text().splitlines())
+    assert Path(sys.executable).resolve(strict=True).is_relative_to("/opt/python")
+    assert socket.if_nameindex() == [(1, "lo")] and len(list(Path("/proc").glob("[0-9]*"))) == 1
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+        arg = struct.pack("16sH22x", b"lo", 0)
+        flags = struct.unpack("16sH22x", fcntl.ioctl(sock, 0x8913, arg))[1]
+        fcntl.ioctl(sock, 0x8914, struct.pack("16sH22x", b"lo", flags | 1))
+    print(json.dumps(dict(mode=mode, mapped_from=uid, sha=sha, python=sys.version.split()[0], synthetic=True)))
+    return mode
+
+
+MODE = sandbox()
+HELPER = Path("/srv/aitc/helper")
+sys.path.insert(0, str(HELPER))
+from root_move import data, materials as m
+
+PYTHON = Path(sys.executable).resolve(strict=True)
+ENV = dict(PATH=f"{PYTHON.parent}:/usr/sbin:/usr/bin:/sbin:/bin", HOME="/root", LANG="C.UTF-8",
+           TZ="Asia/Shanghai", OPENBLAS_NUM_THREADS="1", OMP_NUM_THREADS="1", SUDO_UID="1000")
+HTTP, TCP = 27811, 27812
+MATERIAL = HELPER.parent / "material"
+BASE = HELPER.parent / "TLSserver"
+SOURCE = Path("/home/user/Server_AITC/TLSserver")
+OLD, FIRST, RESERVE, NEW = SOURCE / m.OLD, BASE / m.OLD, BASE / m.RESERVE, BASE / m.NEXT
+# 仅限 tmpfs，版本号是合成标识，commit 使用本次实测 SHA。
+DEV = BASE / "AITC-V3.0.9999.1"
+SHARED = BASE / "shared"
+ACTIVE = SHARED / ".aitc-upgrade/active.json"
+STATE = BASE / ".root-move/state.json"
+START = time.monotonic()
+ROAD = "1700125"
+
+
+def log(event, **fields):
+    print(json.dumps(dict(event=event, elapsed=round(time.monotonic() - START, 3), **fields), sort_keys=True))
+
+
+def read(path):
+    return json.loads(path.read_bytes())
+
+
+def write(path, obj):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(obj, sort_keys=True))
+
+
+def setup():
+    assert not SOURCE.exists() and not BASE.exists()
+    manifest = {}
+    for name, commit in m.COMMITS.items():
+        version = MATERIAL / name
+        (version / ".env").write_text(f"""AITC_TCP_HOST=127.0.0.1
+AITC_HTTP_HOST=127.0.0.1
+AITC_DATA_ROOT=../shared
+AITC_EXPERIENCE_VERSIONS_DIR=../shared/experience_versions
+AITC_RUN_MODE=replay
+AITC_TCP_PORT={TCP}
+AITC_HTTP_PORT={HTTP}
+AITC_ENABLE_CONFIG_SYNC=0
+AITC_ENABLE_PREDICTION_SCHEDULER=0
+AITC_EXPERIENCE_POOL_ENABLED=0
+AITC_LLM_ENABLED=0
+AITC_PLAN_BRIDGE_ENABLED=0
+AITC_DECISION_INTERVAL_SECONDS=10
+AITC_RESULT_SEND_INTERVAL_SECONDS=2
+""")
+        write(version / "release-info.json", dict(version=name.removeprefix("AITC-V"), commit=commit))
+        folder = version / "offline_wheels"
+        folder.mkdir()
+        (version / "requirements.txt").rename(folder / "requirements.txt")
+        for wheel in Path("/opt/wheels").glob("*.whl"):
+            assert wheel.is_file() and not wheel.is_symlink()
+            shutil.copyfile(wheel, folder / wheel.name)
+        manifest[name] = m.inventory(version)
+    write(MATERIAL / "manifest.json", manifest)
+    write(HELPER / "instance.json", dict(source=str(SOURCE), target=str(BASE), material=str(MATERIAL),
+                                         python=str(PYTHON), http=HTTP, tcp=TCP))
+    # 只在隔离根内拼装两个不可发布的合成输入，模拟不可信的上传暂存区。
+    fixture = Path("/root/source-fixture")
+    MATERIAL.rename(fixture)
+    approvals = {}
+    for name, files in manifest.items():
+        upload = Path("/tmp") / (name + ".zip")
+        with zipfile.ZipFile(upload, "x", compression=zipfile.ZIP_DEFLATED, compresslevel=1) as archive:
+            for rel in files:
+                entry = zipfile.ZipInfo(name + "/" + rel)
+                entry.external_attr = 0o644 << 16
+                archive.writestr(entry, (fixture / name / rel).read_bytes(),
+                                 compress_type=zipfile.ZIP_DEFLATED, compresslevel=1)
+        approvals[name] = dict(path=str(upload), sha256=m.digest(upload))
+    write(HELPER / "approval.json", approvals)
+    invoke(HELPER, PYTHON, "-I", "-B", "-S", HELPER / "root_move/import_kit.py")
+    assert m.verify(m.Site.load(HELPER)) == manifest
+    log("import", files=sum(map(len, manifest.values())), synthetic_zip=True)
+    # 旧目录混合属主由 verify_deploy_permissions 单独核验。这里仅构造 0777 源，不修改迁入后的任何权限。
+    origin = FIRST if MODE in ("blocked", "retry") else OLD
+    shutil.copytree(MATERIAL / m.OLD, origin)
+    shared = origin.parent / "shared"
+    for rel in ("", "experience_pool", "experience_versions", "datahub", "logs_data", "experience_reviews"):
+        path = shared / rel
+        path.mkdir()
+        if origin == OLD:
+            path.chmod(0o777)
+    period = dict(start="00:00", end="24:00", program="2", stage_numbers=["3", "4", "1"],
+                  phase_times=[45, 25, 50], schedule_id="1")
+    write(shared / "datahub/runtime/controller_timetable.json",
+          dict(roads={ROAD: [period]}, issues={}, stage_chains={ROAD: {"2": period["stage_numbers"]}}))
+    table = shared / "experience_pool/online_experience.json"
+    sample = table.with_name("online_experience_samples.json")
+    snap = shared / "experience_versions/experience_demo.json"
+    prev = snap.with_name("experience_demo_previous.json")
+    for p in (table, snap, prev):
+        write(p, {})
+    write(sample, dict(roads={}, state={}))
+    for p in (table, sample):
+        Path(str(p) + ".lock").touch()
+    write(snap.with_name("active_manifest.json"), dict(schema_version=1, release_id="demo",
+          runtime_path=str(table), version_path=str(snap), rollback_version_path=str(prev),
+          active_sha256=m.digest(snap), previous_sha256=m.digest(prev)))
+    log("sources", manifest=m.digest(MATERIAL / "manifest.json"), source_mode=oct(stat.S_IMODE(shared.stat().st_mode)))
+    return origin
+
+
+def invoke(folder, *args, rc=0):
+    p = subprocess.run(args, cwd=folder, env=ENV, stdin=subprocess.DEVNULL, timeout=480,
+                       stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    if p.returncode != rc:
+        raise RuntimeError((Path(args[0]).name, p.returncode, p.stdout[-600:]))
+    return p.stdout
+
+
+def cli(action, *, reject=False, background=False):
+    args = (PYTHON, "-I", "-B", "-S", HELPER / "root_move/cli.py", action)
+    if background:
+        return subprocess.Popen(args, cwd=HELPER, env=ENV, stdin=subprocess.DEVNULL,
+                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    output = invoke(HELPER, *args, rc=1 if reject else 0)
+    if reject:
+        assert "禁止停旧" in output
+        log("rejected", action=action)
+    else:
+        result = json.loads(output)
+        log(action, phase=result["phase"], may_stop=result.get("may_stop"))
+        return result
+
+
+def audit(when, root=BASE):
+    counts = {}
+    for p in (root, *root.rglob("*")):
+        try:
+            s = p.lstat()
+        except FileNotFoundError:
+            continue  # 运行期原子替换的临时文件
+        assert (s.st_uid, s.st_gid) == (0, 0)
+        if stat.S_ISLNK(s.st_mode):
+            target = p.resolve(strict=True)
+            assert target.is_relative_to(root) or target == PYTHON
+            continue
+        assert not s.st_mode & 0o022
+        if stat.S_ISDIR(s.st_mode):
+            assert "system.posix_acl_default" not in os.listxattr(p)
+        else:
+            assert stat.S_ISREG(s.st_mode)
+        mode = oct(stat.S_IMODE(s.st_mode))
+        counts[mode] = counts.get(mode, 0) + 1
+    log("ownership", after=when, counts=counts, uid=0)
+
+
+def writer(version):
+    """PID 1 只处理本次演练亲自创建或收养的子进程。"""
+    found = []
+    for pid in Path("/proc/1/task/1/children").read_text().split():
+        proc = Path("/proc") / pid
+        if (proc / "cmdline").read_bytes().split(b"\0")[1:-1] in ([b"Server_AITC.py"], [b"-s", b"Server_AITC.py"]):
+            assert proc.stat().st_uid == 0 and (proc / "cwd").readlink() == version
+            assert (proc / "exe").readlink() == PYTHON
+            found.append(int(pid))
+    if version is None:
+        assert not found
+        return
+    pid, = found
+    m.binding(version, PYTHON)
+    return pid
+
+
+def stop(version):
+    pid = writer(version)
+    fd = os.pidfd_open(pid)
+    try:
+        assert writer(version) == pid
+        signal.pidfd_send_signal(fd, signal.SIGTERM if version in (NEW, DEV) else signal.SIGINT)
+    finally:
+        os.close(fd)
+    limit = time.monotonic() + 45
+    while time.monotonic() < limit:
+        done, code = os.waitpid(pid, os.WNOHANG)
+        if done:
+            assert done == pid and code == 0
+            return writer(None)
+        time.sleep(.1)
+    raise TimeoutError("service stop")
+
+
+def api(endpoint, **payload):
+    conn = http.client.HTTPConnection("127.0.0.1", HTTP, timeout=10)
+    try:
+        conn.request("POST" if payload else "GET", "/" + endpoint, json.dumps(payload) if payload else None,
+                     {"Content-Type": "application/json"})
+        response = conn.getresponse()
+        value = json.loads(response.read())
+        assert response.status == 200 and value["status"] == "success"
+        return value
+    finally:
+        conn.close()
+
+
+def pair(version):
+    root = SHARED / "config" if version in (NEW, DEV) else version
+    state = {name: api(name + "?full=true")["items"] for name in ("cross_info", "road_info")}
+    for name, items in state.items():
+        assert items == read(root / "lib" / (name + ".json"))
+    return state
+
+
+def edit(road, seconds):
+    phase = dict(phase=["U", "L"], min_pass_time=[seconds, 25], max_pass_time=[100, 100],
+                 platform_min_pass_time=[seconds, 25], platform_max_pass_time=[100, 100], phase_weight=[0, 0])
+    assert api("road_info/update", Cross_id=road, road_info={"1": phase})["saved"]
+
+
+def online(version, expected=None, start=False):
+    if start:
+        writer(None)
+        invoke(version, "/bin/bash", "tools/start.sh")
+    pid = writer(version)
+    current = pair(version)
+    if expected:
+        assert current == expected
+    if version in (NEW, DEV):
+        active = read(ACTIVE)
+        assert active["pid"] == pid and active["service_uid"] == 0
+        assert active["release"] == read(version / "release-info.json")
+        assert read(ACTIVE.with_name("handover.json"))["commit"] == active
+    if version.parent == BASE:
+        info = read(SHARED / "experience_versions/active_manifest.json")
+        for field in ("runtime_path", "version_path", "rollback_version_path"):
+            p = Path(info[field])
+            assert p.is_relative_to(SHARED) and m.digest(p) == info["active_sha256"]
+        assert read(SHARED / "experience_pool/online_experience_samples.json") == {"roads": {}, "state": {}}
+        audit(version.name)
+    log("online", pid=pid, version=version.name, roads=len(current["road_info"]))
+    return pid
+
+
+def loopback(version, instrumented=None):
+    """等同一轮的实际决策、发送日志和完整 TCP 帧，不以相同方案号代替同批关联。"""
+    pid = writer(version) if instrumented is None else instrumented.pid
+    cross = pair(version)["cross_info"][ROAD]
+    camera, direction = next(iter(cross["jtll_ddbh"].items()))
+    lane, movement = next(iter(cross["LaneNo"][direction].items()))
+    root = version.parent / "shared/logs_data"
+    offset = (version / "server.log").stat().st_size
+    stamp = time.time_ns() // 1_000_000
+    records = [dict(jtll_ddbh=camera, ycsb_cdbh=int(lane), ycsb_xsfx=movement, ts=stamp),
+               dict(interId=ROAD, CrossId=ROAD, time=stamp, stagePlanNo="2", curStageNo="3", curStageRemainLen=20)]
+
+    def rows(kind):
+        for path in (root / kind).glob(f"*_{kind}.txt"):
+            with path.open("rb") as src:
+                for line in src:
+                    if line.endswith(b"\n"):
+                        yield json.loads(line)
+
+    def batch(sent):
+        with (version / "server.log").open("rb") as stream:
+            stream.seek(offset)
+            for line in stream:
+                if b'"aitc.decision"' not in line or not line.endswith(b"\n"):
+                    continue
+                row = json.loads(line[line.index(b"{"):])
+                if (row.get("intersection_id") == ROAD and row["batch_id"] == sent["AITC_DECISION_BATCH_ID"]
+                        and (row.get("input_timestamp") or 0) >= stamp / 1000):
+                    assert row["status"] == "published" and row["plan_sha256"] == sent["AITC_PLAN_SHA256"]
+                    assert row["formatted_plan"] == sent["additional"]["tlLogic"] and row["safety_report"]
+                    assert row["flow_dispatch"]["mode"] == "reference"
+                    return row["batch_id"]
+
+    until = time.monotonic() + 50
+    with socket.create_connection(("127.0.0.1", TCP), timeout=12) as sock, sock.makefile("rb") as stream:
+        sock.sendall((json.dumps(records) + "\n").encode())
+        while time.monotonic() < until:
+            frame = json.loads(stream.readline())
+            if str(frame["additional"]["tlLogic"]["id"]) != ROAD:
+                continue
+            # 本地 send 在 socket 写出后追加。下一次广播会再次校验，禁止取另一轮的相同绿时。
+            time.sleep(.1)
+            for sent in rows("send"):
+                if sent.get("AITC_SOCKET_SENT_AT_MS", 0) < stamp or not frame.items() <= sent.items():
+                    continue
+                if identity := batch(sent):
+                    assert (writer(version) == pid if instrumented is None else instrumented.poll() is None)
+                    assert sent["AITC_EXPERIENCE_PROVENANCE"]["release_id"] == "demo"
+                    for kind, data_in in zip(("flow", "extend"), records):
+                        assert any(data_in.items() <= row.items() for row in rows(kind))
+                    plan = frame["additional"]["tlLogic"]
+                    assert int(plan["programID"]) == 2 and [p["duration"] for p in plan["phase"]] == [45, 25, 50]
+                    log("loopback", pid=pid, batch=identity, plan=sent["AITC_PLAN_SHA256"])
+                    return
+    raise AssertionError("未核对到本轮决策、发送和回环实收")
+
+
+def preflight(origin, target=NEW):
+    pid = writer(origin)
+    invoke(target, "/bin/bash", "tools/deploy.sh")
+    path = target / ".aitc-config-plan.json"
+    plan = read(path)
+    ready = read(ACTIVE.with_name("ready.json"))
+    ticket = (target / ".aitc-deploy-attempt").read_text()
+    assert ticket and ticket == ready["permit_id"] == plan["permit_id"] and m.digest(path) == ready["sha256"]
+    assert plan["pid"] == writer(origin) == pid and plan["directory"] == origin.name and plan["binding"]["uid"] == 0
+    assert plan["release_target"] == read(target / "release-info.json")
+    audit("preflight")
+
+
+def install_candidate():
+    Path("/root/development").rename(DEV)
+    assert (DEV / "requirements.txt").read_bytes() == (MATERIAL / m.NEXT / "offline_wheels/requirements.txt").read_bytes()
+    shutil.copytree(MATERIAL / m.NEXT / "offline_wheels", DEV / "offline_wheels")
+    shutil.copyfile(MATERIAL / m.NEXT / ".env", DEV / ".env")
+    write(DEV / "release-info.json", dict(version=DEV.name.removeprefix("AITC-V"), commit=sys.argv[-1]))
+
+
+def rejected():
+    if MODE == "retry":
+        install_candidate()
+        target = DEV
+    else:
+        shutil.copytree(MATERIAL / m.NEXT, NEW)
+        target = NEW
+    before = pair(FIRST)
+    pid = writer(FIRST)
+    preflight(FIRST, target)
+    ready = ACTIVE.with_name("ready.json")
+    receipt = m.digest(ready)
+    # 独立负例，故障注入后保留现场直到测试环境销毁，不修权重试。
+    if MODE == "retry":
+        SHARED.chmod(0o777)
+        reason = "组或其他用户可写"
+    else:
+        acl = struct.pack("<I", 2) + b"".join(struct.pack("<HHI", tag, bits, 0xffffffff)
+                                                for tag, bits in ((1, 7), (4, 7), (32, 5)))
+        os.setxattr(SHARED, "system.posix_acl_default", acl, os.XATTR_CREATE)
+        reason = "ACL"
+    failed = invoke(target, "/bin/bash", "tools/deploy.sh", rc=1)
+    assert reason in failed and "停旧" in failed
+    assert writer(FIRST) == pid and pair(FIRST) == before and not ACTIVE.exists()
+    assert m.digest(ready) == receipt and not (target / ".aitc-deploy-attempt").exists()
+    log("refused", pid=pid, revoked=True, target=target.name, reason=reason)
+    loopback(FIRST)
+    stop(FIRST)
+
+
+def wait_phase(proc, expected):
+    limit = time.monotonic() + 60
+    while proc.poll() is None and time.monotonic() < limit:
+        if STATE.exists() and read(STATE)["phase"] == expected:
+            return
+        time.sleep(.002)
+    raise AssertionError(("未观察到预定交接阶段", expected, proc.poll()))
+
+
+def migrate():
+    assert not cli("check")["may_stop"] and not BASE.exists()
+    first, removed, added = "9900981", "9900982", "9900983"
+    edit(first, 25)
+    edit(removed, 26)
+    pid = writer(OLD)
+    if MODE == "full":
+        proc = cli("prepare", background=True)
+        wait_phase(proc, "preparing")
+        cli("prepare", reject=True)
+        assert proc.poll() is None
+        output = proc.communicate(timeout=460)[0]
+        assert proc.returncode == 0 and json.loads(output)["may_stop"]
+    else:
+        assert cli("prepare")["may_stop"]
+    assert writer(OLD) == pid and not SHARED.exists()
+    audit("prepared")
+    if MODE == "full":
+        cli("switch", reject=True)
+        assert writer(OLD) == pid
+        loopback(OLD)
+    edit(first, 30)
+    edit(added, 32)
+    assert api("road_info/delete", Cross_id=removed)["deleted"]
+    latest = pair(OLD)
+    assert latest["road_info"][first]["1"]["min_pass_time"][0] == 30
+    assert removed not in latest["road_info"] and added in latest["road_info"]
+    begin = time.monotonic()
+    stop(OLD)
+    stopped = time.monotonic()
+    frozen = data.inspect(OLD, FIRST)
+    if MODE == "full":
+        with socket.socket() as conflict:
+            conflict.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            conflict.bind(("127.0.0.1", HTTP))
+            conflict.listen(1)
+            cli("switch", reject=True)
+        proc = cli("switch", background=True)
+        wait_phase(proc, "syncing")
+        proc.kill()  # 仅终止本验证器新建且尚未回收的 switch 子进程，不按外部 PID 操作。
+        assert proc.wait(timeout=15) == -signal.SIGKILL
+        assert read(STATE)["phase"] in {"syncing", "staged"} and frozen == data.inspect(OLD, FIRST)
+        writer(None)
+    if MODE == "recovery":
+        proc = cli("switch", background=True)
+        wait_phase(proc, "starting")
+        with socket.socket() as conflict:
+            conflict.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            conflict.bind(("127.0.0.1", HTTP))
+            conflict.listen(1)
+            assert proc.wait(timeout=140) == 1 and read(STATE)["phase"] == "starting"
+        writer(None)
+        assert cli("recover")["phase"] == "recovered"
+        online(RESERVE, latest)
+        loopback(RESERVE)
+        stop(RESERVE)
+    else:
+        retry = time.monotonic()
+        assert cli("switch")["phase"] == "running"
+        online(FIRST, latest)
+        end = time.monotonic()
+        log("handoff", interrupted=MODE == "full", requested=end - begin, stopped=end - stopped, retry=end - retry)
+        loopback(FIRST)
+        stop(FIRST)
+        online(FIRST, latest, start=True)
+        assert cli("status")["current_verified"]["pid"] == writer(FIRST)
+        if MODE == "full":
+            assert cli("upgrade-ready")["phase"] == "upgrade-ready"
+            upgrades(first)
+        else:
+            stop(FIRST)
+    assert frozen == data.inspect(OLD, FIRST)
+
+
+def midnight(version):
+    """合成实例用另一个入口调用服务 main，仅模拟 logging.handlers 的墙钟。"""
+    writer(None)
+    source = Path("/root/logger-clock.py")
+    clock = source.with_suffix(".tick")
+    clock.write_text("0")
+    source.write_text("""
+import logging.handlers, os, sys, time
+from pathlib import Path
+os.umask(0o077)
+sys.path.insert(0, str(Path.cwd()))
+class HandlerClock:
+    def time(self):
+        return time.time() + int(Path(__file__).with_suffix('.tick').read_text()) * 86400
+
+    def __getattr__(self, name):
+        return getattr(time, name)
+
+logging.handlers.time = HandlerClock()
+from Server_AITC import main
+main()
+""")
+    env = dict(ENV, AITC_CONFIG_ROOT=str(SHARED / "config"), AITC_DATA_ROOT=str(SHARED))
+    alias = version / "server.log"
+    prior = alias.stat()
+    with (version / "AITC.log").open("ab") as out:
+        proc = subprocess.Popen([".venv/bin/python", "-I", "-B", source], cwd=version, env=env,
+                                stdin=subprocess.DEVNULL, stdout=out, stderr=out)
+    try:
+        limit = time.monotonic() + 30
+        while time.monotonic() < limit:
+            assert proc.poll() is None
+            try:
+                if not os.path.samestat(prior, alias.stat()) and pair(version):
+                    break
+            except ConnectionRefusedError:
+                pass
+            time.sleep(.2)
+        else:
+            raise TimeoutError("隔离服务启动超时")
+        boot, = (p for p in (SHARED / "server_logs").glob("*/server.log") if alias.samefile(p))
+        loopback(version, proc)
+        for number in (1, 2):
+            previous = alias.stat()
+            day = (datetime.now(ZoneInfo("Asia/Shanghai")).date() + timedelta(days=number - 1)).isoformat()
+            next_tick = clock.with_suffix(".next")
+            next_tick.write_text(str(number))
+            os.replace(next_tick, clock)
+            limit = time.monotonic() + 25
+            while time.monotonic() < limit:
+                if not os.path.samestat(previous, alias.stat()) and alias.samefile(boot):
+                    break
+                assert proc.poll() is None
+                time.sleep(.1)
+            archive = boot.with_name("server.log." + day)
+            assert os.path.samestat(previous, archive.stat()) and archive.stat().st_size > 0
+            assert archive.stat().st_nlink == 1 and boot.stat().st_nlink == 2 and alias.samefile(boot)
+            for path in (boot, archive, alias):
+                info = path.lstat()
+                assert info.st_uid == info.st_gid == 0 and info.st_mode & 0o777 == 0o600
+            loopback(version, proc)
+            assert proc.poll() is None
+            log("midnight", pid=proc.pid, rotation=number, simulated_logger_clock=True, mode="0600")
+    finally:
+        if proc.poll() is None:
+            proc.terminate()
+        assert proc.wait(timeout=45) == 0
+    invoke(version, ".venv/bin/python", "-I", "-B", "-c",
+           "import sys; from pathlib import Path; sys.path.insert(0, str(Path.cwd())); "
+           "from tools import deployment_guard; deployment_guard.check(Path.cwd())")
+    audit("post-midnight")
+
+
+
+def upgrades(road):
+    preflight(FIRST)
+    edit(road, 33)
+    latest = pair(FIRST)
+    preserved = m.digest(FIRST / "lib/road_info.json")
+    stop(FIRST)
+    online(NEW, latest, start=True)
+    loopback(NEW)
+    edit(road, 34)
+    latest = pair(NEW)
+    stop(NEW)
+    pid = online(NEW, latest, start=True)
+    # 真实启动段没有昨日完整输入，必须如实返回 partial。
+    output = invoke(BASE, "/bin/bash", "shared/export_daily.sh", rc=2)
+    partial = json.loads(output.splitlines()[0])
+    assert partial["status"] == "partial" and not partial["deliverable"] and writer(NEW) == pid
+    # 上一套固定版本经过轮转后再向本次开发提交交接，二者绝不共用 .venv。
+    stop(NEW)
+    midnight(NEW)
+    online(NEW, latest, start=True)
+    install_candidate()
+    preflight(NEW, DEV)
+    edit(road, 35)
+    latest = pair(NEW)
+    stop(NEW)
+    online(DEV, latest, start=True)
+    loopback(DEV)
+    stop(DEV)
+    midnight(DEV)
+    online(DEV, latest, start=True)
+    stop(DEV)
+    active = read(ACTIVE)
+    invoke(DEV, ".venv/bin/python", "-I", "-B", "tools/config_upgrade.py", "prepare-rollback", "--legacy", FIRST)
+    copy = BASE / read(ACTIVE.with_name("legacy.json"))["directory"]
+    assert copy.parent == BASE and copy.resolve() == copy and copy.name.startswith(m.OLD + "-compat-")
+    assert read(copy / ".aitc-compat.json")["active"] == active and not (copy / ".venv").exists()
+    invoke(copy, "/bin/bash", "tools/deploy.sh")
+    online(copy, latest, start=True)
+    loopback(copy)
+    preflight(copy, DEV)
+    edit(road, 36)
+    latest = pair(copy)
+    stop(copy)
+    online(DEV, latest, start=True)
+    stop(DEV)
+    online(DEV, latest, start=True)
+    loopback(DEV)
+    stop(DEV)
+    assert m.digest(FIRST / "lib/road_info.json") == preserved
+    audit("shutdown")
+    # 北京相邻两日独立合成材料，完全隔离于上面真实启动、升级、回滚的实例。
+    sys.path[:0] = ["/root/fixture", str(MATERIAL / m.NEXT)]
+    from test.test_daily_export import prepare
+
+    for offset in (2, 1):
+        day = str(datetime.now(ZoneInfo("Asia/Shanghai")).date() - timedelta(days=offset))
+        root = Path("/root") / day
+        prepare(root, day)
+        args = ["--date", day] if offset == 2 else []
+        result = json.loads(invoke(root, "/bin/bash", "shared/export_daily.sh", *args).splitlines()[0])
+        assert result["day"] == day and result["deliverable"] and m.digest(Path(result["path"])) == result["sha256"]
+        with tarfile.open(result["path"]) as tar:
+            assert json.load(tar.extractfile("manifest.json"))["gaps"] == []
+        audit(day, root)
+        log("daily", simulated=True, day=day, sha256=result["sha256"])
+
+
+origin = setup()
+invoke(origin, "/bin/bash", "tools/deploy.sh")
+online(origin, start=True)
+loopback(origin)
+if MODE in ("blocked", "retry"):
+    rejected()
+else:
+    migrate()
+writer(None)
+log("complete", mode=MODE, writers=0)
