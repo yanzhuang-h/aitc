@@ -62,6 +62,27 @@ def inspect_writer(parent):
     return matches[0] if matches else None
 
 
+def _segment_alias(path, info):
+    """仅 run_history._Segment 的同实例双链接允许作为版本日志。"""
+    if path.name != "server.log" or info.st_nlink != 2:
+        return False
+    segments = path.parent.parent / "shared/server_logs"
+    check_node(segments)
+    for segment in segments.iterdir():
+        if len(segment.name) != 32 or any(c not in "0123456789abcdef" for c in segment.name):
+            continue
+        if not stat.S_ISDIR(segment.lstat().st_mode):
+            continue
+        try:
+            peer = (segment / "server.log").lstat()
+        except FileNotFoundError:
+            continue
+        if os.path.samestat(info, peer):
+            check_node(segment)
+            return os.path.samestat(path.lstat(), peer)
+    return False
+
+
 def check_node(path, *, directory=True, optional=False, writable=True):
     try:
         info = path.lstat()
@@ -69,7 +90,8 @@ def check_node(path, *, directory=True, optional=False, writable=True):
         if optional:
             return
         raise
-    kind_ok = stat.S_ISDIR(info.st_mode) if directory else stat.S_ISREG(info.st_mode) and info.st_nlink == 1
+    kind_ok = stat.S_ISDIR(info.st_mode) if directory else (
+        stat.S_ISREG(info.st_mode) and (info.st_nlink == 1 or _segment_alias(path, info)))
     if not kind_ok:
         raise ValueError(f"{path.name} 类型异常，禁止链接")
     if info.st_mode & 0o022:
@@ -243,6 +265,9 @@ def begin_preflight(version):
     """已核实身份并持有版本锁。环境准备失败也不得沿用上轮许可。"""
     path = version / ATTEMPT
     check_node(path, directory=False, optional=True)
+    # 先撤销本版本的旧票据。磁盘满时不能依赖成功创建新临时文件来使旧票据失效。
+    path.unlink(missing_ok=True)
+    _sync_directory(version)
     ticket = os.urandom(16).hex()
     _write_ticket(path, ticket)
     return ticket
@@ -253,10 +278,17 @@ def _write_ticket(path, ticket):
 
     version = path.parent
     with NamedTemporaryFile("w", dir=version, delete=False) as tmp:
-        tmp.write(ticket)
-        tmp.flush()
-        os.fsync(tmp.fileno())
-    os.replace(tmp.name, path)
+        try:
+            tmp.write(ticket)
+            tmp.flush()
+            os.fsync(tmp.fileno())
+            os.replace(tmp.name, path)
+        finally:
+            Path(tmp.name).unlink(missing_ok=True)
+    _sync_directory(version)
+
+
+def _sync_directory(version):
     fd = os.open(version, os.O_DIRECTORY)
     try:
         os.fsync(fd)

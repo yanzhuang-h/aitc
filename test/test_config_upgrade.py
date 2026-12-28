@@ -386,6 +386,30 @@ class UpgradeTests(TestCase):
         self.assertEqual(recovered["permit_id"], event["permit_id"])
         self.assertTrue(upgrade._committed(upgrade._journal(self.shared), upgrade._active(self.shared)))
 
+    def test_no_space_before_new_ticket_cannot_resurrect_previous_permit(self):
+        self.preview()
+        with patch("tools.deployment_guard._write_ticket", side_effect=OSError(28, "full")):
+            with self.assertRaises(OSError):
+                self.preview()
+        self.assertIsNone(upgrade._prepared(self.version, self.shared))
+        with self.assertRaises(ValueError):
+            self.switch()
+        self.assertFalse(self.cfg.exists())
+
+    def test_failed_receipt_sync_also_invalidates_ticket(self):
+        save = upgrade._save
+
+        def interrupted(path, obj):
+            save(path, obj)
+            if path.name == upgrade.READY and "sha256" in obj:
+                raise OSError(28, "full")
+
+        with patch.object(upgrade, "_save", side_effect=interrupted):
+            with self.assertRaises(OSError):
+                self.preview()
+        self.assertIsNone(upgrade._prepared(self.version, self.shared))
+        self.assertFalse(self.cfg.exists())
+
     def test_modified_plan_and_mismatched_account_never_switch(self):
         self.preview()
         plan = read(self.version, upgrade.PLAN)

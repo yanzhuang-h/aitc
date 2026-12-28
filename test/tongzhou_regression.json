@@ -1,5 +1,5 @@
 {"schema": 1, "seed_sha256": "8c5f081d392b32ad6eea1e8a264f1d7a804590166f925be49f487a1cf3e3f9c0",
- "review": {"ids": ["OPS01", "REG05", "LRN04"], "reason": "完整核验才登记本次候选。原首装、切换、热改、拒绝与旧布局回退仍保留，换池必须绑定实际写入者。", "base": "fca9a13d0fa0c3216628082f4f9ad6b44100bba5"},
+ "review": {"ids": ["OPS01", "REG05", "LRN04"], "reason": "逐项登记旧布局热更新与删除回切、磁盘写入中断及日志双链接重启。保留在用池与唯一部署账户。", "base": "fca9a13d0fa0c3216628082f4f9ad6b44100bba5"},
  "scenarios": {
 
   "QA04": {
@@ -475,6 +475,10 @@
     "expected": "shared 与实例隔离，旧版升级保留接口写入、命名空间和已删除配置，异常恢复保持可回退。",
     "counterexample": "预检后平台继续更新、启动中断、迁移后回切、编译包启动。不能重新播种旧平台名单、覆盖用户配置或改运维原命令。",
     "required": {
+      "OPS01.34": {"test": "test/test_config_upgrade.py:UpgradeTests.test_timeline_and_deletion_on_legacy_reupgrade", "kind": "synthetic"},
+      "OPS01.35": {"test": "test/test_config_upgrade.py:UpgradeTests.test_no_space_before_new_ticket_cannot_resurrect_previous_permit", "kind": "synthetic"},
+      "OPS01.36": {"test": "test/test_config_upgrade.py:UpgradeTests.test_failed_receipt_sync_also_invalidates_ticket", "kind": "synthetic"},
+      "OPS01.37": {"test": "test/test_release_commands.py:ReleaseCommandTests.test_only_same_instance_run_log_may_have_a_second_name", "kind": "synthetic"},
       "OPS01.40": {"test": "test/test_config_upgrade.py:UpgradeTests.test_failed_new_experience_check_voids_earlier_preflight", "kind": "synthetic", "count": 1},
       "OPS01.41": {"test": "test/test_config_upgrade.py:UpgradeTests.test_environment_failure_revokes_candidate_before_venv", "kind": "synthetic", "count": 1},
       "OPS01.42": {"test": "test/test_config_upgrade.py:UpgradeTests.test_missing_permission_cannot_recover_first_upgrade_after_mistaken_stop", "kind": "synthetic", "count": 1},
