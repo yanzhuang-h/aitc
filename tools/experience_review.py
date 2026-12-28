@@ -375,6 +375,11 @@ def _target(version, shared, *, config_root=None):
     work = _review(shared, pending.read_text().strip())
     if work / "candidate" == live:
         return live
+    # 待选候选池还没有成为 current，必须在读取候选和签发许可前单独核查。
+    from tools import deployment_guard
+    deployment_guard.check_node(work)
+    deployment_guard.check_node(work / "candidate")
+    deployment_guard.check_pool(work / "candidate")
     return check(version, shared, work, config_root=config_root)
 
 
@@ -424,6 +429,9 @@ def _launch(version, shared, target, settings, *, upgrade=None):
             upgrade.checkpoint(shared, event, "open_log", old_pool=str(_source(shared)),
                                experience_root=str(target))
         env = os.environ.copy()
+        # 父进程的 -I 不会传给服务。保留版本目录导入与业务变量，隔离旧解释器/包搜索路径。
+        for name in ("PYTHONHOME", "PYTHONPATH", "PYTHONUSERBASE", "PYTHONPYCACHEPREFIX"):
+            env.pop(name, None)
         if target != shared:
             env.update({key: str(path) for key, path in _paths(target).items()})
         log_path = version / "AITC.log"
@@ -433,7 +441,7 @@ def _launch(version, shared, target, settings, *, upgrade=None):
             if upgrade:
                 upgrade.checkpoint(shared, event, "spawn")
             proc = subprocess.Popen(
-                [sys.executable, "Server_AITC.py"], cwd=version, env=env,
+                [sys.executable, "-s", "Server_AITC.py"], cwd=version, env=env,
                 stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
                 start_new_session=True,
             )

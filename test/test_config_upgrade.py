@@ -1070,6 +1070,8 @@ class ShellUpgradeTest(TestCase):
         (version / "tools/export_daily.sh").write_text('echo "new:$1"\n')
         (version / "Server_AITC.py").write_text("""import json, os, socket, time
 from pathlib import Path
+import sys
+assert sys.flags.no_user_site and not {"PYTHONPATH", "PYTHONHOME", "PYTHONUSERBASE"} & os.environ.keys()
 root = Path(os.environ["AITC_CONFIG_ROOT"])
 Path("observed.json").write_text(json.dumps({"road":json.loads((root/"lib/road_info.json").read_bytes()),
    "deleted":not (root/"lib/code_config.json").exists(), "added":(root/"lib/online_intersection_config.json").exists()}))
@@ -1109,6 +1111,8 @@ for _ in range(3):
         with (shared / ".aitc-start.lock").open("a") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
             invoke("start", False)
+        # 父进程已用 -I，真正的子进程也不能回到旧解释器或用户安装源。
+        clean.update(PYTHONHOME=str(old / "gone"), PYTHONPATH=str(old), PYTHONUSERBASE=str(old))
         invoke("start")
         active = upgrade._active(shared)
         try:

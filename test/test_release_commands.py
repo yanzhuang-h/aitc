@@ -110,6 +110,27 @@ class ReleaseCommandTests(TestCase):
         self.invoke("start", code=1)
         self.assertEqual(marker.read_bytes(), b"preserve")
 
+    def test_runtime_output_paths_are_checked_without_overwriting(self):
+        self.install_stub()
+        logs = self.root.parent / "shared/logs_data"
+        for name in ("phase_check", "history", "EXP/1900001", "flow_predictions", "queue_predictions"):
+            with self.subTest(name=name, guard="name"):
+                folder = logs / name
+                folder.mkdir(parents=True)
+                folder.chmod(0o777)
+                self.assertIn(folder.name, self.invoke("start", code=1))
+                self.assertFalse((self.root / ".aitc-maintenance.lock").exists())
+                folder.chmod(0o700)
+        day = guard._log_day()
+        prediction = logs / "flow_predictions" / f"flow_predictions_{day}.json"
+        prediction.write_bytes(b"{}")
+        self.invoke("start")
+        self.assertEqual(prediction.read_bytes(), b"{}")
+        prediction.chmod(0o666)
+        with patch.object(guard, "_log_day", return_value=day), self.assertRaisesRegex(ValueError, "可写"):
+            guard.check(self.root)
+        self.assertEqual(prediction.read_bytes(), b"{}")
+
     def test_side_commands_check_identity_before_lock_or_interpreter(self):
         self.install_stub()
         shared = self.root.parent / "shared"
