@@ -108,6 +108,23 @@ class DailyLogsTests(TestCase):
         self.assertTrue(report["missing_windows"]["flow"])
         self.assertTrue(self.gaps)
 
+    def test_absent_send_requires_every_decision_to_be_withheld(self):
+        send = self.logs / "send" / f"{DAY}_send.txt"
+        send.unlink()
+        published, withheld = '"status": "published"', '"status": "withheld"'
+        decisions = self.rotated.read_text().replace(published, withheld)
+        self.rotated.write_text(decisions)
+        report = self.collect()
+        self.assertEqual(report["files"][send.name]["state"], "withheld_only")
+        self.assertEqual(self.gaps, [])
+
+        # 只要有一轮已发布，缺少 SEND 就无法确定是否真正发出。
+        self.output.clear()
+        self.rotated.write_text(decisions.replace(withheld, published, 1))
+        report = self.collect()
+        self.assertEqual(report["files"][send.name]["state"], "unknown")
+        self.assertTrue(any("SEND" in gap for gap in self.gaps))
+
     def test_only_known_batch_evidence_and_original_clocks(self):
         batch = json.loads((self.logs / "shadow" / f"flow_time_allocator_{DAY}.jsonl").read_text().splitlines()[0])["batch_id"]
         for key in (batch, "other"):
