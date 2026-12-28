@@ -41,7 +41,7 @@ def release(version, commit):
     (version / ".env").write_text("AITC_DATA_ROOT=../shared\n"
                                   "AITC_EXPERIENCE_VERSIONS_DIR=../shared/experience_versions\n"
                                   "AITC_LLM_ENABLED=0\nAITC_ENABLE_CONFIG_SYNC=0\n")
-    for name in ("deploy.sh", "start.sh", "experience_review.py", "update_env.sh", "config_upgrade.py"):
+    for name in ("deploy.sh", "start.sh", "experience_review.py", "update_env.sh", "config_upgrade.py", "deployment_guard.py"):
         out = version / "tools" / name
         out.parent.mkdir(exist_ok=True)
         shutil.copyfile(upgrade.ROOT / "tools" / name, out)

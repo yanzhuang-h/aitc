@@ -1,16 +1,15 @@
 #!/usr/bin/env bash
 set -euo pipefail
 [[ $# == 0 ]] || { echo "用法：bash tools/start.sh"; exit 2; }
-cd "$(dirname "${BASH_SOURCE[0]}")/.."
-umask 077
-# 由运维停旧后运行，不查杀其他进程。
-exec 9>.aitc-maintenance.lock
-flock -n 9 || { echo "本版本补训或部署尚未结束，请勿启动"; exit 1; }
-[[ -f .venv/.aitc-release && ! -L .venv && $(<.venv/.aitc-release) == "$(pwd -P)" ]] || { echo "请先执行 bash tools/deploy.sh"; exit 1; }
-config_root="$(cd .. && pwd -P)/shared/config"
-if [[ -n ${AITC_CONFIG_ROOT:-} && "$AITC_CONFIG_ROOT" != "$config_root" ]]; then
-  echo "AITC_CONFIG_ROOT 与实例目录不一致" >&2
-  exit 1
+trap 'echo "入口检查未通过，禁止停旧，请核实服务身份和交接状态" >&2' ERR
+cd -P -- "$(/usr/bin/dirname -- "${BASH_SOURCE[0]}")/.."
+# root 在加载随包代码之前检查来源，不能通过可修改的版本自行授权。
+if (( EUID == 0 )); then
+  for path in "$PWD" tools "tools/${0##*/}" tools/deployment_guard.py; do
+    if [[ -L $path || ! -O $path ]] || (( 8#$(/usr/bin/stat -c %a -- "$path") & 022 )); then
+      echo "EUID=0，版本来源不可信，禁止停旧，请核实安装路径与归属" >&2
+      exit 1
+    fi
+  done
 fi
-export AITC_CONFIG_ROOT="$config_root"
-exec .venv/bin/python -I -B tools/experience_review.py start
+exec /usr/bin/python3 -I -B -S tools/deployment_guard.py start
