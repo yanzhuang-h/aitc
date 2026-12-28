@@ -104,6 +104,7 @@ def _domain(tree):
     packages = {name.partition(".")[0] for name in imports - shared - direct} - sys.stdlib_module_names
     control = packages & {"core", "control", "safety", "lib", "phase_check", "datahub", "Lambdas", "runtime"}
     other = packages & {"agent", "agents", "models"}
+    # 服务实现单独审查。不可把 model / qwen 当成既有 models 客户端自动豁免。
     if control or direct:
         return "mixed" if other else "control"
     return "non_control" if not relative and not shared and other and packages == other else "unknown"

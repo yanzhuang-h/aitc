@@ -335,7 +335,7 @@ class GateTests(unittest.TestCase):
             for name in ("app", "datahub", "control", "agents", "models", "safety", "runtime", "infra"):
                 (root / name).mkdir()
             self.assertTrue(compile_sources(root))
-            for name in ("core", "agent", "qwen", "contracts", "evaluation", "deployment"):
+            for name in ("core", "agent", "qwen", "model", "contracts", "evaluation", "deployment"):
                 with self.subTest(guard=name):
                     module = root / name / "nested" / "first.py"
                     module.parent.mkdir(parents=True)
@@ -352,6 +352,15 @@ class GateTests(unittest.TestCase):
         body = "\nclass Query:\n    def test_result(self): self.assertTrue(True)"
         for guard, statement, domain, bucket in (
             ("pure", "import agents.ops_agent, agent.harness", "non_control", "non_control"),
+            ("qwen_smoke", "from qwen import main", "unknown", "unclassified"),
+            ("model_smoke", "import model.qwen.main", "unknown", "unclassified"),
+            ("model_client", "from models import gateway", "non_control", "non_control"),
+            ("model_http", "import model, runtime.http_server", "unknown", "unclassified"),
+            ("model_relative", "from .model import service", "unknown", "unclassified"),
+            ("model_control", "import model.qwen, control", "control", "unlinked_control"),
+            ("qwen_control", "import qwen, core", "control", "unlinked_control"),
+            ("client_control", "import models, core", "mixed", "unlinked_control"),
+            ("model_unknown", "import models, model, new_dependency", "unknown", "unclassified"),
             ("core", "from core.queries import flow", "control", "unlinked_control"),
             ("replay", "from evaluation import core", "control", "unlinked_control"),
             ("legacy", "from agents import control_agent", "control", "unlinked_control"),
@@ -372,7 +381,7 @@ class GateTests(unittest.TestCase):
                 self.assertEqual(audit["violations"], [] if bucket == "non_control" else [bucket])
 
     def test_migration_roots_have_no_path_exemption(self):
-        for name in ("core", "agent", "qwen", "contracts", "evaluation", "deployment"):
+        for name in ("core", "agent", "qwen", "model", "contracts", "evaluation", "deployment"):
             with self.subTest(guard=name):
                 audit = gate._audit(catalog(), catalog(), BASE, [name + "/first.py"], {}, {})
                 self.assertTrue(audit["critical"])

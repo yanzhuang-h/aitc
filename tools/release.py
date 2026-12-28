@@ -255,9 +255,12 @@ def prune(root: Path) -> list[str]:
 
         name = path.name
         drop = False
-        # 本地推理目录只交付两个受保护的冒烟模块及包标识。即使误跟踪也不交付权重和缓存。
-        if top == "qwen" or rel.parts[:3] == ("infra", "model", "qwen"):
-            drop = rel.as_posix() not in {"qwen/__init__.py", "qwen/main.py", "infra/model/qwen/main.py"}
+        # 模型目录按文件放行，误跟踪的权重、配置和缓存也不能进入交付树。
+        if top in {"qwen", "model"} or rel.parts[:3] == ("infra", "model", "qwen"):
+            drop = rel.as_posix() not in {
+                "qwen/__init__.py", "qwen/main.py", "infra/model/qwen/main.py",
+                "model/__init__.py", "model/qwen/__init__.py", "model/qwen/main.py",
+            }
         elif name in PRUNE_FILE_NAMES or name.endswith(PRUNE_FILE_SUFFIXES):
             drop = True
         elif name.startswith("server.log") or name.startswith(".env"):

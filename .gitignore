@@ -42,6 +42,13 @@ server.log.*
 *.bak
 
 # Local model weights
+/model/**/Qwen[0-9]*/
+/model/**/.cache/
+/model/**/models--*/
+/model/**/*.bin
+/model/**/*.pt
+/model/**/*.pth
+/model/**/*.gguf
 infra/model/**/Qwen[0-9]*/
 /qwen/**/Qwen[0-9]*/
 /qwen/**/.cache/
