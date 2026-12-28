@@ -66,7 +66,7 @@ class UpgradeTests(TestCase):
     def switch(self):
         result = upgrade.handover(self.version, self.shared)
         self.process.return_value = (123, self.version, dict(os.environ))
-        upgrade.finish(self.version, self.shared, result, 123, self.shared)
+        upgrade.finish(self.version, self.shared, result, 123, Path(result["permit"]["selected_pool"]))
         self.process.return_value = None
         return result
 
@@ -156,13 +156,29 @@ class UpgradeTests(TestCase):
         write(old, ROAD, {"A": {}})
         write(old, CODE, {"x": 1})
         self.process.return_value = (10, old, upgrade._env(old))
-        day_start = self.preview()
+        self.preview()
         for pool in ("E1", "E2"):
-            # 经验选择由原独立流程负责，配置交接只观察标记。
+            # 完整预检已绑定经验，之后换池须在旧版运行时重新核验。
             work = self.shared / "experience_reviews" / pool
             write(work, "review.json", {})
             write(work / "candidate", review.MANIFEST, {})
             (self.shared / review.ACTIVE).write_text(pool)
+        pool = review._source(self.shared)
+        for path in (review.SAMPLES, review.TABLE):
+            write(pool, path, {})
+            Path(str(pool / path) + ".lock").touch()
+        snapshot = pool / "experience_versions/experience_E2.json"
+        write(pool, snapshot.relative_to(pool), {})
+        manifest = dict(runtime_path=str(pool / review.TABLE), version_path=str(snapshot),
+                        active_sha256=review._canonical_hash({}), release_id="E2")
+        write(pool, review.MANIFEST, manifest)
+        self.process.return_value = None
+        with self.assertRaisesRegex(ValueError, "经验选择"):
+            self.switch()
+        self.assertFalse(self.cfg.exists())
+        paths = {key: str(value) for key, value in review._paths(pool).items()}
+        self.process.return_value = (10, old, dict(upgrade._env(old), **paths))
+        day_start = self.preview()
         write(old, ROAD, {"B": {}})
         write(old, RID, {"new": []})
         (old / CODE).unlink()
@@ -174,15 +190,6 @@ class UpgradeTests(TestCase):
         self.assertTrue((self.cfg / RID).exists())
         write(self.cfg, ROAD, {"C": {}})
         previous = config_store.snapshot(self.cfg, self.shared, "http:road")
-        # 无法核实候选池时阻止回切。补齐隔离样例的 E2 活动清单和锁。
-        pool = review._source(self.shared)
-        for path in (review.SAMPLES, review.TABLE):
-            write(pool, path, {})
-            Path(str(pool / path) + ".lock").touch()
-        snapshot = pool / "experience_versions/experience_E2.json"
-        write(pool, snapshot.relative_to(pool), {})
-        manifest = dict(runtime_path=str(pool / review.TABLE), version_path=str(snapshot),
-                        active_sha256=review._canonical_hash({}), release_id="E2")
         write(pool, review.MANIFEST, dict(manifest, seeded_point_lane_masks={"r": [1]}))
         with self.assertRaisesRegex(ValueError, "车道掩码"):
             upgrade.legacy_copy(self.version, self.shared, old)
@@ -190,7 +197,7 @@ class UpgradeTests(TestCase):
         compat = upgrade.legacy_copy(self.version, self.shared, old)
         self.assertIn("C", read(compat, ROAD))
         self.assertIn("B", read(old, ROAD))
-        self.process.return_value = (12, compat, upgrade._env(compat))
+        self.process.return_value = (12, compat, dict(upgrade._env(compat), **paths))
         self.preview()
         write(compat, ROAD, {"D": {}})
         (compat / RID).unlink()
@@ -269,6 +276,298 @@ class UpgradeTests(TestCase):
         self.assertIsNone(upgrade._active(self.shared))
         self.assertFalse((self.shared / "export_daily.sh").exists())
         self.assertEqual(read(self.shared / upgrade.STATE, "handover.json")["status"], "failed")
+
+    def test_failed_new_experience_check_voids_earlier_preflight(self):
+        self.preview()
+        previous = read(self.version, upgrade.PLAN)
+        with patch.object(review, "_target", side_effect=ValueError("活动清单不完整")):
+            with self.assertRaisesRegex(ValueError, "清单"):
+                self.preview()
+        self.assertEqual(read(self.version, upgrade.PLAN), previous)
+        # 旧计划文件即使完好，失败的下一轮也必须取消许可。
+        with self.assertRaisesRegex(ValueError, "完整预检许可"):
+            self.switch()
+        self.assertFalse(self.cfg.exists())
+        self.assertIsNone(upgrade._active(self.shared))
+
+    def test_environment_failure_revokes_candidate_before_venv(self):
+        from tools import deployment_guard as guard
+        self.preview()
+        with patch.object(guard, "check", return_value=None), patch.object(
+                guard.subprocess, "run", side_effect=subprocess.CalledProcessError(1, "ensure")):
+            with self.assertRaises(subprocess.CalledProcessError):
+                guard.launch("preflight", self.version)
+        with self.assertRaisesRegex(ValueError, "完整预检许可"):
+            self.switch()
+        self.assertFalse(self.cfg.exists())
+
+    def test_missing_permission_cannot_recover_first_upgrade_after_mistaken_stop(self):
+        old = self.parent / "previous"
+        release(old, OLD)
+        write(old, ROAD, {"live": {}})
+        with self.assertRaisesRegex(ValueError, "唯一"):
+            self.preview()
+        with self.assertRaisesRegex(ValueError, "禁止手建"):
+            self.switch()
+        self.assertEqual(read(old, ROAD), {"live": {}})
+        self.assertFalse(self.cfg.exists())
+
+    def test_ticket_and_local_plan_cannot_authorize_another_instance(self):
+        from tools.deployment_guard import ATTEMPT
+        self.preview()
+        other = self.parent / "separate"
+        version = other / self.version.name
+        shared = other / "shared"
+        release(version, "b" * 40)
+        (shared / upgrade.STATE).mkdir(parents=True)
+        for name in (ATTEMPT, upgrade.PLAN):
+            shutil.copy2(self.version / name, version / name)
+        with self.assertRaisesRegex(ValueError, "完整预检许可"):
+            upgrade.start_plan(version, shared)
+        shutil.copy2(self.shared / upgrade.STATE / upgrade.READY, shared / upgrade.STATE / upgrade.READY)
+        with self.assertRaisesRegex(ValueError, "预检实例"):
+            upgrade.start_plan(version, shared)
+        self.assertFalse((shared / "config").exists())
+
+    def test_replaced_source_rejected_even_with_same_release(self):
+        old = self.parent / "old"
+        release(old, OLD)
+        self.process.return_value = (10, old, upgrade._env(old))
+        self.preview()
+        self.process.return_value = None
+        old.rename(self.parent / "preserved")
+        release(old, OLD)
+        with self.assertRaisesRegex(ValueError, "版本目录"):
+            self.switch()
+        self.assertFalse(self.cfg.exists())
+
+    def test_incomplete_receipt_or_modified_backup_is_not_permission(self):
+        original = upgrade._save
+
+        def interrupt(path, data):
+            original(path, data)
+            if path.name == upgrade.READY and "sha256" in data:
+                raise OSError("receipt")
+
+        with patch.object(upgrade, "_save", side_effect=interrupt):
+            with self.assertRaisesRegex(OSError, "receipt"):
+                self.preview()
+        self.assertTrue((self.version / upgrade.PLAN).is_file())
+        with self.assertRaisesRegex(ValueError, "完整预检许可"):
+            self.switch()
+        stage = self.preview()
+        write(stage, ROAD, {"tampered": {}})
+        with self.assertRaisesRegex(ValueError, "预检副本"):
+            self.switch()
+        self.assertFalse(self.cfg.exists())
+
+    def test_active_restart_without_plan_or_after_failed_recheck(self):
+        self.preview()
+        self.switch()
+        write(self.cfg, ROAD, {"retained": {}})
+        with patch.object(review, "_target", side_effect=ValueError("经验核验失败")):
+            with self.assertRaisesRegex(ValueError, "经验核验"):
+                self.preview()
+        (self.version / upgrade.PLAN).unlink()
+        self.switch()
+        self.assertEqual(read(self.cfg, ROAD), {"retained": {}})
+        self.assertEqual(upgrade._active(self.shared)["directory"], self.version.name)
+
+    def test_inflight_recovery_uses_journal_not_version_plan(self):
+        self.preview()
+        with patch.object(config_store, "snapshot", side_effect=OSError("stopped")):
+            with self.assertRaisesRegex(OSError, "stopped"):
+                self.switch()
+        event = upgrade._journal(self.shared)
+        with self.assertRaisesRegex(ValueError, "未完成交接"):
+            self.preview()
+        (self.version / upgrade.PLAN).unlink()
+        recovered = self.switch()
+        self.assertEqual(recovered["permit_id"], event["permit_id"])
+        self.assertTrue(upgrade._committed(upgrade._journal(self.shared), upgrade._active(self.shared)))
+
+    def test_no_space_before_new_ticket_cannot_resurrect_previous_permit(self):
+        self.preview()
+        with patch("tools.deployment_guard._write_ticket", side_effect=OSError(28, "full")):
+            with self.assertRaises(OSError):
+                self.preview()
+        self.assertIsNone(upgrade._prepared(self.version, self.shared))
+        with self.assertRaises(ValueError):
+            self.switch()
+        self.assertFalse(self.cfg.exists())
+
+    def test_failed_receipt_sync_also_invalidates_ticket(self):
+        save = upgrade._save
+
+        def interrupted(path, obj):
+            save(path, obj)
+            if path.name == upgrade.READY and "sha256" in obj:
+                raise OSError(28, "full")
+
+        with patch.object(upgrade, "_save", side_effect=interrupted):
+            with self.assertRaises(OSError):
+                self.preview()
+        self.assertIsNone(upgrade._prepared(self.version, self.shared))
+        self.assertFalse(self.cfg.exists())
+
+    def test_modified_plan_and_mismatched_account_never_switch(self):
+        self.preview()
+        plan = read(self.version, upgrade.PLAN)
+        write(self.version, upgrade.PLAN, dict(plan, selected_pool=str(self.parent)))
+        with self.assertRaisesRegex(ValueError, "完整预检许可"):
+            self.switch()
+        self.preview()
+        with patch.object(os, "geteuid", return_value=os.geteuid() + 1):
+            with self.assertRaisesRegex(ValueError, "运行账户|归属"):
+                upgrade.start_plan(self.version, self.shared)
+        self.assertFalse(self.cfg.exists())
+
+    def test_changed_writer_during_experience_check_invalidates_cutover(self):
+        old = self.parent / "running"
+        release(old, OLD)
+        self.process.return_value = (10, old, upgrade._env(old))
+        def replaced(*args, **kwargs):
+            self.process.return_value = (11, old, upgrade._env(old))
+            return self.shared
+        with patch.object(review, "_target", side_effect=replaced):
+            with self.assertRaisesRegex(ValueError, "写入者"):
+                self.preview()
+        self.assertFalse((self.version / upgrade.PLAN).exists())
+        self.assertFalse(self.cfg.exists())
+
+    def test_writer_exit_during_environment_preparation_stops_preflight(self):
+        from tools import deployment_guard as guard
+
+        previous = (10, self.parent / "old", os.geteuid())
+        with patch.object(guard, "check", return_value=None), patch.object(guard.subprocess, "run") as run:
+            with self.assertRaisesRegex(ValueError, "环境准备期间写入者"):
+                guard.launch("preflight", self.version, writer=previous)
+        self.assertEqual(run.call_count, 1)
+        self.assertEqual(run.call_args.args[0][-1], "--ensure")
+        self.assertFalse((self.version / upgrade.PLAN).exists())
+
+    def test_writer_change_after_lock_is_not_silent_registered_restart(self):
+        from tools import deployment_guard as guard
+
+        self.preview()
+        self.switch()
+        before = upgrade._active(self.shared)
+        expected = guard.writer_key((before["pid"], self.version, os.geteuid()))
+        with self.assertRaisesRegex(ValueError, "写入者"):
+            upgrade.preflight(self.version, self.shared, expected_writer=expected)
+        self.assertEqual(before, upgrade._active(self.shared))
+        self.assertIsNone(upgrade._prepared(self.version, self.shared))
+
+    def test_failed_other_version_revokes_unstarted_candidate(self):
+        old = self.parent / "old"
+        release(old, OLD)
+        self.process.return_value = (10, old, upgrade._env(old))
+        self.preview()
+        other = self.parent / "other"
+        release(other, "a" * 40)
+        with patch.object(review, "_target", side_effect=ValueError("经验核验失败")):
+            with self.assertRaisesRegex(ValueError, "经验核验失败"):
+                upgrade.preflight(other, self.shared)
+        self.assertEqual(read(self.shared / upgrade.STATE, upgrade.READY)["status"], "checking")
+        self.process.return_value = None
+        with self.assertRaisesRegex(ValueError, "完整预检许可"):
+            self.switch()
+        self.assertFalse(self.cfg.exists())
+
+    def test_busy_instance_lock_does_not_cancel_other_version(self):
+        from tools import deployment_guard as guard
+
+        self.preview()
+        other = self.parent / "other"
+        release(other, "a" * 40)
+        before = upgrade._prepared(self.version, self.shared)
+        with guard.locked(self.shared / ".aitc-start.lock"), patch.object(guard.subprocess, "run") as run:
+            with self.assertRaises(BlockingIOError):
+                guard.launch("preflight", other)
+            run.assert_not_called()
+        self.assertEqual(upgrade._prepared(self.version, self.shared), before)
+
+    def test_other_version_env_failure_revokes_prior_candidate(self):
+        from tools import deployment_guard as guard
+
+        self.preview()
+        other = self.parent / "other"
+        release(other, "a" * 40)
+        with patch.object(guard, "check", return_value=None), patch.object(
+                guard.subprocess, "run", side_effect=subprocess.CalledProcessError(1, "ensure")):
+            with self.assertRaises(subprocess.CalledProcessError):
+                guard.launch("preflight", other)
+        self.assertIsNone(upgrade._prepared(self.version, self.shared))
+
+    def test_live_experience_override_does_not_match_current(self):
+        old = self.parent / "old"
+        release(old, OLD)
+        env = dict(upgrade._env(old), AITC_EXPERIENCE_RUNTIME_TABLE="unrelated/table.json")
+        self.process.return_value = (10, old, env)
+        with self.assertRaisesRegex(ValueError, "实际经验路径"):
+            self.preview()
+        self.assertFalse((self.version / upgrade.PLAN).exists())
+
+    def test_candidate_experience_requires_all_writer_paths(self):
+        old = self.parent / "old"
+        release(old, OLD)
+        work = self.shared / "experience_reviews/E2"
+        pool = work / "candidate"
+        write(work, "review.json", {})
+        write(pool, review.MANIFEST, {})
+        (self.shared / review.ACTIVE).write_text("E2")
+        env = {key: str(path) for key, path in review._paths(pool).items()}
+        del env["AITC_FLOW_ALLOCATOR_SHADOW_TABLE"]
+        self.process.return_value = (10, old, dict(upgrade._env(old), **env))
+        with self.assertRaisesRegex(ValueError, "AITC_FLOW_ALLOCATOR_SHADOW_TABLE"):
+            self.preview()
+        self.assertFalse(self.cfg.exists())
+
+    def test_replacing_shared_config_tree_is_not_hot_update(self):
+        self.preview()
+        self.switch()
+        self.preview()
+        prior = self.shared / "kept"
+        self.cfg.rename(prior)
+        shutil.copytree(prior, self.cfg)
+        with self.assertRaisesRegex(ValueError, "配置来源目录"):
+            self.switch()
+        self.assertEqual(read(self.cfg, ROAD), read(prior, ROAD))
+
+    def test_selected_pool_identity_survives_name_reuse(self):
+        old = self.parent / "old"
+        release(old, OLD)
+        self.process.return_value = (10, old, upgrade._env(old))
+        pool = self.shared / "experience_reviews/E2/candidate"
+        pool.mkdir(parents=True)
+        with patch.object(review, "_target", return_value=pool):
+            self.preview()
+            self.process.return_value = None
+            pool.rename(pool.with_name("original"))
+            pool.mkdir()
+            with self.assertRaisesRegex(ValueError, "经验选择"):
+                self.switch()
+        self.assertFalse(self.cfg.exists())
+
+    def test_change_to_effective_config_path_after_preview_is_blocked(self):
+        self.preview()
+        with patch.dict(os.environ, {"AITC_ROAD_INFO_PATH": str(self.version / ROAD)}):
+            with self.assertRaisesRegex(ValueError, "AITC_ROAD_INFO_PATH"):
+                self.switch()
+        self.assertFalse(self.cfg.exists())
+
+    def test_active_restart_ignores_missing_previous_after_commit(self):
+        old = self.parent / "old"
+        release(old, OLD)
+        self.process.return_value = (10, old, upgrade._env(old))
+        self.preview()
+        self.process.return_value = None
+        self.switch()
+        old.rename(self.parent / "preserved")
+        (self.version / upgrade.PLAN).unlink()
+        write(self.cfg, ROAD, {"current": {}})
+        self.switch()
+        self.assertEqual(read(self.cfg, ROAD), {"current": {}})
 
     def test_selected_candidate_hash_follows_actual_config(self):
         self.preview()

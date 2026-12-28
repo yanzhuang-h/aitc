@@ -181,3 +181,20 @@ class ReleaseCommandTests(TestCase):
             self.assertIsNone(guard._server_script(argv))
         self.assertEqual(guard._server_script([b"-I", b"-X", b"utf8", name]), Path("Server_AITC.py"))
         self.assertEqual(guard._server_script([b"/tmp/old/Server_AITC.py"]), Path("/tmp/old/Server_AITC.py"))
+
+    def test_only_same_instance_run_log_may_have_a_second_name(self):
+        segment = self.root.parent / "shared/server_logs" / ("a" * 32)
+        segment.mkdir(parents=True)
+        log = segment / "server.log"
+        log.write_bytes(b"historical")
+        alias = self.root / "server.log"
+        os.link(log, alias)
+        guard.check(self.root)
+        other = self.root / "unrelated"
+        os.link(log, other)
+        with self.assertRaisesRegex(ValueError, "链接"):
+            guard.check(self.root)
+        log.unlink()
+        with self.assertRaisesRegex(ValueError, "链接"):
+            guard.check(self.root)
+        self.assertEqual(alias.read_bytes(), b"historical")

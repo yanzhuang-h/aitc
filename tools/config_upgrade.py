@@ -238,10 +238,21 @@ def _source(version, shared):
         pid, origin, root, env = None, version, dest if pure else version, {}
     if pure and root != dest:
         raise ValueError("纯平台实例禁止继承旧布局")
+    from tools import experience_review as review
+    pool = review._source(shared)
+    if active and active.get("experience_root") != str(pool):
+        raise ValueError("在用经验标记与最近活动版本不一致")
+    if live:
+        # 1221 与当前启动器均在切到候选池时显式传入这五个路径。
+        for key, expected in review._paths(pool).items():
+            value = env.get(key, "").strip()
+            if (not value and pool != shared) or (value and config_store.checked_path(origin / value, key) != expected):
+                raise ValueError(f"写入者实际经验路径与在用池不一致：{key}")
     namespace = env.get("NACOS_CONTROLLER_NAMESPACE", _env(origin).get("NACOS_CONTROLLER_NAMESPACE", ""))
     return dict(pid=pid, directory=origin.name, release=_release(origin),
                 controller_scope=_scope(namespace),
-                source=str(root), overrides=_overrides(origin, root, env))
+                source=str(root), source_identity=_identity(root), live_pool=_identity(pool),
+                overrides=_overrides(origin, root, env))
 
 
 def _scope(value):
@@ -287,8 +298,131 @@ def _platform_guard(version, shared):
         config_store.validate_platform_paths(shared, {**_env(version), **os.environ}, cwd=version)
 
 
-def preflight(version, shared):
+READY = "ready.json"
+
+
+def _identity(directory):
+    if directory.resolve() != directory or not directory.is_dir():
+        raise ValueError("预检身份目录缺失或含链接")
+    meta = directory.stat()
+    return [str(directory), meta.st_dev, meta.st_ino, meta.st_uid]
+
+
+def _binding(version, shared, origin):
+    key = "NACOS_CONTROLLER_NAMESPACE"
+    return dict(uid=os.geteuid(), instance=_identity(shared), version=_identity(version),
+                origin=_identity(origin), scope=_scope(os.environ.get(key, _env(version).get(key, ""))))
+
+
+def _journal(shared):
+    path = shared / STATE / "handover.json"
+    return _read(path) if path.exists() or path.is_symlink() else None
+
+
+def _committed(event, active):
+    if not active or event.get("status") != "listening":
+        return False
+    if "commit" in event:
+        return event["commit"] == active
+    # 旧版按这六项登记活动记录。仅 listening 并不证明最后一步已经成功。
+    keys = ("directory", "release", "pid", "at", "snapshot", "experience_root")
+    return all(key in active and event.get(key) == active[key] for key in keys)
+
+
+def _recovering(shared, plan):
+    event = _journal(shared)
+    return (event is not None and not _committed(event, _active(shared))
+            and bool(plan.get("permit_id")) and event.get("permit_id") == plan["permit_id"]
+            and event.get("permit") == plan)
+
+
+def _prepared(version, shared):
+    """同一版本最近一次部署，且由本实例写入的完整预检回执。"""
+    from tools.deployment_guard import ATTEMPT, check_node
+
+    try:
+        for path in (version / PLAN, version / ATTEMPT, shared / STATE / READY):
+            check_node(path, directory=False, optional=True, writable=False)
+        raw = _regular(version / PLAN).read_bytes()
+        ready = _read(shared / STATE / READY)
+        ticket = _regular(version / ATTEMPT).read_text()
+    except FileNotFoundError:
+        return None
+    if (ready.get("permit_id") != ticket or ready.get("sha256") != hashlib.sha256(raw).hexdigest()):
+        return None
+    plan = json.loads(raw)
+    if not ticket or plan.get("permit_id") != ticket:
+        raise ValueError("预检许可与部署批次不一致")
+    return plan
+
+
+def _restart(version, shared, active, event):
+    """只从已登记的活动版本和当前共享配置重启，不能用候选目录模板补回删项。"""
+    dest = shared / "config"
+    last = event.get("permit") if event else None
+    binding = _binding(version, shared, version)
+    if last:
+        expected = dict(last["binding"], origin=last["binding"]["version"])
+        if binding != expected:
+            raise ValueError("活动实例、版本、运行账户或命名空间变化，禁止直接重启")
+    config_id = _identity(dest)
+    pool_id = _identity(Path(active["experience_root"]))
+    if event and event.get("installed_identity", config_id) != config_id:
+        raise ValueError("活动配置目录身份变化，禁止直接重启")
+    if last and last["selected_identity"] != pool_id:
+        raise ValueError("活动经验目录身份变化，禁止直接重启")
+    files = event["files"] if event else _inventory(dest)
+    return dict(pid=None, source=str(dest), directory=version.name, release=active["release"],
+                overrides={}, active=active, before=files, target=files, backup=str(dest),
+                controller_scope=binding["scope"], binding=binding, release_target=active["release"],
+                source_identity=config_id, live_pool=pool_id, selected_identity=pool_id,
+                permit_id=os.urandom(16).hex(), selected_pool=active["experience_root"], restart=True)
+
+
+def start_plan(version, shared):
+    """持启动锁。交接中断优先，未交接候选仅认完整许可，已登记版本可独立重启。"""
+    active, event = _active(shared), _journal(shared)
+    if event is not None and not _committed(event, active):
+        plan = event.get("permit")
+        if not plan or not _recovering(shared, plan) or event.get("directory") != version.name:
+            raise ValueError("存在未完成交接，请核实原交接版本和唯一写入者，禁止覆盖")
+    else:
+        plan = _prepared(version, shared)
+        if not plan or plan["active"] != active:
+            if not active or active["directory"] != version.name or active["release"] != _release(version):
+                raise ValueError("没有本轮完整预检许可，禁止手建、复制计划。请核查实际写入者与交接状态")
+            plan = _restart(version, shared, active, event)
+    origin = version.parent / plan["directory"]
+    if (plan["active"] != active or plan["release_target"] != _release(version)
+            or origin.parent != version.parent or _release(origin) != plan["release"]):
+        raise ValueError("活动版本、候选版本或预检来源已变，禁止切换")
+    _check_scope(version, plan)
+    if plan["binding"] != _binding(version, shared, origin):
+        raise ValueError("预检实例、版本目录、运行账户或命名空间不一致")
+    cfg = shared / "config"
+    if _root(version, os.environ, shared) != cfg:
+        raise ValueError("启动配置路径与预检不一致")
+    _overrides(version, cfg, os.environ)
+    if plan["source_identity"] != _identity(Path(plan["source"])):
+        raise ValueError("配置来源目录身份变化，禁止切换")
+    if not plan.get("restart"):
+        backup = Path(plan["backup"])
+        if backup.parent != shared / STATE or _inventory(backup) != plan["before"]:
+            raise ValueError("预检副本变更，禁止切换")
+    return plan
+
+
+def preflight(version, shared, *, expected_writer=None):
+    from tools import deployment_guard, experience_review as review
+
     state = _state(shared)
+    # 直接调用预检也需撤销旧许可。环境准备入口另在创建虚拟环境前撤销一次。
+    ticket = deployment_guard.begin_preflight(version)
+    deployment_guard.check_node(state / READY, directory=False, optional=True)
+    _save(state / READY, {"status": "checking", "permit_id": ticket})
+    active, event = _active(shared), _journal(shared)
+    if event is not None and not _committed(event, active):
+        raise ValueError("存在未完成交接，请核实原交接版本和唯一写入者，禁止重新预检")
     cfg = shared / "config"
     if _root(version, os.environ, shared) != cfg:
         raise ValueError("目标版本配置路径与本实例不一致")
@@ -298,6 +432,10 @@ def preflight(version, shared):
     _check_scope(version, source)
     root = Path(source["source"])
     origin = version.parent / source["directory"]
+    writer = (source["pid"], origin, os.geteuid()) if source["pid"] else None
+    if expected_writer is not None and expected_writer != deployment_guard.writer_key(writer):
+        raise ValueError("配置预检时写入者与启动锁内不一致")
+    binding, release = _binding(version, shared, origin), _release(version)
     launcher = shared / "export_daily.sh"
     if launcher.is_symlink() or (launcher.exists() and _regular(launcher).read_bytes() != _LAUNCHER):
         raise ValueError("固定导出入口已有其他内容，已保留")
@@ -318,10 +456,25 @@ def preflight(version, shared):
     if root != cfg and target is not None and target != files:
         if not (origin / COMPAT).exists() or _read(origin / COMPAT)["base"] != target:
             raise ValueError(f"源和共享目标冲突：{sorted(_changes(target, files))}")
+    selected = review._target(version, shared, config_root=stage)
+    if (_source(version, shared) != source or _active(shared) != active or _journal(shared) != event
+            or _binding(version, shared, origin) != binding or _release(version) != release
+            or _inventory(stage) != files or _regular(version / deployment_guard.ATTEMPT).read_text() != ticket):
+        raise ValueError("预检期间实例、版本、写入者或副本变化，禁止切换")
     plan = dict(**source, target=target, before=files, backup=str(stage), prepared_at=_now(),
-                release_target=_release(version), active=_active(shared))
+                release_target=release, active=active, binding=binding, permit_id=ticket,
+                selected_pool=str(selected), selected_identity=_identity(selected))
+    # 候选单独存在不生效。最后原子写入本实例唯一回执，跨版本、跨实例复制计划均无效。
     _save(version / PLAN, plan)
-    print(f"配置预检 {root} → {cfg}，{len(files)} 项，副本 {stage}，指纹 {version / PLAN}")
+    raw = _regular(version / PLAN).read_bytes()
+    if json.loads(raw) != plan:
+        raise ValueError("预检计划落盘复核失败")
+    try:
+        _save(state / READY, {"permit_id": ticket, "sha256": hashlib.sha256(raw).hexdigest()})
+    except OSError:
+        # replace 之后目录同步也可能失败，不能让这次报错变成许可。
+        deployment_guard.begin_preflight(version)
+        raise
     return stage
 
 
@@ -350,19 +503,14 @@ def handover(version, shared):
     """仅在原启动互斥锁内、两端口预检通过后调用。停旧后的源目录才是最终修订。"""
     if running(version.parent):
         raise ValueError("仍有在用服务，禁止启动第二个写入进程")
-    plan = _read(version / PLAN)
-    _check_scope(version, plan)
+    plan = start_plan(version, shared)
     _platform_guard(version, shared)
     _bound_interrupted_runs(shared)
     state = _state(shared)
     active = _active(shared)
     dest = shared / "config"
-    if plan["release_target"] != _release(version):
-        raise ValueError("待启动版本已变，请重新部署预检")
     if plan["active"] != active:
-        if not active or active["directory"] != version.name or active["release"] != _release(version):
-            raise ValueError("活动版本已变，请重新部署预检")
-        plan.update(source=str(dest), directory=version.name, overrides={}, release=_release(version))
+        raise ValueError("活动版本已变，禁止切换")
     root = Path(plan["source"])
     origin = version.parent / plan["directory"]
     if (state / "legacy.json").exists():
@@ -381,6 +529,12 @@ def handover(version, shared):
     if files.get(config_store.INSTANCE) != plan["before"].get(config_store.INSTANCE):
         raise ValueError("预检后实例标识变更")
     _verify_base(stage, version)
+    from tools import experience_review as review
+    if _identity(review._source(shared)) != plan["live_pool"]:
+        raise ValueError("经验选择与预检前的在用池不一致，禁止切换")
+    selected = review._target(version, shared, config_root=stage)
+    if str(selected) != plan["selected_pool"] or _identity(selected) != plan["selected_identity"]:
+        raise ValueError("经验选择与预检或活动版本不一致，禁止切换")
     changes = _changes(plan["before"], files)
     journal = state / "handover.json"
     previous = _read(journal) if journal.exists() else {}
@@ -388,6 +542,7 @@ def handover(version, shared):
         raise ValueError("禁止替换配置链接")
     target = _inventory(dest) if dest.exists() else None
     event = dict(directory=version.name, release=_release(version), backup=plan["backup"],
+                 permit_id=plan["permit_id"], permit=plan,
                  source=str(root), stage=str(stage), files=files, changes=changes, started_at=_now())
     if root != dest and target != files:
         recovering = (previous.get("status") == "prepared" and previous.get("files") == files
@@ -403,6 +558,7 @@ def handover(version, shared):
         stage.rename(dest)
     if _inventory(dest) != files:
         raise ValueError("切换复核失败，保留所有来源和副本")
+    event["installed_identity"] = _identity(dest)
     source = "install" if root == version and not active and not plan["pid"] else "upgrade:handover"
     event["snapshot"] = config_store.snapshot(dest, shared, source, deleted=plan["before"].keys() - files.keys())
     _save(journal, dict(event, status="starting"))

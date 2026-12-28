@@ -62,6 +62,27 @@ def inspect_writer(parent):
     return matches[0] if matches else None
 
 
+def _segment_alias(path, info):
+    """仅 run_history._Segment 的同实例双链接允许作为版本日志。"""
+    if path.name != "server.log" or info.st_nlink != 2:
+        return False
+    segments = path.parent.parent / "shared/server_logs"
+    check_node(segments)
+    for segment in segments.iterdir():
+        if len(segment.name) != 32 or any(c not in "0123456789abcdef" for c in segment.name):
+            continue
+        if not stat.S_ISDIR(segment.lstat().st_mode):
+            continue
+        try:
+            peer = (segment / "server.log").lstat()
+        except FileNotFoundError:
+            continue
+        if os.path.samestat(info, peer):
+            check_node(segment)
+            return os.path.samestat(path.lstat(), peer)
+    return False
+
+
 def check_node(path, *, directory=True, optional=False, writable=True):
     try:
         info = path.lstat()
@@ -69,7 +90,8 @@ def check_node(path, *, directory=True, optional=False, writable=True):
         if optional:
             return
         raise
-    kind_ok = stat.S_ISDIR(info.st_mode) if directory else stat.S_ISREG(info.st_mode) and info.st_nlink == 1
+    kind_ok = stat.S_ISDIR(info.st_mode) if directory else (
+        stat.S_ISREG(info.st_mode) and (info.st_nlink == 1 or _segment_alias(path, info)))
     if not kind_ok:
         raise ValueError(f"{path.name} 类型异常，禁止链接")
     if info.st_mode & 0o022:
@@ -236,14 +258,71 @@ def locked(path):
         os.close(fd)
 
 
-def launch(action, version):
+ATTEMPT = ".aitc-deploy-attempt"
+
+
+def begin_preflight(version):
+    """已核实身份并持有版本锁。环境准备失败也不得沿用上轮许可。"""
+    path = version / ATTEMPT
+    check_node(path, directory=False, optional=True)
+    # 先撤销本版本的旧票据。磁盘满时不能依赖成功创建新临时文件来使旧票据失效。
+    path.unlink(missing_ok=True)
+    _sync_directory(version)
+    ticket = os.urandom(16).hex()
+    _write_ticket(path, ticket)
+    return ticket
+
+
+def _write_ticket(path, ticket):
+    from tempfile import NamedTemporaryFile
+
+    version = path.parent
+    with NamedTemporaryFile("w", dir=version, delete=False) as tmp:
+        try:
+            tmp.write(ticket)
+            tmp.flush()
+            os.fsync(tmp.fileno())
+            os.replace(tmp.name, path)
+        finally:
+            Path(tmp.name).unlink(missing_ok=True)
+    _sync_directory(version)
+
+
+def _sync_directory(version):
+    fd = os.open(version, os.O_DIRECTORY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def writer_key(writer):
+    # 来自持锁的实际观测，仅用于发现变化，不能据此授权或指定运行账户。
+    return f"{writer[0]}:{writer[2]}:{writer[1].name}" if writer else "idle"
+
+
+def launch(action, version, *, writer=None):
+    env = os.environ.copy()
+    if action == "preflight":
+        import json
+        ticket = begin_preflight(version)
+        shared = version.parent / "shared"
+        ready = shared / ".aitc-upgrade/ready.json"
+        # 仅撤销本实例已有的切换许可。抢锁失败、身份拒绝不得改变另一版本的记录。
+        if ready.exists() or ready.is_symlink():
+            with locked(shared / ".aitc-start.lock"):
+                if check(version) != writer:
+                    raise ValueError("环境准备前写入者发生变化")
+                check_node(ready, directory=False)
+                _write_ticket(ready, json.dumps({"status": "checking", "permit_id": ticket}))
+        env["_AITC_PREFLIGHT_WRITER"] = writer_key(writer)
     root = str(version.parent / "shared/config")
     if os.environ.get("AITC_CONFIG_ROOT") not in (None, "", root):
         raise ValueError("AITC_CONFIG_ROOT 与实例目录不一致")
     if action == "preflight":
-        # P3: begin
         subprocess.run(["/bin/bash", "tools/update_env.sh", "--ensure"], check=True)
-        check(version)
+        if check(version) != writer:
+            raise ValueError("环境准备期间写入者发生变化")
     elif action == "start":
         marker = version / ".venv/.aitc-release"
         if marker.is_symlink() or not marker.is_file() or marker.read_text().rstrip("\n") != str(version):
@@ -251,7 +330,7 @@ def launch(action, version):
     else:
         raise ValueError("未知部署操作")
     subprocess.run([".venv/bin/python", "-I", "-B", "tools/experience_review.py", action],
-                   env=dict(os.environ, AITC_CONFIG_ROOT=root), check=True)
+                   env=dict(env, AITC_CONFIG_ROOT=root), check=True)
 
 
 def main(action):
@@ -271,7 +350,7 @@ def main(action):
         with locked(version / ".aitc-maintenance.lock"):
             if writer != check(version):
                 raise ValueError("服务身份发生变化")
-            launch(action, version)
+            launch(action, version, writer=writer)
     except (OSError, ValueError, subprocess.CalledProcessError) as exc:
         reason = str(exc) if isinstance(exc, ValueError) else "请检查锁、环境、目录权限及上方错误"
         try:
