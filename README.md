@@ -1,12 +1,12 @@
 # AITC：交通信号配时算法系统
 
-[当前架构与目录](docs/v2_current_architecture.md#第-8-阶段目录与入口) · [总控只读调查与人工确认](docs/ops_investigation.md) 说明自然语言规划、确认接口和本机接入测试机 Qwen 的步骤。
+[当前架构与目录](docs/v2_current_architecture.md#第-9-阶段目录与入口) · [总控只读调查与人工确认](docs/ops_investigation.md) 说明自然语言规划、确认接口和本机接入测试机 Qwen 的步骤。
 
 AITC 接收视频、雷达等交通数据，通过经验、时刻表和规则生成路口配时。周期任务使用固定控制策略生成候选，
 在全局协调后通过确定性安全校验，再写入结果仓库并由 TCP 服务发送。每轮日志记录输入、候选、最终方案和安全校验。
 
 HTTP Agent 与 MCP 工具服务各有入口。HTTP Agent 可以使用 Qwen 或 DeepSeek，周期配时直接调用固定策略。
-整包与开发环境使用 `requirements.txt`。Core、Core 加单口只读适配器、独立 Agent 的依赖和回退见[隔离安装说明](docs/ops_install_modes.md)。
+原整包沿用 `requirements.txt` 和[原部署命令](tools/README.md#单个-zip-上线)。第 9 阶段的[独立安装与回切](docs/ops_install_modes.md#独立安装与回切)仅用于隔离演练。Core 可单独运行，选装授权桥后独立 Agent 仅能读一个路口的当前结果仓。显式直查无需模型，模型协议替身不能证明真实推理可用。
 
 - [三服务边界、单口只读复核试点与统一评测](docs/ops_services_evaluation.md) · 离线运行 `.venv/bin/python -m tools.ops_eval`
 - [只读调查与人工确认](docs/ops_investigation.md) · 核对跨日截止点、同批证据和缺项

@@ -127,9 +127,9 @@ gh run view --log-failed   # 失败时查看日志
 
 ### 目录迁移的额外检查
 
-对照[入口和兼容清单](v2_current_architecture.md#第-8-阶段目录与入口)。新旧导入需要同一份状态时，在 `test/test_module_name_compatibility.py` 登记并检查两种导入顺序。源码可导入后，还需核对独立安装清单、工作目录无关的资源定位、隔离回放的私有代码和发布清单。对照时各版本从各自目录启动，固定输入、配置、经验、时间和随机种子。发现决策、回送许可、报文内容或顺序变化时保留首个差异，暂停对应迁移。
+对照[入口和兼容清单](v2_current_architecture.md#第-9-阶段目录与入口)。新旧导入需要同一份状态时，在 `test/test_module_name_compatibility.py` 登记并检查两种导入顺序。源码可导入后，还需核对独立安装清单、工作目录无关的资源定位、隔离回放的私有代码和发布清单。对照时各版本从各自目录启动，固定输入、配置、经验、时间和随机种子。发现决策、回送许可、报文内容或顺序变化时保留首个差异，暂停对应迁移。
 
-交付兼容分三处核对。先在 [发布清单](../deployment/release_layout.py) 检查受保护目录、根模块、六个入口包装、关键导入和资源裁剪，确保同名扩展不会遮蔽入口。再按 [独立安装说明](ops_install_modes.md) 核对清单与收据，用临时根试装、破坏一个必需资源并切回旧版本。最后核对 [日包比较](../evaluation/core/compare_release_replays.py) 能在裁剪后独立运行，分别从两版的私有副本启动回放。对应回归见 `test_release_workflow`、`test_release_layout`、`test_config_upgrade` 和 `test_replay_day`。源码测试不能替代正式编译包验收。
+交付兼容分三处核对。先在 [发布清单](../deployment/release_layout.py) 检查受保护目录、根模块、六个入口包装、关键导入和资源裁剪，确保同名扩展不会遮蔽入口。再按 [独立安装说明](ops_install_modes.md) 核对清单与收据，用临时根试装、破坏一个必需资源并切回旧版本。最后核对 [日包比较](../evaluation/core/compare_release_replays.py) 能在裁剪后独立运行，分别从两版的私有副本启动回放。对应回归见 `test_release_workflow`、`test_release_layout`、`test_config_upgrade` 和 `test_replay_day`。源码测试不能替代正式编译包验收。涉及跨服务安装或回切时，另查[安装专项](ops_services_evaluation.md#独立安装的跨进程验收)。涉及目录或运行权限时，在隔离目录核对[部署全周期专项](root_move.md#发布前专项)。
 
 ## 六、main 分支保护（核对时未启用）
 

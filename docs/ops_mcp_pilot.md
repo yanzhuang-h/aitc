@@ -2,7 +2,7 @@
 
 ## 既有 stdio 接口
 
-仅支持 `query_latest_plan`。保持现有 MCP 默认工具和 `--diagnostics-only` 行为，不加 CLI 开关、HTTP 参数或网络监听。由已核实身份的宿主绑定一条 stdio 连接和对应主体的查询层、动态授权目录。每次读取目录绕过客户端缓存。资源只提供该主体可查的路口和配置修订，业务参数仍只有 `cross_id`。计划绑定目录摘要，摘要随 MCP 请求元数据传递，只用来检查授权是否已变化。
+受限工厂仅支持 `query_latest_plan`。整包保留原有 MCP 默认工具和 `--diagnostics-only` 行为，不加 CLI 开关、HTTP 参数或网络监听。由已核实身份的宿主绑定一条 stdio 连接和对应主体的查询层、动态授权目录。每次读取目录绕过客户端缓存。资源只提供该主体可查的路口和配置修订，业务参数仍只有 `cross_id`。计划绑定目录摘要，摘要随 MCP 请求元数据传递，只用来检查授权是否已变化。
 
 在持仓的 Core 子进程中，`service` 指向其实际在用的结果仓查询层。`scope_provider()` 每次返回当前身份的 `ReadScope`，`tools` 仅含 `query_latest_plan`，`all_roads=False`。撤权或来源失效时应拒绝查询。读取前后都复核授权，发生变更时抛弃结果。
 
@@ -25,7 +25,8 @@ from agent.ops_mcp import StdioPlanBackend
 with start_blocking_portal() as portal, portal.wrap_async_context_manager(
     Client(params, read_timeout_seconds=10)
 ) as client:
-    agent = AgentHarness(ops_backend=StdioPlanBackend(client, portal))
+    agent = AgentHarness(ops_backend=StdioPlanBackend(client, portal),
+                         ops_plan_only=True, ops_fallback=False)
     reply = agent.handle_query({"intent": "query_latest_plan", "cross_id": "1900001"})
 ```
 
@@ -43,12 +44,14 @@ with start_blocking_portal() as portal, portal.wrap_async_context_manager(
 
 ## 第 5 阶段的回环模式
 
-[安装、启动、退出与回退](ops_install_modes.md)列出四套源码环境。不要同时启动两套 Core。下图只画查询方向。接收、计算、协调、复核、撤回和逐帧发送仍由原应用独立运行。
+带 `plan_scope_provider` 的整包 MCP 入口委托给同一受限工厂。回环服务端在 `core/mcp/bridge.py`，客户端在 `agent/plan_backend.py`。资源读取、工具调用与仓库读取单独计数。
+
+[安装、启动、退出与回退](ops_install_modes.md)列出分服务清单与原整包。不要同时启动两套 Core。下图只画查询方向。接收、计算、协调、复核、撤回和逐帧发送仍由原应用独立运行。
 
 ```mermaid
 flowchart LR
     Staff[已认证的测试客户端] -->|POST| A[独立 PlanService]
-    A -->|自然语言规划| Q[本机 Qwen]
+    A -->|显式启用自然语言规划| Q[本机推理 API 或隔离替身]
     A --> H[AgentHarness 和 OpsAgent]
     H -->|显式直查或计划确认| C[PlanBackend]
     C -->|回环 Streamable HTTP| B[Core 的 PlanBridge]
@@ -59,7 +62,7 @@ flowchart LR
 
 - 默认入口不增加监听。试点宿主只绑定 127.0.0.1，主机应隔离并受信。每个 Core 随机令牌绑定一份只读授权，登录凭据单独生成。Agent CLI 仅绑定一个登录身份，宿主可注入多个独立后端。内存授权不能跨重启恢复。没有公网认证、跨机 TLS、统一账号或通用 MCP 发现。
 - Agent 的 SQLite 只用于本进程的会话和确认。使用新建的私有目录，不能指定业务库。Core 可撤权和重新发放，重新发放更换修订。授权摘要不能代替凭据。批次切换不改变授权，确认后读取当时的最新帧。
-- 明确直查只接收 `{"intent":"query_latest_plan","cross_id":"1700452"}`。自然语言需给独立 Agent 加 `--qwen`，从进程环境注入本机模型密钥。已验组合使用 `AITC_OPS_PLAN_FORMAT=json_schema`、Qwen3-8B、18093、关闭 thinking、禁用备用模型。测试客户端发送 `{"request_text":"1700452 最近一次生成的配时是什么？请查当前结果仓。"}`。检查返回的 `data.plan.steps` 只有目标路口和工具。用户同意后，用相同登录凭据向原地址提交以下对象。值来自本轮响应，不能由模型提供。
+- 明确直查只接收 `{"intent":"query_latest_plan","cross_id":"1700452"}`。自然语言需给独立 Agent 加 `--qwen`，从进程环境注入本机模型密钥。第 5 阶段历史示例使用 `AITC_OPS_PLAN_FORMAT=json_schema`、Qwen3-8B、18093、关闭 thinking、禁用备用模型。测试客户端发送 `{"request_text":"1700452 最近一次生成的配时是什么？请查当前结果仓。"}`。检查返回的 `data.plan.steps` 只有目标路口和工具。用户同意后，用相同登录凭据向原地址提交以下对象。值来自本轮响应，不能由模型提供。
 
 ```python
 memory = response["meta"]["memory"]
