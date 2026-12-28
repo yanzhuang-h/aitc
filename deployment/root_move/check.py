@@ -11,6 +11,8 @@ from pathlib import Path
 import stat
 import subprocess
 
+from . import materials
+
 
 _PROC = Path("/proc")
 _TASKS = tuple(Path(p) for p in (
@@ -239,9 +241,11 @@ def _runtime(proc, version, env, ports):
         "AITC_EXPERIENCE_POOL_STATE_DIR": pool / "experience_pool",
         "AITC_FLOW_ALLOCATOR_SHADOW_TABLE": pool / "experience_pool/online_experience.json",
     }
-    if version.name == "AITC-V3.0.1228.1":
+    if version.name in (materials.NEXT, materials.FIX):
         paths["AITC_CONFIG_ROOT"] = shared / "config"
     required = {"AITC_DATA_ROOT", "AITC_EXPERIENCE_VERSIONS_DIR"}
+    if version.name == materials.FIX:
+        required.add("AITC_CONFIG_ROOT")
     if pool != shared:
         required.update(k for k in paths if "EXPERIENCE_" in k or k.endswith("SHADOW_TABLE"))
     for key, path in paths.items():

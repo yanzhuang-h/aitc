@@ -34,12 +34,12 @@ def _unique(items):
     return obj
 
 
-def _approval(helper):
+def _approval(helper, site):
     # approval.json 由可信交付系统根据发布记录生成，不接受上传目录中的 .sha256。
     path = helper / "approval.json"
     m.trusted(path, folder=False)
     rows = json.loads(path.read_bytes(), object_pairs_hook=_unique)
-    m.require(isinstance(rows, dict) and rows.keys() == m.COMMITS.keys(), "需要两份已批准发布包")
+    m.require(isinstance(rows, dict) and rows.keys() == site.commits.keys(), "需要两份已批准发布包")
     for row in rows.values():
         m.require(isinstance(row, dict) and row.keys() == {"path", "sha256"} and
                   isinstance(row["sha256"], str) and re.fullmatch("[0-9a-f]{64}", row["sha256"]),
@@ -141,19 +141,19 @@ def prepare(helper):
     m.trusted(site.material.parent)
     m.trusted(site.python, folder=False)
     m.require(not os.path.lexists(site.material), "材料目录已存在，禁止覆盖")
-    rows = _approval(helper)
+    rows = _approval(helper, site)
     with tempfile.TemporaryDirectory(prefix=".import-", dir=site.material.parent) as work:
         stage = Path(work) / "kit"
         stage.mkdir(mode=0o700)
         for name, row in rows.items():
             _copy(row, Path(work) / (name + ".zip"))
         files = {}
-        for name in m.COMMITS:
+        for name in site.commits:
             root = stage / name
             _extract(Path(work) / (name + ".zip"), root)
             files[name] = m.inventory(root)
             extra = {"backfill.sh", "export_experience.sh", "backfill_experience.py"}
-            if name == m.NEXT:
+            if name == site.upgrade:
                 extra.update({"daily_export.py", "daily_sources.py", "daily_logs.py"})
             m.require(all(files[name].get("tools/" + key) for key in extra), "缺少随包工具")
             _offline(root)
