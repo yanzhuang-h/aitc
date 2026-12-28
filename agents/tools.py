@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING, Any, Mapping
 
 from app.core.models import ToolResponse
 from app.core.tool_registry import ToolRegistry
+from contracts import read_scope
 from .observation_contract import FIELDS, register as register_observations
 from .ops_backend import OpsReadBackend, read_handler
 
@@ -21,25 +22,8 @@ class DataQueryTools:
     SUMMARY = "summary"
     FULL = "full"
 
-    ROUND_PARAMS = {
-        "type": "object",
-        "additionalProperties": False,
-        "properties": {
-            "cross_id": FIELDS["cross_id"],
-            "date": {**FIELDS["date"], "description": "YYYY-MM-DD"},
-            "time": {**FIELDS["time"], "description": "北京时间 HH:MM 或 HH:MM:SS"},
-            "batch_id": FIELDS["batch_id"],
-            "platform_greens": {
-                "type": "array", "minItems": 1, "maxItems": 10, "items": {"type": "integer", "minimum": 0},
-            },
-        },
-        "required": ["cross_id", "date", "time"],
-    }
-    ROUND_TOOLS = {
-        "query_round_green_wave": "仅限明确询问绿波或干线协调时核实同批绿波建议，不代表实际执行。",
-        "query_round_send": "按发送时刻读取服务器发往平台的出站报文，列出方案号、各阶段时长（含零秒）及发送日志质量。查询发出的内容到此即可。",
-        "diagnose_round": "按决策时间查配时计算的轮次和批次，列出候选及采纳、回退依据。同一时段有多批时返回批次供选择，可关联同批发送记录。",
-    }
+    ROUND_PARAMS = read_scope.ROUND_PARAMS
+    ROUND_TOOLS = read_scope.ROUND_TOOLS
     _DETAIL = {"type": "string", "enum": [SUMMARY, FULL]}
     _PAGE = {"limit": {"type": "integer", "minimum": 1, "maximum": MAX_LIMIT}, "detail": _DETAIL}
     _TOOL_SCHEMAS = [

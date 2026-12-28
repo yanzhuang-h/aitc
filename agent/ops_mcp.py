@@ -7,18 +7,8 @@ from functools import partial
 from anyio.from_thread import BlockingPortal
 from mcp import Client, StdioServerParameters
 
-from agents.observation_contract import GENERATED
-from agents.ops_backend import ReadScope
-
-
-SCOPE_URI = "aitc://core/read-scope"
-SCOPE_META = "aitc/scope-ref"
-
-
-def plan_scope(scope):
-    if type(scope) is not ReadScope or scope.tools != {GENERATED} or scope.all_roads or len(scope.roads) != 1:
-        raise PermissionError("需要单口结果仓查询授权")
-    return scope
+from contracts.observation import GENERATED
+from contracts.read_scope import ReadScope, SCOPE_META, SCOPE_URI, plan_scope
 
 
 def parse_scope(reply):

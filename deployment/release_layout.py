@@ -143,6 +143,7 @@ CRITICAL_IMPORTS = [
     "core.signal_timing",
     "app.core.tools.signal_timing",
     "contracts.observation",
+    "contracts.read_scope",
     "control",
     "control.policies",
     "control.schemas",
