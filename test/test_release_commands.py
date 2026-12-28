@@ -272,3 +272,39 @@ class ReleaseCommandTests(TestCase):
                     guard.check(self.root)
             record.write_text('{"directory":"version"}')
             guard.check(self.root)
+
+    def test_readonly_diagnosis_lists_conflicts_without_following_links_or_claiming_locks(self):
+        shared = self.root.parent / "shared"
+        (shared / "config_versions").mkdir(parents=True)
+        (shared / "logs_data").mkdir()
+        lock = shared / "config_versions/.lock"
+        lock.write_bytes(b"marker")
+        (shared / "logs_data/flow").symlink_to(self.root, target_is_directory=True)
+        (shared / "daily_exports").mkdir()
+        (shared / "daily_exports").chmod(0o775)
+        args = ["/usr/bin/python3", "-I", "-B", "-S", self.tools / "deployment_guard.py", "inspect"]
+        before = {p: p.lstat().st_ctime_ns for p in self.root.parent.rglob("*")}
+        with lock.open("rb") as stream:
+            fcntl.flock(stream, fcntl.LOCK_EX)
+            found = subprocess.run(args, cwd=self.root, capture_output=True, text=True, timeout=8)
+            self.assertEqual(found.returncode, 1)
+            for text in ("已观察到占锁", "logs_data/flow", "daily_exports", "禁止停旧", "未创建", "GID="):
+                self.assertIn(text, found.stdout)
+        released = subprocess.run(args, cwd=self.root, capture_output=True, text=True, timeout=8)
+        self.assertIn("未见占锁", released.stdout)
+        self.assertNotIn("marker", released.stdout)
+        self.assertEqual(before, {p: p.lstat().st_ctime_ns for p in self.root.parent.rglob("*")})
+
+    def test_only_todays_runtime_log_requires_append_access(self):
+        root = self.root.parent / "shared/logs_data/flow"
+        root.mkdir(parents=True)
+        old = root / "2026-12-23_flow.txt"
+        old.write_bytes(b"preserve")
+        old.chmod(0o444)
+        with patch.object(guard, "_log_day", return_value="2026-12-24"):
+            guard.check(self.root)
+            today = root / "2026-12-24_flow.txt"
+            today.symlink_to(old)
+            with self.assertRaisesRegex(ValueError, "链接"):
+                guard.check(self.root)
+            self.assertEqual(old.read_bytes(), b"preserve")
