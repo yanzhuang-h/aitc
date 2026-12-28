@@ -1,5 +1,5 @@
 {"schema": 1, "seed_sha256": "8c5f081d392b32ad6eea1e8a264f1d7a804590166f925be49f487a1cf3e3f9c0",
- "review": {"ids": ["CTL05"], "reason": "依赖 C2。CTL05.12、13、15、21–22、31。保持 stdio、原全量和诊断入口，单口限制唯一工具，直接计数授权资源而非普通校验。保留原动态资源和逐次核权。", "base": "a9f407da34bf5dcc4661d7aa44c88b1290b3efaa"},
+ "review": {"ids": ["CTL05", "QA04"], "reason": "依赖 C3。CTL05.25–26 与 QA04.10。在用查询服务注入，缺 SDK、冲突和失败卡顿时原业务照常启动，控制异常继续传播。保留旧导出和端口限制。", "base": "4003703211317e470d57a5b4934ae5c07f50a3f0"},
  "scenarios": {
 
   "QA04": {
@@ -13,7 +13,7 @@
       "QA04.11": {"test": "test/test_plan_cli_model.py:HostConfigurationTests.test_valid_ports_reach_memory_in_implementation", "kind": "synthetic"},
       "QA04.12": {"test": "test/test_plan_cli_model.py:HostConfigurationTests.test_defaults_and_remaining_harness_budget", "kind": "synthetic"},
       "QA04.13": {"test": "test/test_plan_cli_model.py:HostConfigurationTests.test_reject_overlapping_service_ports_before_startup", "kind": "synthetic", "count": 4},
-      "QA04.10": {"test": "test/test_layout_compatibility.py:LayoutCompatibilityTests.test_cold_service_imports_from_foreign_cwd", "kind": "synthetic", "count": 4, "subtests": {"core": 1, "binding": 1, "agent": 1, "wire": 1}},
+      "QA04.10": {"test": "test/test_layout_compatibility.py:LayoutCompatibilityTests.test_cold_service_imports_from_foreign_cwd", "kind": "synthetic", "count": 5, "subtests": {"core": 1, "binding": 1, "agent": 1, "wire": 1, "bridge": 1}},
       "QA04.08": {"test": "test/test_evaluation_boundaries.py:EvaluationBoundaryTests.test_offline_summary_and_legacy_imports", "kind": "synthetic"},
       "QA04.09": {"test": "test/test_evaluation_boundaries.py:EvaluationBoundaryTests.test_authorized_monitor_needs_no_evaluation_or_fixtures", "kind": "synthetic"},
       "QA04.06": {"test": "test/test_evaluation_cli.py:EvaluationCliTests.test_commands_without_running_cases", "kind": "synthetic", "count": 4, "subtests": {"ops_eval": 1, "eval_ops_agent": 1, "eval_ops_planning": 1, "ops_eval_ci": 1}},
@@ -459,6 +459,8 @@
     "expected": "Agent、模型、MCP 故障不阻断控制。登记范围与账号查询权限独立，禁止空缓存冒充运行实况。",
     "counterexample": "新口热增叠加查询超时、在途撤权、切批和代理故障。健康控制帧与关闭 Agent 时一致，未授权用户看不到新增口。",
     "required": {
+      "CTL05.25": {"test": "test/test_plan_boot.py:BridgeBootTests.test_cannot_steal_tcp_or_http_port_or_require_mcp", "kind": "synthetic"},
+      "CTL05.26": {"test": "test/test_plan_boot.py:BridgeBootTests.test_optional_adapter_failure_never_changes_serving_or_hides_core_error", "kind": "synthetic", "count": 3, "subtests": {"missing_sdk": 1, "failed": 1, "held": 1}},
       "CTL05.21": {"test": "test/test_plan_server_boundary.py:PlanServerBoundaryTests.test_selects_single_tool_without_full_assembly", "kind": "synthetic", "count": 2, "subtests": {"old": 1, "core": 1}},
       "CTL05.22": {"test": "test/test_plan_server_boundary.py:PlanServerBoundaryTests.test_only_valid_scope_reaches_host_handler", "kind": "synthetic", "count": 8, "subtests": {"unknown": 1, "extra": 1, "road": 1, "all": 1, "many": 1, "renewed": 1, "during": 1, "valid": 1}},
       "CTL05.31": {"test": "test/test_plan_bridge.py:LivePlanTests.test_only_the_confirming_login_reads_the_batch_current_at_confirmation", "kind": "isolated_tcp"},

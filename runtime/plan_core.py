@@ -15,9 +15,9 @@ def start_read_bridge(app, *, port, road, name=None):
             # 业务监听可能尚未 bind；不能让旁路先占业务端口。
             if port in (app.tcp_server.port, app.http_server.port) or not port:
                 raise ValueError("试点需要独立的回环端口")
-            from agents.observation_queries import GENERATED
-            from agents.ops_backend import ReadScope
-            from agents.plan_bridge import PlanBridge
+            from contracts.observation import GENERATED
+            from contracts.read_scope import ReadScope
+            from core.mcp.bridge import PlanBridge
 
             scope = ReadScope("live-core", "v1", {road: name or road}, {GENERATED})
             token = os.environ["AITC_CORE_READ_KEY"]

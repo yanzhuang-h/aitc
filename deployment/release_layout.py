@@ -98,6 +98,7 @@ RUNTIME_MARKDOWN = {
 CRITICAL_IMPORTS = [
     "core.mcp.plans",
     "core.mcp.plan_server",
+    "core.mcp.bridge",
     "core.queries.plans",
     "core.queries.diagnostics",
     "agent.ops_backend",
