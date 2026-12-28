@@ -79,17 +79,21 @@ class QwenSmokeTests(TestCase):
 
         with TemporaryDirectory() as tmp:
             root = Path(tmp)
-            for folder in ("infra/model/qwen", "qwen"):
+            for folder in ("infra/model/qwen", "qwen", "model/qwen"):
                 for name in ("main.py", "Qwen3-0.6B/weights.bin", ".cache/asset", "params.safetensors"):
                     path = root / folder / name
                     path.parent.mkdir(parents=True, exist_ok=True)
                     path.touch()
-            (root / "qwen/__init__.py").touch()
+            for name in ("qwen/__init__.py", "model/__init__.py", "model/qwen/__init__.py",
+                         "model/payload.py", "model/.env", "model/tokenizer.json"):
+                (root / name).touch()
             release.prune(root)
             self.assertEqual({p.relative_to(root).as_posix() for p in root.rglob("*") if p.is_file()},
-                             {"qwen/__init__.py", "infra/model/qwen/main.py", "qwen/main.py"})
+                             {"qwen/__init__.py", "infra/model/qwen/main.py", "qwen/main.py",
+                              "model/__init__.py", "model/qwen/__init__.py", "model/qwen/main.py"})
             modules, _ = release.collect_modules(root)
-            self.assertCountEqual(modules, [("infra.model.qwen.main", "infra/model/qwen/main.py"),
+            self.assertCountEqual(modules, [("model.qwen.main", "model/qwen/main.py"),
+                                            ("infra.model.qwen.main", "infra/model/qwen/main.py"),
                                             ("qwen.main", "qwen/main.py")])
 
 

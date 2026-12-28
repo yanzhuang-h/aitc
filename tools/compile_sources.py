@@ -4,7 +4,7 @@ from pathlib import Path
 import sys
 
 REQUIRED = ("app", "datahub", "control", "agents", "models", "safety", "runtime", "infra")
-MIGRATING = ("core", "agent", "qwen", "contracts", "evaluation", "deployment")
+MIGRATING = ("core", "agent", "qwen", "model", "contracts", "evaluation", "deployment")
 
 
 def compile_sources(root):

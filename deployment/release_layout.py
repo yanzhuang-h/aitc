@@ -27,6 +27,7 @@ PROTECT_DIRS = [
     "runtime",
     "infra",
     "qwen",
+    "model",
     "legacy",
     "offline_tools/offline_trainer",
 ]

@@ -1,5 +1,5 @@
 {"schema": 1, "seed_sha256": "8c5f081d392b32ad6eea1e8a264f1d7a804590166f925be49f487a1cf3e3f9c0",
- "review": {"ids": ["IN01", "QA04"], "reason": "核对预测脚本调用的同一时间窗实现，十分钟边界、跨年和历史同型日，旧入口及双向导入。", "base": "bc2ca0cd936d45bfdc413a9e5a4de847ee34daea"},
+ "review": {"ids": ["QA03", "OPS01"], "reason": "首个 model 实现纳入编译与交付文件保护，新增服务目录需逐项核对；客户端旧规则和四套 discover 不变。", "base": "90886afe2a31c4109a9518242f91ce04d4958a65"},
  "scenarios": {
 
   "QA04": {
@@ -717,9 +717,9 @@
     "expected": "复用 CI 四套 discover 的真实执行结果。声明必测项并保存独立期望，记录未发现、跳过、失败、中断和未验证。",
     "counterexample": "关键用例移除、改名未映射、跳过、零样本、必达子场景未到、改测试预期掩盖退化，均应暴露。需新增专门的回归清单自检，当前引用仅为数据反例。",
     "required": {
-      "QA03.17": {"test": "test/test_tongzhou_ci.py:GateTests.test_source_roots_compile_on_first_file", "kind": "synthetic", "count": 6, "subtests": {"core": 1, "agent": 1, "qwen": 1, "contracts": 1, "evaluation": 1, "deployment": 1}},
-      "QA03.18": {"test": "test/test_tongzhou_ci.py:GateTests.test_migration_domains_require_individual_evidence", "kind": "synthetic", "count": 12, "subtests": {"pure": 1, "core": 1, "replay": 1, "legacy": 1, "mixed": 1, "reverse": 1, "http": 1, "alias": 1, "relative": 1, "parent": 1, "contract": 1, "unknown": 1}},
-      "QA03.19": {"test": "test/test_tongzhou_ci.py:GateTests.test_migration_roots_have_no_path_exemption", "kind": "synthetic", "count": 6, "subtests": {"core": 1, "agent": 1, "qwen": 1, "contracts": 1, "evaluation": 1, "deployment": 1}},
+      "QA03.17": {"test": "test/test_tongzhou_ci.py:GateTests.test_source_roots_compile_on_first_file", "kind": "synthetic", "count": 7, "subtests": {"core": 1, "agent": 1, "qwen": 1, "contracts": 1, "evaluation": 1, "deployment": 1, "model": 1}},
+      "QA03.18": {"test": "test/test_tongzhou_ci.py:GateTests.test_migration_domains_require_individual_evidence", "kind": "synthetic", "count": 21, "subtests": {"pure": 1, "core": 1, "replay": 1, "legacy": 1, "mixed": 1, "reverse": 1, "http": 1, "alias": 1, "relative": 1, "parent": 1, "contract": 1, "unknown": 1, "qwen_smoke": 1, "model_smoke": 1, "model_client": 1, "model_http": 1, "model_relative": 1, "model_control": 1, "qwen_control": 1, "client_control": 1, "model_unknown": 1}},
+      "QA03.19": {"test": "test/test_tongzhou_ci.py:GateTests.test_migration_roots_have_no_path_exemption", "kind": "synthetic", "count": 7, "subtests": {"core": 1, "agent": 1, "qwen": 1, "contracts": 1, "evaluation": 1, "deployment": 1, "model": 1}},
       "QA03.20": {"test": "test/test_tongzhou_ci.py:GateTests.test_import_drift_and_direct_control_in_mixed_file", "kind": "synthetic"},
       "QA03.16": {"test": "test/test_tongzhou_ci.py:GateTests.test_discovery_prefix_skip_and_fixture_review", "kind": "synthetic"},
       "QA03.11": {"test": "test/test_tongzhou_ci.py:GateTests.test_one_new_link_cannot_hide_second_control_change", "kind": "synthetic", "count": 2, "subtests": {"new": 1, "changed": 1}},
