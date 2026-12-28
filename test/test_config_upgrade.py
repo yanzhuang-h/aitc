@@ -391,6 +391,47 @@ class UpgradeTests(TestCase):
         self.assertEqual(read(self.cfg, ROAD), {"confirmed": {}})
         self.assertFalse((self.shared / "config_versions/pending.json").exists())
 
+    def test_daily_launcher_upgrades_only_known_bytes_and_undo_restores_them(self):
+        (self.version / "tools/export_daily.sh").write_text("exit 0")
+        path = self.shared / "export_daily.sh"
+        old = getattr(upgrade, "_LEGACY_LAUNCHER", upgrade._LAUNCHER)
+        self.assertEqual(upgrade.hashlib.sha256(old).hexdigest(), "02d620eb843bc7a295b63b41f849f7380938b3c4bedabb1089e173b6026ffc69")
+        path.write_bytes(old)
+        self.preview()
+        self.assertEqual(path.read_bytes(), old)
+        event = upgrade.handover(self.version, self.shared)
+        save = upgrade._save
+
+        def reject_active(target, content):
+            if target == self.shared / upgrade.STATE / upgrade.ACTIVE:
+                raise OSError("active failed")
+            save(target, content)
+
+        with patch.object(upgrade, "_save", side_effect=reject_active), self.assertRaises(OSError):
+            upgrade.finish(self.version, self.shared, event, 123, self.shared)
+        self.assertNotEqual(path.read_bytes(), old)
+        upgrade._undo_uncommitted(self.shared, event)
+        self.assertEqual(path.read_bytes(), old)
+        self.switch()
+        self.assertEqual(path.read_bytes(), upgrade._LAUNCHER)
+        self.assertEqual(upgrade._active(self.shared)["service_uid"], os.geteuid())
+
+    def test_unknown_daily_launcher_kept_before_and_after_preflight(self):
+        (self.version / "tools/export_daily.sh").write_text("exit 0")
+        path = self.shared / "export_daily.sh"
+        path.write_bytes(b"unmanaged")
+        with self.assertRaisesRegex(ValueError, "入口"):
+            self.preview()
+        self.assertEqual(path.read_bytes(), b"unmanaged")
+        path.write_bytes(upgrade._LAUNCHER)
+        self.preview()
+        event = upgrade.handover(self.version, self.shared)
+        path.write_bytes(b"changed")
+        with self.assertRaisesRegex(ValueError, "入口"):
+            upgrade.finish(self.version, self.shared, event, 123, self.shared)
+        self.assertEqual(path.read_bytes(), b"changed")
+        self.assertIsNone(upgrade._active(self.shared))
+
     def test_rejected_child_has_no_active_version_or_export_entry(self):
         self.preview()
         with patch.object(review, "_ports_free"), patch.object(review.subprocess, "Popen") as spawn:

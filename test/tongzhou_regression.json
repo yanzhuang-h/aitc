@@ -1,5 +1,5 @@
 {"schema": 1, "seed_sha256": "8c5f081d392b32ad6eea1e8a264f1d7a804590166f925be49f487a1cf3e3f9c0",
- "review": {"ids": ["OPS01", "REG05"], "reason": "首迁、在用终态和中断恢复均校验默认 ACL、历史锁、写入者和追加能力。仅预检，不变更历史锁。", "base": "5757a3662e08d9c072dcd1b02dc16b3782af4374"},
+ "review": {"ids": ["OPS01", "REG05", "LRN04"], "reason": "补训和导出复用账户检查和锁。仅允许可信旧固定入口升级，恢复需保留原件。", "base": "f41513574a6e30c2c939eab729a818e3dc06050f"},
  "scenarios": {
 
   "QA04": {
@@ -475,6 +475,12 @@
     "expected": "shared 与实例隔离，旧版升级保留接口写入、命名空间和已删除配置，异常恢复保持可回退。",
     "counterexample": "预检后平台继续更新、启动中断、迁移后回切、编译包启动。不能重新播种旧平台名单、覆盖用户配置或改运维原命令。",
     "required": {
+      "OPS01.76": {"test": "test/test_release_commands.py:ReleaseCommandTests.test_side_commands_check_identity_before_lock_or_interpreter", "kind": "synthetic", "count": 2, "subtests": {"backfill": 1, "export_experience": 1}},
+      "OPS01.77": {"test": "test/test_release_commands.py:ReleaseCommandTests.test_backfill_preserves_lock_and_rechecks_after_environment", "kind": "synthetic", "count": 1},
+      "OPS01.78": {"test": "test/test_daily_export.py:DailyExport.test_launcher_rejects_unsafe_paths_before_loading_environment", "kind": "synthetic", "count": 5, "subtests": {"state": 1, "entry": 1, "venv": 1, "uid": 1, "marker": 1}},
+      "OPS01.79": {"test": "test/test_daily_export.py:DailyExport.test_daily_uses_system_bootstrap_without_path_or_pythonpath_imports", "kind": "synthetic", "count": 1},
+      "OPS01.80": {"test": "test/test_config_upgrade.py:UpgradeTests.test_daily_launcher_upgrades_only_known_bytes_and_undo_restores_them", "kind": "synthetic", "count": 1},
+      "OPS01.81": {"test": "test/test_config_upgrade.py:UpgradeTests.test_unknown_daily_launcher_kept_before_and_after_preflight", "kind": "synthetic", "count": 1},
       "OPS01.75": {"test": "test/test_release_commands.py:ReleaseCommandTests.test_writer_and_active_uid_must_agree_even_while_running", "kind": "synthetic"},
       "OPS01.72": {"test": "test/test_config_upgrade.py:UpgradeTests.test_default_acl_effective_mask_is_checked_before_approval", "kind": "synthetic"},
       "OPS01.73": {"test": "test/test_config_upgrade.py:UpgradeTests.test_existing_history_objects_require_actual_open_without_mutation", "kind": "synthetic"},

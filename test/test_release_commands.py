@@ -110,6 +110,44 @@ class ReleaseCommandTests(TestCase):
         self.invoke("start", code=1)
         self.assertEqual(marker.read_bytes(), b"preserve")
 
+    def test_side_commands_check_identity_before_lock_or_interpreter(self):
+        self.install_stub()
+        shared = self.root.parent / "shared"
+        state = shared / ".aitc-upgrade"
+        state.mkdir(parents=True)
+        record = state / "active.json"
+        lock = self.root / ".aitc-maintenance.lock"
+        for name in ("backfill", "export_experience"):
+            with self.subTest(guard=name):
+                shared.chmod(0o775)
+                self.invoke(name, code=1)
+                self.assertFalse(lock.exists())
+                shared.chmod(0o755)
+                record.write_text('{"directory":"version","service_uid":-1}')
+                self.invoke(name, code=1)
+                self.assertFalse(lock.exists())
+                record.unlink()
+        self.assertFalse((shared / ".aitc-start.lock").exists())
+        self.assertFalse((shared / "experience_reviews").exists())
+
+    def test_backfill_preserves_lock_and_rechecks_after_environment(self):
+        self.install_stub()
+        lock = self.root / ".aitc-maintenance.lock"
+        marker = self.root / "other"
+        marker.write_bytes(b"preserve")
+        lock.symlink_to(marker)
+        self.invoke("backfill", code=1)
+        self.assertEqual(marker.read_bytes(), b"preserve")
+        lock.unlink()
+        lock.write_bytes(b"prior")
+        ticket = self.root / guard.ATTEMPT
+        ticket.write_bytes(b"ticket")
+        (self.tools / "update_env.sh").write_text("mkdir ../shared && chmod 770 ../shared\n")
+        self.assertIn("shared", self.invoke("backfill", code=1))
+        self.assertEqual(lock.read_bytes(), b"prior")
+        self.assertEqual(ticket.read_bytes(), b"ticket")
+        self.assertFalse((self.root.parent / "shared/.aitc-start.lock").exists())
+
     def test_permission_change_under_version_lock_aborts(self):
         (self.tools / "update_env.sh").write_text("mkdir ../shared && chmod 770 ../shared\n")
         self.assertIn("shared", self.invoke("deploy", code=1))

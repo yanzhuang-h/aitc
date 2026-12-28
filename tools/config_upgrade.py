@@ -439,9 +439,7 @@ def preflight(version, shared, *, expected_writer=None):
     if expected_writer is not None and expected_writer != deployment_guard.writer_key(writer):
         raise ValueError("配置预检时写入者与启动锁内不一致")
     binding, release = _binding(version, shared, origin), _release(version)
-    launcher = shared / "export_daily.sh"
-    if launcher.is_symlink() or (launcher.exists() and _regular(launcher).read_bytes() != _LAUNCHER):
-        raise ValueError("固定导出入口已有其他内容，已保留")
+    _launcher_contents(shared / "export_daily.sh")
     if cfg.is_symlink() or (shared / "config_versions").is_symlink():
         raise ValueError("共享配置及历史不得使用链接")
     if (shared / "config_versions/pending.json").exists() and root == cfg and not source["pid"]:
@@ -536,10 +534,18 @@ def _undo_uncommitted(shared, event):
                 review._validate(old)
                 _write(marker, (old.parent.name + "\n").encode())
     launcher = shared / "export_daily.sh"
-    if event.get("new_launcher") and (launcher.exists() or launcher.is_symlink()):
-        if _regular(launcher).read_bytes() != _LAUNCHER:
+    if event.get("new_launcher"):
+        contents = _launcher_contents(launcher)
+        if event.get("replace_legacy"):
+            # 写入意图落盘后、原子替换前中断时，可信旧入口仍在原位。
+            if contents == _LAUNCHER:
+                _write(launcher, _LEGACY_LAUNCHER)
+            elif contents is None:
+                raise ValueError("旧日包入口已缺失，需人工核对")
+        elif contents == _LAUNCHER:
+            launcher.unlink()
+        elif contents is not None:
             raise ValueError("日包入口另有变更，保留现状")
-        launcher.unlink()
 
 
 def _handover_root(root, dest, plan, previous):
@@ -639,7 +645,7 @@ def handover(version, shared):
     return event
 
 
-_LAUNCHER = b"""#!/usr/bin/env bash
+_LEGACY_LAUNCHER = b"""#!/usr/bin/env bash
 # AITC managed daily exporter
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")"
@@ -651,6 +657,64 @@ dir="../$release"
 [[ ! -L "$dir" && ! -L "$dir/tools" && -f "$dir/tools/export_daily.sh" && ! -L "$dir/tools/export_daily.sh" ]] || exit 1
 exec bash "$dir/tools/export_daily.sh" "$@"
 """
+
+
+# shared 固定入口在首次分派前不能导入版本代码或加载 .venv。
+_LAUNCHER = """#!/usr/bin/env bash
+set -euo pipefail
+unset CDPATH BASH_ENV
+cd -P -- "$(/usr/bin/dirname -- "${BASH_SOURCE[0]}")"
+exec /usr/bin/python3 -I -B -S - "$@" <<'PY'
+import json, os, re, stat, sys
+from pathlib import Path
+
+def trusted(path, *, file=False, ancestor=False):
+    info = path.lstat()
+    allowed = (0, uid) if ancestor else (uid,)
+    valid = stat.S_ISREG(info.st_mode) and info.st_nlink == 1 if file else stat.S_ISDIR(info.st_mode)
+    sticky = ancestor and info.st_mode & stat.S_ISVTX
+    if not valid or info.st_uid not in allowed or (info.st_mode & 0o022 and not sticky):
+        sys.exit(f"日包入口不可信：{path} UID={info.st_uid} 模式={stat.S_IMODE(info.st_mode):04o}")
+
+uid = os.geteuid()
+shared = Path.cwd()
+try:
+    for path in reversed(shared.parent.parents):
+        trusted(path, ancestor=True)
+    trusted(shared.parent)
+    trusted(shared)
+    trusted(shared / "export_daily.sh", file=True)
+    state = shared / ".aitc-upgrade"
+    trusted(state)
+    trusted(state / "active.json", file=True)
+    active = json.loads((state / "active.json").read_bytes())
+    name = active.get("directory") if isinstance(active, dict) else None
+    if not isinstance(name, str) or not re.fullmatch("[A-Za-z0-9._-]+", name) or name in (".", ".."):
+        sys.exit("活动版本目录无效")
+    owner = active.get("service_uid", uid)
+    if type(owner) is not int or owner != uid:
+        sys.exit("日包导出账户与活动版本服务身份不一致")
+    version = shared.parent / name
+    trusted(version)
+    trusted(version / "tools")
+    entry = version / "tools/export_daily.sh"
+    trusted(entry, file=True)
+    os.execv("/bin/bash", ["/bin/bash", str(entry), *sys.argv[1:]])
+except (ValueError, OSError):
+    sys.exit("日包入口无法核实，请检查活动版本与目录权限")
+PY
+""".encode()
+
+
+def _launcher_contents(launcher):
+    from tools.deployment_guard import check_node
+    if not (launcher.exists() or launcher.is_symlink()):
+        return None
+    check_node(launcher, directory=False, writable=False)
+    contents = _regular(launcher).read_bytes()
+    if contents not in (_LAUNCHER, _LEGACY_LAUNCHER):
+        raise ValueError("固定导出入口已有其他内容，已保留")
+    return contents
 
 
 def check_child(version, shared, pid, pool, settings, *, event=None):
@@ -697,11 +761,9 @@ def finish(version, shared, event, pid, pool):
         raise ValueError("启动期间在用经验池变化，禁止覆盖")
     if (version / "tools/export_daily.sh").is_file():
         launcher = shared / "export_daily.sh"
-        if launcher.exists() or launcher.is_symlink():
-            if _regular(launcher).read_bytes() != _LAUNCHER:
-                raise ValueError("固定日包入口已变更，已保留")
-        else:
-            checkpoint(shared, event, "export_daily", new_launcher=True)
+        contents = _launcher_contents(launcher)
+        if contents != _LAUNCHER:
+            checkpoint(shared, event, "export_daily", new_launcher=True, replace_legacy=contents is not None)
             _write(launcher, _LAUNCHER)
     if "old_pool" in event and prior != pool:
         checkpoint(shared, event, "experience_current", switch_pool=True)

@@ -1,5 +1,6 @@
 from datetime import datetime, timedelta
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -30,6 +31,7 @@ def prepare(parent, day):
                 shutil.copyfile(src, release / src.relative_to(daily_export.ROOT))
     (release / ".venv/bin").mkdir(parents=True)
     (release / ".venv/bin/python").symlink_to(sys.executable)
+    (release / ".venv/.aitc-release").write_text(str(release))
     (shared / ".aitc-upgrade").mkdir()
     (shared / ".aitc-upgrade/active.json").write_text('{"directory":"demo"}')
     (shared / "export_daily.sh").write_bytes(config_upgrade._LAUNCHER)
@@ -47,6 +49,46 @@ class DailyExport(TestCase):
                               cwd=self.parent, capture_output=True, text=True, timeout=60)
         self.assertEqual(proc.returncode, code, proc.stdout + proc.stderr)
         return json.loads(proc.stdout.splitlines()[0])
+
+    def test_launcher_rejects_unsafe_paths_before_loading_environment(self):
+        release = self.parent / "demo"
+        python = release / ".venv/bin/python"
+        python.unlink()
+        marker = release / ".venv/.aitc-release"
+        python.write_text("#!/bin/sh\ntouch accessed\n")
+        python.chmod(0o700)
+        active = self.shared / ".aitc-upgrade/active.json"
+        for case, path in (("state", active.parent), ("entry", release / "tools/export_daily.sh"),
+                           ("venv", python.parent), ("uid", active), ("marker", marker)):
+            with self.subTest(guard=case):
+                mode = path.stat().st_mode
+                if case == "uid":
+                    active.write_text('{"directory":"demo","service_uid":-1}')
+                elif case == "marker":
+                    marker.write_text("previous")
+                else:
+                    path.chmod(0o775)
+                result = subprocess.run(["/bin/bash", self.shared / "export_daily.sh", "--check"],
+                                        cwd=self.parent, capture_output=True, timeout=10)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertFalse((release / "accessed").exists())
+                self.assertFalse((release / ".aitc-maintenance.lock").exists())
+                self.assertFalse((self.shared / "daily_exports").exists())
+                path.chmod(mode)
+                active.write_text('{"directory":"demo"}')
+                marker.write_text(str(release))
+
+    def test_daily_uses_system_bootstrap_without_path_or_pythonpath_imports(self):
+        bait = self.parent / "python3"
+        bait.write_text("#!/bin/sh\nexit 91\n")
+        bait.chmod(0o700)
+        env = {"PATH": f"{self.parent}:{os.defpath}", "PYTHONPATH": str(self.parent),
+               "AITC_PYTHON": str(bait)}
+        (self.parent / "sitecustomize.py").write_text("raise SystemExit(92)\n")
+        with patch.dict(os.environ, env, clear=True):
+            self.assertFalse(self.run_export("--check")["deliverable"])
+        self.assertFalse((self.shared / "daily_exports").exists())
+        self.assertFalse((self.parent / "demo/.aitc-maintenance.lock").exists())
 
     def test_one_command_retry_and_missing_core_log(self):
         self.assertFalse(self.run_export("--check")["deliverable"])
