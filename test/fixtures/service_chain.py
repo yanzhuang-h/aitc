@@ -1,0 +1,314 @@
+"""三项独立安装及四种组合。只在私有回环手工执行，不接现场。"""
+from contextlib import contextmanager, ExitStack
+import inspect
+import json
+import os
+from pathlib import Path
+from secrets import token_hex
+import socket
+import subprocess
+import sys
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+
+from test.fixtures.service_profiles import distribution, guard
+
+if __name__ == "__main__":
+    guard()
+
+from test.fixtures import cycle_observer
+from test.fixtures.cycle_observer import stamp, wait
+from test.fixtures.pilot_chain import _agent, _model, _post, _round, _supply_table
+from test.fixtures.pilot_install import health, wait_for
+from test.test_plan_bridge import ASK, DIRECT, GENERATED, ROAD, PlanBackend, _approval, _check, _trace
+
+
+
+def _entry():
+    # 此函数和两个现有观测夹具的源码仅在临时观测器里运行。没有测试目录或源码仓导入。
+    import runpy
+    import sys
+    from unittest.mock import Mock
+    from __main__ import TimedLock, instrument, save, wait, stamp
+
+    root = Path(os.environ["AITC_DRILL_STEP_ROOT"])
+    dst = Path(sys.argv.pop(1))
+    assert Path(sys.prefix) == dst / ".venv"
+    assert sys.flags.safe_path and sys.flags.no_user_site and not os.getenv("PYTHONPATH")
+    sys.path.insert(0, str(dst))
+    from core.mcp import plans
+    register, caller = plans.register_scope, plans.plan_caller
+
+    def note(name, **fields):
+        with (root / name).open("a") as stream:
+            stream.write(json.dumps(dict(at=stamp(), **fields)) + "\n")
+
+    def register_count(server, uri, current):
+        def read():
+            note("catalog")
+            return current()
+        return register(server, uri, read)
+
+    def caller_count(*args, **kwargs):
+        invoke = caller(*args, **kwargs)
+
+        async def counted(name, arguments, context):
+            # 实际服务端调用与 Agent 侧工具步骤分别核对，不记录认证上下文。
+            expected = {"cross_id": os.environ["AITC_PLAN_BRIDGE_ROAD"]}
+            note("tools", matched=name == "query_latest_plan" and arguments == expected)
+            return await invoke(name, arguments, context)
+        return counted
+
+    plans.register_scope, plans.plan_caller = register_count, caller_count
+    from runtime import application
+
+    assert Path(application.__file__).resolve() == dst / "runtime/application.py"
+    assert Path(plans.__file__).resolve() == dst / "core/mcp/plans.py"
+    factory = application.create_application
+
+    def measured(*args, **kwargs):
+        app = factory(*args, **kwargs)
+        tcp = app.tcp_server
+        sender, broadcast = tcp.result_sender, tcp.broadcast_once
+        wh = tcp.result_warehouse
+        wh._lock = TimedLock(wh._lock)
+        assert callable(sender.frame_allowed)
+        sender.frame_allowed = Mock(wraps=sender.frame_allowed)
+        count = 0
+        start = 0
+
+        def measure():
+            nonlocal count, start
+            sender.frame_allowed.reset_mock()
+            broadcast()
+            row = wait(root / f"published{count}")
+            checks = sender.frame_allowed.call_args_list
+            assert len(checks) == row["frames"] and all(c.args[1] == row["batch_id"] for c in checks)
+            waits = wh._lock.wait_ms[start:]
+            start += len(waits)
+            save(root / f"measured{count}", dict(waits=waits, permission_checks=len(checks)))
+            count += 1
+
+        tcp.broadcast_once = measure
+        return app
+
+    application.create_application = instrument(measured)
+    runpy.run_module("runtime.plan_core", run_name="__main__")
+
+
+def _items(path):
+    return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
+
+
+@contextmanager
+def _core(dst, state):
+    from tools.phase5_probe import TimedLock
+
+    state.mkdir()
+    steps = state / "cycles"
+    steps.mkdir()
+    _supply_table(steps)
+    # 不改安装文件，不加 .pth。显式载入与 -m 相同的 CLI 主入口。
+    runner = state / "measure.py"
+    runner.write_text("\n".join(inspect.getsource(obj) for obj in (cycle_observer, TimedLock, _entry)) + "\n_entry()\n")
+    key = token_hex(32)
+    # 与原对照夹具固定相同哈希种子。空白环境只给白名单，-P -s 排除工作目录与用户包。
+    env = dict(PATH=os.defpath, LANG="C.UTF-8", HOME=str(state), TZ="Asia/Shanghai", PYTHONHASHSEED="37",
+               OPENBLAS_NUM_THREADS="1", OMP_NUM_THREADS="1", AITC_RUN_MODE="replay",
+               AITC_DATA_ROOT=str(state / "shared"), AITC_DRILL_STEP_ROOT=str(steps),
+               AITC_TCP_HOST="127.0.0.1", AITC_HTTP_HOST="127.0.0.1", AITC_HTTP_PORT="18098",
+               AITC_TCP_PORT="18099", AITC_PLAN_BRIDGE_ROAD=ROAD, AITC_CORE_READ_KEY=key,
+               AITC_DECISION_INTERVAL_SECONDS="0.2", AITC_RESULT_SEND_INTERVAL_SECONDS="0.2",
+               AITC_EXPERIENCE_POOL_ENABLED="0", AITC_ENABLE_CONFIG_SYNC="0", AITC_LLM_ENABLED="0",
+               AITC_ENABLE_PREDICTION_SCHEDULER="0")
+    cmd = [dst / ".venv/bin/python", "-P", "-s", "-B", runner, dst, "--port", "18095", "--road", ROAD]
+    process = subprocess.Popen(cmd, cwd=state, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    rows = []
+    try:
+        def ready():
+            if process.poll() is not None:
+                raise RuntimeError(f"独立 Core 启动失败，退出码 {process.returncode}")
+            return health(18098)
+        wait_for(ready, 45)
+        client = PlanBackend(port=18095, token=key)
+        wait_for(client.scope)
+        ref = client.scope().ref
+        assert not _items(steps / "reads")
+        with socket.create_connection(("127.0.0.1", 18099), timeout=10) as peer:
+            def cycle():
+                assert ready()
+                i = len(rows)
+                row = _round(steps, process.pid, peer, i)
+                row.update(wait(steps / f"measured{i}"))
+                assert row["index"] == i and row["waits"]
+                assert row["ingress_ms"] <= row["inputs_observed_ms"] <= row["cycle_finished_ms"] <= row["received_ms"]
+                assert row["writes"] == i + 1 and row["frames"] == row["sent"] == row["permission_checks"] > 0
+                assert row["program"] == (["1", "2", "2", None][i] if i < 4 else "1")
+                assert row["greens"] == ({"1": [42, 35], "2": [50, 35], None: None}[row["program"]])
+                if i == 3:
+                    assert row["withdrawn_batch"] == rows[2]["batch_id"]
+                    assert row["reason"] == "no_matching_controller_reference"
+                rows.append(row)
+                assert all(len({r[k] for r in rows}) == len(rows)
+                           for k in ("batch_id", "decision_trace_id", "broadcast_id"))
+                return row
+            yield SimpleNamespace(cycle=cycle, key=key, steps=steps, pid=process.pid, ref=ref, rows=rows)
+    finally:
+        if process.poll() is None:
+            process.terminate()
+            try:
+                process.wait(65)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait(5)
+                raise
+        assert process.returncode == 0
+    print(json.dumps(dict(process=process.pid, core=dst.name, stopped=True, received=sum(r["sent"] for r in rows),
+                          cycles=[{k: v for k, v in r.items() if k != "waits"} for r in rows],
+                          lock_ms=distribution(x for r in rows for x in r["waits"]),
+                          ingress_to_receive_ms=distribution(r["received_ms"] - r["ingress_ms"] for r in rows))),
+          flush=True)
+
+
+@contextmanager
+def _stub(dst, state, key, *, port=0, mode="normal"):
+    state.mkdir()
+    output = state / "model.jsonl"
+    cmd = [dst / ".venv/bin/python", "-I", "-B", dst / "test/fixtures/openai_stub.py",
+           "--port", str(port), "--model", "demo-F", "--mode", mode, "--identity", dst.name[:10]]
+    with output.open("x") as log:
+        proc = subprocess.Popen(cmd, cwd=state, env=dict(PATH=os.defpath, HOME=str(state), AITC_MODEL_API_KEY=key),
+                                stdout=log, stderr=subprocess.DEVNULL)
+        try:
+            wait_for(lambda: output.stat().st_size, seconds=8)
+            actual = _items(output)[0]["port"]
+            assert 1024 <= actual <= 65535 and (not port or port == actual) and proc.poll() is None
+            print(json.dumps(dict(stub=dst.name, pid=proc.pid, mode=mode)), flush=True)
+            yield SimpleNamespace(key=key, server_port=actual, output=output, pid=proc.pid)
+        finally:
+            if proc.poll() is None:
+                proc.terminate()
+                proc.wait(5)
+
+
+def verify_answer(row, result, evidence, *, approved):
+    _check(row, result)
+    tool, = [s for s in result["meta"]["trace"]["steps"] if s["name"] == "tool"]
+    assert tool["tool"] == GENERATED and tool["arguments"] == {"cross_id": ROAD}
+    assert tool["step_id"] and bool(tool.get("tool_call_id")) == approved
+    assert evidence["count"] == 1 and evidence["road"] == ROAD
+    assert evidence["batch"] == tool["batch_id"] == row["batch_id"]
+    assert row["decision_trace_id"] and row["status"] == "published"
+
+
+def _query(core, stub, token, kind, body, *, row=None, code=200, prediction=False):
+    paths = [core.steps / p for p in ("catalog", "tools", "reads")] + [stub.output]
+    before = [len(_items(p)) for p in paths]
+    start = stamp()
+    result = _post(token, body, code)
+    end = stamp()
+    catalog, calls, reads, model = [_items(path)[i:] for path, i in zip(paths, before)]
+    trace = _trace(result)
+    assert trace["query_trace_id"] and len(model) == trace["model_usage"]["calls"] == int(prediction)
+    assert len(calls) == len(reads) == int(row is not None or kind == "withdrawn")
+    assert all(start <= event["at"] <= end for event in catalog + calls + reads)
+    if calls:
+        assert calls[0]["matched"] and calls[0]["at"] <= reads[0]["at"]
+    assert sum(s.get("operation") == GENERATED for s in trace["steps"] if s["name"] == "transport") == len(calls)
+    if code == 200:
+        assert catalog
+    if prediction:
+        assert model[0]["chinese"] and not model[0]["nested"]
+        _model(trace, model[0], kind == "timeout")
+    if row:
+        verify_answer(row, result, reads[0], approved=kind == "approval")
+    if kind == "withdrawn":
+        assert result["data"]["status"] == "no_match" and not result["data"].get("plan")
+        assert reads[0]["count"] == 0 and reads[0]["batch"] == core.rows[-1]["batch_id"]
+    print(json.dumps(dict(query=kind, core_pid=core.pid, http=code, start=start, end=end, trace=trace,
+                          state=result["data"]["status"], catalog=len(catalog), tool_calls=len(calls), reads=reads,
+                          tool=GENERATED if calls else None, cross_id=ROAD if calls else None, model=model,
+                          decision_trace_id=row["decision_trace_id"] if row else None)), flush=True)
+    return result
+
+
+@contextmanager
+def _login(dst, lab, core, stub):
+    private = lab / ("login-" + dst.name)
+    private.mkdir(exist_ok=True)
+    assert core.key != stub.key
+
+    def started(pid):
+        assert len({pid, core.pid, stub.pid, os.getpid()}) == 4
+        print(json.dumps(dict(agent=dst.name, pid=pid, core_pid=core.pid, stub_pid=stub.pid)), flush=True)
+
+    with _agent(dst, private, core.key, stub, started=started) as token:
+        assert token not in (core.key, stub.key)
+        yield token
+
+
+def _confirm_pair(core, stub, token):
+    a = core.cycle()
+    direct = _query(core, stub, token, "direct", DIRECT, row=a)
+    pending = _query(core, stub, token, "planning", ASK, prediction=True)
+    command = _approval(pending)
+    b = core.cycle()
+    assert a["batch_id"] != b["batch_id"] and a["program"] != b["program"]
+    result = _query(core, stub, token, "approval", command, row=b)
+    plan, completed = _trace(pending), _trace(result)
+    traces = (_trace(direct), plan, completed)
+    assert len({t["query_trace_id"] for t in traces}) == 3
+    assert all(t["request_id"] for t in traces) and len({t["request_id"] for t in traces}) == 3
+    assert not [s for s in plan["steps"] if s["name"] == "tool"]
+    for field in ("login_ref", "authority_ref", "plan_ref", "plan_version", "session_ref"):
+        assert plan[field] and plan[field] == completed[field]
+    repeat = _query(core, stub, token, "duplicate", command)
+    assert repeat["meta"]["memory"]["state"] == "conflict"
+    assert len(_items(core.steps / "reads")) == len(_items(core.steps / "tools")) == 2
+    assert len(_items(stub.output)) == 2  # 端口就绪和唯一的规划回执
+
+
+def main(sha, wheels, previous):
+    from requirements.install_service import BASE, activate, install
+
+    assert sha != BASE
+    with TemporaryDirectory() as private:
+        lab = Path(private)
+        roots = {name: lab / "srv" / path for name, path in
+                 (("core-mcp", "aitc-core-mcp"), ("agent", "aitc-agent"), ("model", "aitc-llm"))}
+        for name, root in roots.items():
+            deps = None if name == "model" else Path(wheels).resolve(strict=True)
+            if name != "model":
+                install(name, root, Path(previous), BASE, deps)
+            install(name, root, Path.cwd(), sha, deps)
+
+        def select(service, version):
+            version = sha if version == "current" else version
+            root = roots[service]
+            activate(service, root, version)
+            dst = (root / "current").resolve(strict=True)
+            assert dst == root / "versions" / version
+            return dst
+
+        reference = None
+        for i, (core_sha, agent_sha) in enumerate(((BASE, BASE), (BASE, sha), (sha, BASE), (sha, sha))):
+            work = lab / f"pair{i}"
+            work.mkdir()
+            with ExitStack() as cs, ExitStack() as ms:
+                core = cs.enter_context(_core(select("core-mcp", core_sha), work / "core"))
+                agent = select("agent", agent_sha)
+                stub = ms.enter_context(_stub(select("model", sha), work / "stub", token_hex(32)))
+                with _login(agent, work, core, stub) as token:
+                    _confirm_pair(core, stub, token)
+                frames = [(r["sha256"], r["frames"], r["program"], r["greens"]) for r in core.rows]
+                if reference is None:
+                    reference = frames
+                assert frames == reference
+                print(json.dumps(dict(layout="installed-source", core=core_sha, agent=agent_sha, stub=sha,
+                                      pair=i, comparable_batches=len(frames),
+                                      comparable_frames=sum(r["frames"] for r in core.rows), passed=True)), flush=True)
+        print(json.dumps(dict(pairs=4, source_install=True, compiled=False, switch=False, real_model=False)))
+
+
+if __name__ == "__main__":
+    main(*sys.argv[1:])

@@ -94,7 +94,7 @@ class Delay:
 
 
 @contextmanager
-def _agent(dst, root, core_key, stub):
+def _agent(dst, root, core_key, stub, *, started=None):
     from test.fixtures.pilot_install import health, wait_for
 
     token = token_hex(32)
@@ -109,6 +109,8 @@ def _agent(dst, root, core_key, stub):
         try:
             wait_for(lambda: health(18096), seconds=25)
             assert proc.poll() is None
+            if started is not None:
+                started(proc.pid)
             yield token
         finally:
             if proc.poll() is None:
