@@ -52,7 +52,10 @@ class PlatformInstanceTests(TestCase):
         next_version = self.version.parent / "next"
         release(next_version, "d" * 40)
         upgrade.preflight(next_version, self.shared)
-        upgrade.handover(next_version, self.shared)
+        event = upgrade.handover(next_version, self.shared)
+        with self.assertRaisesRegex(ValueError, "未完成交接"):
+            upgrade.preflight(next_version, self.shared)
+        upgrade.finish(next_version, self.shared, event, 8, self.shared)
         with self.assertRaisesRegex(ValueError, "旧布局"):
             upgrade.legacy_copy(self.version, self.shared, next_version)
         write(self.cfg, "lib/plan_id_overrides.json", {"1700269": 1})

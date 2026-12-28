@@ -451,6 +451,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=("backfill", "export", "preflight", "start"))
     action = parser.parse_args(argv).action
+    expected_writer = os.environ.pop("_AITC_PREFLIGHT_WRITER", None)
     os.umask(0o077)
     shared = ROOT.parent / "shared"
     upgrade = None
@@ -485,16 +486,28 @@ def main(argv=None):
     from tools import deployment_guard
     deployment_guard.check(ROOT)
     with deployment_guard.locked(shared / ".aitc-start.lock"):
-        deployment_guard.check(ROOT)
-        stage = upgrade.preflight(ROOT, shared) if upgrade and action == "preflight" else None
-        if upgrade and action == "start":
-            stage = Path(upgrade._read(ROOT / upgrade.PLAN)["backup"])
-        target = _target(ROOT, shared, config_root=stage)
+        writer = deployment_guard.check(ROOT)
+        if upgrade and action == "preflight":
+            observed = deployment_guard.writer_key(writer)
+            if expected_writer is not None and observed != expected_writer:
+                raise ValueError("启动锁内写入者与环境准备前不一致")
+            upgrade.preflight(ROOT, shared, expected_writer=observed)
+            plan = upgrade._prepared(ROOT, shared)
+            if not plan:
+                raise ValueError("完整预检许可未落地，禁止切换")
+            if plan["pid"]:
+                print(f"环境部署完成，预检通过。在用版本 {plan['directory']} PID={plan['pid']} "
+                      f"UID={plan['binding']['uid']}。请按原流程停止该服务后执行 bash tools/start.sh。")
+            else:
+                print("环境部署完成，预检通过。没有在用服务，核实交接状态后执行 bash tools/start.sh。")
+            return 0
+        target = (Path(upgrade.start_plan(ROOT, shared)["selected_pool"])
+                  if upgrade else _target(ROOT, shared))
         print("本次使用补训结果" if target != _source(shared) else "沿用在用经验池", target / TABLE)
         if action == "start":
             _launch(ROOT, shared, target, settings, upgrade=upgrade)
         else:
-            print("环境部署完成，未启动服务。请按原流程停止旧服务后执行 bash tools/start.sh。")
+            print("仅完成经验核验，未完成配置预检，禁止停旧。")
     return 0
 
 
