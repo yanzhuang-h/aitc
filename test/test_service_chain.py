@@ -38,3 +38,12 @@ class InstalledChainProofTests(TestCase):
         bad["summary"] = bad["summary"].replace("方案 2", "方案 1")
         with self.assertRaises(AssertionError):
             verify_answer(row, bad, read, approved=True)
+
+    def test_nearest_rank_latency_includes_every_measurement_once(self):
+        from test.fixtures.service_profiles import distribution
+
+        self.assertEqual(distribution(range(20)), dict(n=20, p50=9, p95=18, maximum=19))
+        with self.assertRaises(AssertionError):
+            distribution([])
+        with self.assertRaises(AssertionError):
+            distribution([1, float("nan")])
