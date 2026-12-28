@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
-from app.config_store import config_path, platform_only, root_path, validate_platform_paths
+from app.config_store import config_path, data_root_path, platform_only, root_path, validate_platform_paths
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 
@@ -29,6 +29,9 @@ def _load_dotenv_for_paths() -> None:
         # 这里只提前加载路径根目录，其他配置仍交给 app.config 的 dotenv 处理，
         # 避免测试/默认值被 .env 里的 AITC_TCP_HOST 等覆盖。
         if key in {"AITC_DATA_ROOT", "AITC_CONFIG_ROOT"} and key not in os.environ:
+            # 发布模板中的 ../shared 相对版本目录。进程显式传参仍优先。
+            if key == "AITC_DATA_ROOT" and Path(value) == Path("../shared"):
+                value = str(data_root_path(PROJECT_ROOT, value))
             os.environ[key] = value
 
 
@@ -58,11 +61,9 @@ GREEN_WAVE_CORRIDORS_PATH = _resolve(
 )
 # 运行期可变状态根目录：默认仍在版本目录，生产通过 AITC_DATA_ROOT 指向 ../shared
 _DATA_ROOT_ENV = os.getenv("AITC_DATA_ROOT", "").strip()
-DATA_ROOT = Path(_DATA_ROOT_ENV) if _DATA_ROOT_ENV else PROJECT_ROOT
-if CONFIG_ROOT:
-    DATA_ROOT = DATA_ROOT.resolve()
-    if DATA_ROOT == PROJECT_ROOT or DATA_ROOT.resolve() == CONFIG_ROOT:
-        raise ValueError("共享配置需要独立的 AITC_DATA_ROOT")
+DATA_ROOT = data_root_path(Path.cwd(), _DATA_ROOT_ENV) if _DATA_ROOT_ENV else PROJECT_ROOT
+if CONFIG_ROOT and (DATA_ROOT in (PROJECT_ROOT, CONFIG_ROOT) or CONFIG_ROOT == PROJECT_ROOT):
+    raise ValueError("共享配置需要独立的 AITC_DATA_ROOT、AITC_CONFIG_ROOT 和版本目录")
 # 每个独立安装进程只绑定一次。仅在正式进程启动或日包分段加载时选择。
 PLATFORM_ONLY = platform_only(CONFIG_ROOT, DATA_ROOT) if CONFIG_ROOT or _DATA_ROOT_ENV else False
 PLATFORM_INSTALL = PLATFORM_ONLY and CONFIG_ROOT == DATA_ROOT / "config"

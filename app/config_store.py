@@ -30,6 +30,23 @@ RUNTIME_FILES = (CONTROLLER, PUBLICATION)
 _local = threading.local()
 
 
+def checked_path(path, label):
+    """先核查原始路径各级，避免链接被后面的 .. 抵消，再按字面消除上级目录。"""
+    raw = Path(path).absolute()
+    for component in reversed((raw, *raw.parents)):
+        if component.is_symlink():
+            raise ValueError(f"{label} 路径含链接")
+    return Path(os.path.abspath(raw))
+
+
+def data_root_path(base, value):
+    """交付版唯一允许的上级相对路径是同级 shared。独立宿主可显式指定数据根。"""
+    path = Path(value)
+    if ".." in path.parts and path != Path("../shared"):
+        raise ValueError("AITC_DATA_ROOT 的上级相对路径只允许 ../shared")
+    return checked_path(base / path, "AITC_DATA_ROOT")
+
+
 def root_path():
     value = os.environ.get("AITC_CONFIG_ROOT", "").strip()
     if not value:
@@ -79,11 +96,9 @@ def validate_platform_paths(shared, env, *, cwd=None, runtime_paths=()):
     cwd = Path.cwd() if cwd is None else cwd
 
     def check(key, value, expected=None):
-        path = cwd / value
-        resolved = path.resolve()
-        if (resolved != Path(os.path.abspath(path)) or not resolved.is_relative_to(shared)
-                or (expected is not None and resolved != expected)):
-            raise ValueError(f"{key} 指向实例之外、含链接或与本实例不符")
+        path = checked_path(cwd / value, key)
+        if not path.is_relative_to(shared) or (expected is not None and path != expected):
+            raise ValueError(f"{key} 指向实例之外或与本实例不符")
 
     pinned = {
         "AITC_DATA_ROOT": shared, "AITC_CONFIG_ROOT": shared / "config",

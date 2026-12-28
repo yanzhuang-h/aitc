@@ -1,5 +1,5 @@
 {"schema": 1, "seed_sha256": "8c5f081d392b32ad6eea1e8a264f1d7a804590166f925be49f487a1cf3e3f9c0",
- "review": {"ids": ["QA04"], "reason": "补入口冷启动的实现来源与反向依赖检查。原模块身份、CLI、HTTP 装配和私有安装均保留。", "base": "80883e3b6b6b0aac08dd6ae816eb733108b2b56e"},
+ "review": {"ids": ["OPS01"], "reason": "发布模板路径相对版本目录。验证原优先级、未外置、链接与越界、错实例、回退预检及非法回退不改记录。", "base": "6c32b2bb666c21e3a5eed121c497994f8bfdc236"},
  "scenarios": {
 
   "QA04": {
@@ -471,6 +471,11 @@
     "expected": "shared 与实例隔离，旧版升级保留接口写入、命名空间和已删除配置，异常恢复保持可回退。",
     "counterexample": "预检后平台继续更新、启动中断、迁移后回切、编译包启动。不能重新播种旧平台名单、覆盖用户配置或改运维原命令。",
     "required": {
+      "OPS01.20": {"test": "test/test_release_roots.py:ReleaseRootTests.test_dotenv_from_version_and_environment_precedence", "kind": "synthetic", "count": 4, "subtests": {"version": 1, "other": 1, "absolute": 1, "legacy": 1}},
+      "OPS01.21": {"test": "test/test_release_roots.py:ReleaseRootTests.test_platform_identity_is_not_silently_dropped", "kind": "synthetic"},
+      "OPS01.22": {"test": "test/test_release_roots.py:ReleaseRootTests.test_link_escape_and_overlapping_roots_are_rejected", "kind": "synthetic", "count": 6, "subtests": {"linked": 1, "linked_external": 1, "parent": 1, "same": 1, "data_in_code": 1, "config_in_code": 1}},
+      "OPS01.23": {"test": "test/test_release_roots.py:ReleaseRootTests.test_upgrade_binds_one_instance_and_checks_links_before_normalization", "kind": "synthetic", "count": 6, "subtests": {"direct": 1, "data_link": 1, "other_data": 1, "other_config": 1, "hidden_link": 1, "platform_link": 1}},
+      "OPS01.24": {"test": "test/test_release_roots.py:ReleaseRootTests.test_rollback_preflight_from_version_and_foreign_cwd", "kind": "synthetic", "count": 4, "subtests": {"relative": 1, "absolute": 1, "link": 1, "traversal": 1}},
       "OPS01.15": {"test": "test/test_release_layout.py:ReleaseLayoutTests.test_replay_comparator_survives_prune_without_checkout", "kind": "synthetic", "count": 2, "subtests": {"delivered": 1, "missing": 1}},
       "OPS01.13": {"test": "test/test_release_layout.py:ReleaseLayoutTests.test_public_api_and_target_root", "kind": "synthetic"},
       "OPS01.14": {"test": "test/test_release_layout.py:ReleaseLayoutTests.test_isolated_export_from_foreign_cwd", "kind": "synthetic"},
