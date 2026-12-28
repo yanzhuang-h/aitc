@@ -1,0 +1,58 @@
+"""源码核验安装材料，编译布局核验安装工具已裁剪。"""
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest import TestCase
+
+from tools import release
+
+
+class ServiceInstallTests(TestCase):
+    def test_private_manifests_or_compiled_tree(self):
+        root = release.REPO
+        if (root / "release-info.json").is_file() and not (root / "requirements.txt").exists():
+            self.assertFalse((root / "requirements").exists())
+            self.assertTrue((root / "runtime/plan_core.py").is_file())
+            release._check_extensions(root, [("runtime._plan_core", "runtime/plan_core.py")])
+            return
+        from requirements import install_agent, install_service
+
+        def manifest(name):
+            return (root / f"requirements/{name}.txt").read_text().splitlines()
+
+        files = manifest("core-files")
+        bridge = manifest("core-mcp-files")
+        self.assertFalse(set(files) & set(bridge))
+        self.assertIn("core/mcp/bridge.py", bridge)
+        self.assertIn("runtime/plan_core.py", files)
+        self.assertTrue({"core/signal_timing.py", "core/datahub/validation.py",
+                         "core/runtime/input_diagnostics.py", "core/datahub/prediction_windows.py"} <= set(files))
+        self.assertTrue({"contracts/read_scope.py", "core/mcp/plan_server.py",
+                         "core/queries/diagnostics.py"} <= set(bridge))
+        self.assertFalse(any(f.startswith("core/") for f in manifest("agent-files")))
+        self.assertEqual(set(install_service.MODEL_FILES) - set(install_service.MODEL_PROFILE),
+                         {"test/fixtures/openai_stub.py"})
+        self.assertFalse(any(f.startswith(("agent/", "agents/", "models/", "model/")) for f in files + bridge))
+        for service, paths in (("core", files), ("core-mcp", files + bridge), ("model", install_service.MODEL_FILES)):
+            hashes = install_agent._fingerprints(root, paths, entry=install_service.ENTRY[service])
+            self.assertEqual(len(hashes), len(paths))
+
+        with TemporaryDirectory() as tmp:
+            source = Path(tmp)
+            marker = source / "tools/eval_ops_agent.py"
+            marker.parent.mkdir()
+            marker.write_text('ARCHIVE_COMMIT = "' + "a"*40 + '"')
+            install_service._source(source, "a"*40)
+            with self.assertRaisesRegex(ValueError, "SHA"):
+                install_service._source(source, "b"*40)
+            with self.assertRaisesRegex(ValueError, "重复"):
+                install_agent._fingerprints(source, ["tools/eval_ops_agent.py"] * 2, entry="tools/eval_ops_agent.py")
+            record = source / ".core-install.json"
+            record.symlink_to(marker)
+            with self.assertRaisesRegex(ValueError, "收据"):
+                install_agent._receipt(source, record.name)
+            record.unlink()
+            names = {"tools/eval_ops_agent.py"}
+            install_agent._inventory(source, names, ".core-install.json")
+            (source / "unknown.so").touch()
+            with self.assertRaisesRegex(ValueError, "收据之外"):
+                install_agent._inventory(source, names, ".core-install.json")
