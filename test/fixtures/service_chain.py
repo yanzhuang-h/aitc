@@ -50,6 +50,35 @@ def _entry():
             return current()
         return register(server, uri, read)
 
+    # 仅在 E3 重启后的候选实例观察真实桥。授权内容、令牌和响应正文不落盘。
+    arm = root / "revoke-after-read"
+    if (root / "observe-grants").is_file():
+        from core.mcp.bridge import PlanBridge
+        grant, serve = PlanBridge.grant, PlanBridge.__call__
+        initial = []
+
+        def remember(bridge, token, scope):
+            grant(bridge, token, scope)
+            initial.append((bridge, token, scope))
+
+        async def inspect_reply(bridge, scope, receive, send):
+            if scope["type"] != "http" or not arm.exists():
+                return await serve(bridge, scope, receive, send)
+            statuses, sizes = [], []
+
+            async def forward(message):
+                if message["type"] == "http.response.start":
+                    statuses.append(message["status"])
+                elif message["type"] == "http.response.body":
+                    sizes.append(len(message.get("body", b"")))
+                await send(message)
+
+            await serve(bridge, scope, receive, forward)
+            if not arm.exists():
+                save(root / "bridge-denial", dict(statuses=statuses, sizes=sizes))
+
+        PlanBridge.grant, PlanBridge.__call__ = remember, inspect_reply
+
     def caller_count(*args, **kwargs):
         invoke = caller(*args, **kwargs)
 
@@ -57,7 +86,14 @@ def _entry():
             # 实际服务端调用与 Agent 侧工具步骤分别核对，不记录认证上下文。
             expected = {"cross_id": os.environ["AITC_PLAN_BRIDGE_ROAD"]}
             note("tools", matched=name == "query_latest_plan" and arguments == expected)
-            return await invoke(name, arguments, context)
+            result = await invoke(name, arguments, context)
+            if arm.exists():
+                # 单口工具已从在用仓读完。由原桥撤权，原样交还工具结果，观察实际 HTTP 交付。
+                (bridge, token, _), = initial
+                bridge.revoke(token)
+                save(root / "revoked", dict(at=stamp(), pid=os.getpid()))
+                arm.unlink()
+            return result
         return counted
 
     plans.register_scope, plans.plan_caller = register_count, caller_count
@@ -85,6 +121,10 @@ def _entry():
             row = wait(root / f"published{count}")
             checks = sender.frame_allowed.call_args_list
             assert len(checks) == row["frames"] and all(c.args[1] == row["batch_id"] for c in checks)
+            if (root / f"restore{count}").exists():
+                (bridge, token, original_scope), = initial
+                grant(bridge, token, original_scope)
+                save(root / "restored", dict(at=stamp(), pid=os.getpid()))
             waits = wh._lock.wait_ms[start:]
             start += len(waits)
             save(root / f"measured{count}", dict(waits=waits, permission_checks=len(checks)))
@@ -102,7 +142,7 @@ def _items(path):
 
 
 @contextmanager
-def _core(dst, state):
+def _core(dst, state, *, observe_grants=False):
     import shutil
     from app.config_store import FILES, SCHEDULE, validate
     from tools.phase5_probe import TimedLock
@@ -119,6 +159,8 @@ def _core(dst, state):
     shutil.copytree(dst / SCHEDULE, config / SCHEDULE)
     validate(config)
     _supply_table(steps)
+    if observe_grants:
+        (steps / "observe-grants").touch(exist_ok=False)
     # 不改安装文件，不加 .pth。显式载入与 -m 相同的 CLI 主入口。
     runner = state / "measure.py"
     runner.write_text("\n".join(inspect.getsource(obj) for obj in (cycle_observer, TimedLock, _entry)) + "\n_entry()\n")
@@ -213,6 +255,18 @@ def verify_answer(row, result, evidence, *, approved):
     assert row["decision_trace_id"] and row["status"] == "published"
 
 
+def verify_denial(result, row, read, wire, revoked_at, end):
+    """即便 Agent 拒绝交付，也要核实 Core 的原 MCP 响应已拒绝且没有正文。"""
+    assert wire == {"statuses": [403], "sizes": [0]}
+    assert read["at"] <= revoked_at <= end and read["count"] == 1
+    assert read["road"] == ROAD and read["batch"] == row["batch_id"]
+    assert result["data"] == {"status": "unavailable"}
+    text = json.dumps(result, ensure_ascii=False)
+    assert all(value not in text for value in (
+        row["batch_id"], row["decision_trace_id"], '"batch_id"', '"cross_id"', '"plan"', '"greens"', '"program"',
+    ))
+
+
 def _query(core, stub, token, kind, body, *, row=None, code=200, prediction=False):
     paths = [core.steps / p for p in ("catalog", "tools", "reads")] + [stub.output]
     before = [len(_items(p)) for p in paths]
@@ -229,7 +283,7 @@ def _query(core, stub, token, kind, body, *, row=None, code=200, prediction=Fals
     assert trace["query_trace_id"] and len(model) == trace["model_usage"]["calls"] == int(prediction)
     if code != 200:
         assert result["data"] == {"status": "unavailable" if code == 503 else "rejected"}
-    assert len(calls) == len(reads) == int(row is not None or kind == "withdrawn")
+    assert len(calls) == len(reads) == int(row is not None or kind in ("withdrawn", "revoked_after_read"))
     assert all(start <= event["at"] <= end for event in catalog + calls + reads)
     if calls:
         assert calls[0]["matched"] and calls[0]["at"] <= reads[0]["at"]
@@ -241,6 +295,13 @@ def _query(core, stub, token, kind, body, *, row=None, code=200, prediction=Fals
         _model(trace, model[0], kind == "timeout")
     if row:
         verify_answer(row, result, reads[0], approved=kind == "approval")
+    if kind == "revoked_after_read":
+        revoked = wait(core.steps / "revoked")
+        assert revoked["pid"] == core.pid
+        wire = wait(core.steps / "bridge-denial")
+        verify_denial(result, core.rows[-1], reads[0], wire, revoked["at"], end)
+        print(json.dumps(dict(core_pid=core.pid, revoke_ms=revoked["at"], mcp=wire,
+                              query_trace_id=trace["query_trace_id"], delivered=False)), flush=True)
     if kind == "withdrawn":
         assert result["data"]["status"] == "no_match" and not result["data"].get("plan")
         assert reads[0]["count"] == 0 and reads[0]["batch"] == core.rows[-1]["batch_id"]
@@ -287,6 +348,47 @@ def _confirm_pair(core, stub, token):
     assert len(_items(stub.output)) == 2  # 端口就绪和唯一的规划回执
 
 
+def _live_revoke(core, stub, token):
+    # 同一登录、Core 和桥。旧审批始终未消费，只有授权版本发生变化。
+    client = PlanBackend(port=18095, token=core.key)
+    prior = client.scope()
+    assert prior.ref == core.ref and prior.tools == {GENERATED} and list(prior.roads) == [ROAD] and not prior.all_roads
+    pending = _query(core, stub, token, "planning", ASK, prediction=True)
+    old = _approval(pending)
+    before = _trace(pending)
+    root = core.steps
+    (root / "revoke-after-read").touch(exist_ok=False)
+    _query(core, stub, token, "revoked_after_read", DIRECT, code=503)
+    _query(core, stub, token, "revoked_approval", old, code=503)
+    during = core.cycle()
+    _query(core, stub, token, "still_revoked", DIRECT, code=503)
+    # 下一次广播完成后，按原来的一口一工具范围授权，不重启任何进程。
+    (root / f"restore{len(core.rows)}").touch(exist_ok=False)
+    latest = core.cycle()
+    restored = wait(root / "restored")
+    assert restored["pid"] == core.pid
+    assert wait(root / "revoked")["at"] <= during["ingress_ms"] <= during["received_ms"] <= restored["at"]
+    current = client.scope()
+    assert current.revision != prior.revision and current.ref != prior.ref
+    assert current.source == prior.source and current.roads == prior.roads and current.tools == prior.tools
+    assert not current.all_roads
+    stale = _query(core, stub, token, "stale_authority", old)
+    assert stale["meta"]["memory"]["state"] == "not_found"
+    proposal = _query(core, stub, token, "planning", ASK, prediction=True)
+    approval = _approval(proposal)
+    result = _query(core, stub, token, "approval", approval, row=latest)
+    rejected, new, completed = map(_trace, (stale, proposal, result))
+    assert before["login_ref"] and {t["login_ref"] for t in (rejected, new, completed)} == {before["login_ref"]}
+    assert before["authority_ref"] and before["authority_ref"] != new["authority_ref"]
+    assert new["authority_ref"] and rejected["authority_ref"] == new["authority_ref"] == completed["authority_ref"]
+    assert new["plan_ref"] and new["plan_ref"] != before["plan_ref"] and new["plan_ref"] == completed["plan_ref"]
+    repeat = _query(core, stub, token, "duplicate", approval)
+    assert repeat["meta"]["memory"]["state"] == "conflict"
+    print(json.dumps(dict(core_pid=core.pid, login_preserved=True, scope_rotated=True,
+                          during_revoke=during["batch_id"], restored_ms=restored["at"],
+                          stale_plan="not_found", accepted_batch=latest["batch_id"])), flush=True)
+
+
 def _switch(lab, core_stack, model_stack, core, stub, agent, old_token, pending, select):
     # 只替换已停止的服务。每次选择前，重新核验目标收据和依赖。
     from requirements.install_service import BASE
@@ -330,7 +432,8 @@ def _switch(lab, core_stack, model_stack, core, stub, agent, old_token, pending,
         pending = _approval(_query(core, restored, token, "planning", ASK, prediction=True))
         core_stack.close()
         _query(core, restored, token, "bridge_stopped", DIRECT, code=503)
-        fresh = core_stack.enter_context(_core(select("core-mcp", "current"), lab / "restarted"))
+        fresh = core_stack.enter_context(_core(select("core-mcp", "current"), lab / "restarted",
+                                               observe_grants=True))
         assert fresh.pid != core.pid and fresh.ref != core.ref
         # 老 Agent 仍持旧凭据。新 Core 不应向其提供新仓，更不能用旧缓存回答。
         row = fresh.cycle()
@@ -351,6 +454,7 @@ def _switch(lab, core_stack, model_stack, core, stub, agent, old_token, pending,
         assert stale["meta"]["memory"]["state"] == "not_found"
         new_plan = _approval(_query(fresh, restored, token, "planning", ASK, prediction=True))
         _query(fresh, restored, token, "approval", new_plan, row=row)
+        _live_revoke(fresh, restored, token)
 
 
 def main(sha, wheels, previous, old_model_sha=None, old_model=None):

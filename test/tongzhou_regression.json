@@ -1,5 +1,5 @@
 {"schema": 1, "seed_sha256": "8c5f081d392b32ad6eea1e8a264f1d7a804590166f925be49f487a1cf3e3f9c0",
- "review": {"ids": ["CTL05"], "reason": "替换或重启后原审批拒绝，重新核权后单次读取。另按原五模式门限检查正常、查询、卡住和故障，不变更控制与时限。", "base": "17ff17e77c0e3b25e3f2d3cced756d941283cca6"},
+ "review": {"ids": ["CTL05"], "reason": "单列 CTL05.34。实仓读取后在回传前撤权，校验空响应、撤权期间控制连续、同一登录重新授权后旧审批无效及新审批只能读取一次。只调整隔离专项。", "base": "d5fac707742aac863fe6370fd0b394439439cac7"},
  "scenarios": {
 
   "QA04": {
@@ -463,6 +463,7 @@
     "expected": "Agent、模型、MCP 故障不阻断控制。登记范围与账号查询权限独立，禁止空缓存冒充运行实况。",
     "counterexample": "新口热增叠加查询超时、在途撤权、切批和代理故障。健康控制帧与关闭 Agent 时一致，未授权用户看不到新增口。",
     "required": {
+      "CTL05.34": {"test": "test/test_service_chain.py:InstalledChainProofTests.test_revocation_requires_core_denial_and_no_disclosure", "kind": "synthetic"},
       "CTL05.33": {"test": "test/test_service_chain.py:InstalledChainProofTests.test_nearest_rank_latency_includes_every_measurement_once", "kind": "synthetic"},
       "CTL05.32": {"test": "test/test_service_chain.py:InstalledChainProofTests.test_separate_approval_batch_from_previous_read", "kind": "synthetic"},
       "CTL05.28": {"test": "test/test_agent_shell_boundary.py:AgentShellBoundaryTests.test_single_login_imports_no_traffic_implementation", "kind": "synthetic"},
