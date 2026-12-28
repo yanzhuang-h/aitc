@@ -144,7 +144,7 @@ class MoveDataTests(unittest.TestCase):
     def test_rejects_outside_and_corrupt_versions_including_same_basename(self):
         rollback = Path(self.meta["rollback_version_path"])
         for field in ("runtime_path", "version_path", "rollback_version_path", "active_sha256", "previous_sha256"):
-            with self.subTest(field=field), self.assertRaises(ValueError):
+            with self.subTest(field=field, guard="field"), self.assertRaises(ValueError):
                 put(self.manifest, {**self.meta, field: str(self.base / Path(self.meta[field]).name)})
                 data.inspect(self.old, self.new)
         put(self.manifest, self.meta)
@@ -161,7 +161,7 @@ class MoveDataTests(unittest.TestCase):
         for rel in ("logs_data/flow/payload.sh", "experience_pool/extra.json", "unknown",
                     "experience_versions/active_manifest.json.pending", ".aitc-upgrade/active.json",
                     "config/lib/cross_info.json", "experience_reviews/current"):
-            with self.subTest(rel=rel), self.assertRaises(ValueError):
+            with self.subTest(rel=rel, guard="rel"), self.assertRaises(ValueError):
                 put(self.shared / rel, "../../other")
                 data.inspect(self.old, self.new)
             (self.shared / rel).unlink()
@@ -187,7 +187,7 @@ class MoveDataTests(unittest.TestCase):
         for state in ({"pending_publication": True}, {"seeded_point_lane_masks": {"bad": [2]}},
                       {"rolling_table": json.loads((self.shared / data._TABLE).read_bytes()),
                        "seeded_point_lane_masks": {"1900001/U/38": [10]}}):
-            with self.subTest(state=state), self.assertRaises(ValueError):
+            with self.subTest(state=state, guard="state"), self.assertRaises(ValueError):
                 put(self.shared / data._SAMPLES, {"roads": {}, "state": state})
                 data.inspect(self.old, self.new)
         make_pool(self.shared)
@@ -250,7 +250,7 @@ class MoveDataTests(unittest.TestCase):
     def test_live_log_rewrite_or_replacement_and_late_settings_are_not_an_append(self):
         verify = data._verify
         for case in ("rewrite", "replace", "shorten", "configuration", "stopped"):
-            with self.subTest(case=case):
+            with self.subTest(case=case, guard="case"):
                 put(self.log, "prefix")
                 stage = self.new.parent / case
                 stage.mkdir(mode=0o700)
