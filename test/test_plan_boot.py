@@ -35,7 +35,7 @@ class BridgeBootTests(TestCase):
         app = Mock()
         app.http_server.port, app.tcp_server.port = 10001, 10002
         with (patch.dict(os.environ, AITC_CORE_READ_KEY=token_hex(32)),
-              patch("agents.plan_bridge.PlanBridge") as bridge):
+              patch("core.mcp.bridge.PlanBridge") as bridge):
             for port in (10001, 10002):
                 with self.assertLogs(level="WARNING"):
                     serve(app, port=port, road="1700452")
@@ -57,3 +57,49 @@ class BridgeBootTests(TestCase):
         for roads in ({}, {"1700452": "A", "1700453": "B"}):
             with self.assertRaises(PermissionError):
                 plan_scope(ReadScope("probe", "v1", roads, {GENERATED}))
+
+    def test_optional_adapter_failure_never_changes_serving_or_hides_core_error(self):
+        from contextlib import ExitStack
+        import sys
+        from threading import Event
+        from agents.plan_bridge import PlanBridge as old
+        from core.mcp.bridge import PlanBridge
+
+        self.assertIs(old, PlanBridge)
+        for case in ("missing_sdk", "failed", "held"):
+            with self.subTest(guard=case), ExitStack() as stack:
+                app, ready, release = Mock(), Event(), Event()
+                app.http_server.port, app.tcp_server.port = 10001, 10002
+                key = token_hex(32)
+                stack.enter_context(patch.dict(os.environ, AITC_CORE_READ_KEY=key))
+                warning = stack.enter_context(patch("logging.warning", side_effect=lambda *_: ready.set()))
+
+                def serve_control():
+                    self.assertTrue(ready.wait(5))
+                    release.set()
+                    raise RuntimeError("core-only-error")
+
+                def held(*args, **kwargs):
+                    ready.set()
+                    if not release.wait(8):
+                        raise TimeoutError("主循环被适配器卡住")
+                    raise RuntimeError("adapter-only-error")
+
+                if case == "missing_sdk":
+                    stack.enter_context(patch.dict(sys.modules, {"mcp.server.mcpserver": None}))
+                else:
+                    bridge = stack.enter_context(patch("core.mcp.bridge.PlanBridge",
+                        side_effect=held if case == "held" else RuntimeError("adapter-only-error")))
+                app.tcp_server.serve_forever.side_effect = serve_control
+                try:
+                    with self.assertRaisesRegex(RuntimeError, "core-only-error"):
+                        serve(app, port=18095, road="1900001")
+                finally:
+                    release.set()
+                app.start.assert_called_once()
+                app.tcp_server.serve_forever.assert_called_once()
+                app.stop.assert_called_once()
+                warning.assert_called_once_with("只读 MCP 不可用，Core 继续运行")
+                if case != "missing_sdk":
+                    self.assertIs(bridge.call_args.args[0], app.http_server.query_service)
+                    self.assertEqual(bridge.call_args.kwargs["grants"][key].roads, {"1900001": "1900001"})

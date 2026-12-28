@@ -1,161 +1,25 @@
-"""显式启用的回环 MCP。Core 持有查询层，Agent 只持有端点和独立的主体凭据。"""
+"""回环 MCP 查询客户端。旧宿主仍可显式导入已迁入 Core 的 PlanBridge。"""
 import asyncio
-from contextvars import ContextVar
-from dataclasses import replace
-from hashlib import sha256
 import json
-import math
 import re
-from secrets import token_hex
-import socket
-from threading import BoundedSemaphore, Lock, Thread
-import time
+from threading import BoundedSemaphore
 
-from .observation_contract import GENERATED, plan_reply
-from .ops_mcp import SCOPE_META, SCOPE_URI, parse_scope, plan_scope
+from app.core.models.tool_response import plan_reply
+from contracts.observation import GENERATED
+from contracts.read_scope import (
+    PLAN_HOST as _HOST, PLAN_RESPONSE_LIMIT as _LIMIT, SCOPE_META, SCOPE_URI, check_plan_limits, check_plan_token,
+)
+from .ops_mcp import parse_scope
 from .ops_projection import _link
 from .ops_trace import step
 
-_HOST = "127.0.0.1"
-_identity = ContextVar("plan_identity")
-_LIMIT = 65536
 
+def __getattr__(name):
+    if name == "PlanBridge":
+        from core.mcp.bridge import PlanBridge
 
-def _key(token):
-    if not isinstance(token, str) or not re.fullmatch(r"[a-zA-Z0-9_-]{43,128}", token):
-        raise ValueError("需要独立高熵的 Core 访问凭据")
-    return sha256(token.encode()).digest()
-
-
-def _limits(port, max_clients, timeout):
-    if (type(port) is not int or not 0 <= port <= 65535 or type(max_clients) is not int
-            or not 1 <= max_clients <= 32 or not math.isfinite(timeout) or not 0 < timeout <= 30):
-        raise ValueError("回环端口、并发或时限无效")
-
-
-class PlanBridge:
-    """每个密钥对应一个服务端主体。每次授权及重启均更新版本，批次不参与授权。"""
-
-    def __init__(self, service, *, grants, port=0, max_clients=4, timeout=5.0):
-        from core.queries.diagnostics import authorized_diagnostics
-        from .mcp_server import create_mcp_server
-
-        _limits(port, max_clients, timeout)
-        self.port, self._cap, self._timeout = port, max_clients, timeout
-        self._lock = Lock()
-        self._grants = {}
-        for token, scope in grants.items():
-            self.grant(token, scope)
-        self._running = 0
-        self._server = None
-        registry = authorized_diagnostics(service, allowed_tools={GENERATED})
-        mcp = create_mcp_server(registry, plan_scope_provider=self._scope)
-        self._app = mcp.streamable_http_app(json_response=True, stateless_http=True,
-                                            max_request_body_size=16384, host=_HOST)
-
-    def grant(self, token, scope):
-        with self._lock:
-            self._grants[_key(token)] = replace(plan_scope(scope), revision=scope.revision + "-" + token_hex(16))
-
-    def revoke(self, token):
-        with self._lock:
-            self._grants.pop(_key(token), None)
-
-    def _scope(self):
-        with self._lock:
-            return self._grants[_identity.get()]
-
-    async def __call__(self, scope, receive, send):
-        from starlette.responses import Response
-
-        if scope["type"] == "lifespan":
-            return await self._app(scope, receive, send)
-        headers = scope["headers"]
-        auth = [v for k, v in headers if k == b"authorization"]
-        match = re.fullmatch(rb"Bearer ([a-zA-Z0-9_-]{43,128})", auth[0]) if len(auth) == 1 else None
-        if (not match or [v for k, v in headers if k == b"host"] != [f"{_HOST}:{self.port}".encode()]
-                or scope["method"] != "POST" or scope["path"] != "/mcp" or scope["query_string"]
-                or any(k == b"origin" for k, _ in headers)):
-            return await Response(status_code=401)(scope, receive, send)
-        if self._running >= self._cap:
-            return await Response(status_code=503)(scope, receive, send)
-        identity = _identity.set(sha256(match[1]).digest())
-        self._running += 1
-        try:
-            try:
-                original = self._scope()
-            except KeyError:
-                return await Response(status_code=403)(scope, receive, send)
-            # 只缓存一个受限 JSON 回复。消费慢或资格变化不会延长仓锁持有时间。
-            messages = []
-            size = 0
-
-            async def collect(message):
-                nonlocal size
-                size += len(message.get("body", b""))
-                if size > _LIMIT or len(messages) >= 8:
-                    raise ValueError
-                messages.append(message)
-
-            try:
-                async with asyncio.timeout(self._timeout):
-                    await self._app(scope, receive, collect)
-                if self._scope() is not original:
-                    raise KeyError
-            except KeyError:
-                return await Response(status_code=403)(scope, receive, send)
-            except Exception:
-                return await Response(status_code=503)(scope, receive, send)
-            for message in messages:
-                await send(message)
-        finally:
-            self._running -= 1
-            _identity.reset(identity)
-
-    def start(self):
-        import uvicorn
-
-        if self._server is not None:
-            raise RuntimeError("请使用新授权启动新实例")
-        from uvicorn.protocols.http.h11_impl import H11Protocol
-
-        cap, deadline = self._cap * 3, self._timeout + 1
-
-        class BoundedHTTP(H11Protocol):
-            # 在完整请求头进入 ASGI 前就限制连接数和寿命。即使没有首字节也会释放。
-            def connection_made(self, transport):
-                super().connection_made(transport)
-                self._expiry = self.loop.call_later(deadline, transport.abort)
-                if len(self.connections) > cap:
-                    transport.abort()
-
-            def connection_lost(self, exc):
-                self._expiry.cancel()
-                super().connection_lost(exc)
-
-        self._socket = socket.create_server((_HOST, self.port), backlog=self._cap)
-        self.port = self._socket.getsockname()[1]
-        config = uvicorn.Config(self, host=_HOST, port=self.port, log_config=None, access_log=False,
-                                http=BoundedHTTP, ws="none", interface="asgi3", proxy_headers=False, limit_concurrency=self._cap * 3,
-                                timeout_keep_alive=1, timeout_graceful_shutdown=1, backlog=self._cap)
-        self._server = uvicorn.Server(config)
-        self._thread = Thread(target=self._server.run, kwargs={"sockets": [self._socket]}, daemon=True)
-        self._thread.start()
-        end = time.monotonic() + 5
-        while self._thread.is_alive() and time.monotonic() < end:
-            if self._server.started:
-                return self
-            time.sleep(0.01)
-        self.stop()
-        raise ConnectionError("Core 只读接入未启动")
-
-    def stop(self):
-        if self._server is not None:
-            with self._lock:
-                self._grants.clear()
-            self._server.should_exit = True
-            self._thread.join(2)
-            self._socket.close()
+        return PlanBridge
+    raise AttributeError(name)
 
 
 def checked_reply(result, road):
@@ -193,8 +57,8 @@ class PlanBackend:
     """单次连接有总时限，不缓存目录与证据，不自动重放工具。"""
 
     def __init__(self, *, port, token, timeout=3.0, max_clients=4):
-        _limits(port, max_clients, timeout)
-        _key(token)
+        check_plan_limits(port, max_clients, timeout)
+        check_plan_token(token)
         if not port:
             raise ValueError("需要 Core 端口")
         self._url = f"http://{_HOST}:{port}/mcp"

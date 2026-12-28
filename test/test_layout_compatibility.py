@@ -101,6 +101,7 @@ class LayoutCompatibilityTests(unittest.TestCase):
         """)
         for role, name, symbol, forbidden in (
             ("core", "runtime.plan_core", "main", ("agent", "agents", "models", "mcp")),
+            ("bridge", "core.mcp.bridge", "PlanBridge", ("agent", "agents", "models", "mcp", "datahub")),
             ("binding", "core.mcp.plans", "register_scope", ("agent", "agents", "models", "datahub")),
             ("agent", "agents.plan_cli", "main", ("datahub", "runtime", "control", "Lambdas", "safety")),
             ("wire", "contracts.observation", "parameters", ("agent", "agents", "app", "datahub", "runtime")),

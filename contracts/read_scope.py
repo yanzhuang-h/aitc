@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from hashlib import sha256
 import json
+import math
 import re
 from types import MappingProxyType
 from typing import Mapping
@@ -72,6 +73,8 @@ class ReadScope:
 
 SCOPE_URI = "aitc://core/read-scope"
 SCOPE_META = "aitc/scope-ref"
+PLAN_HOST = "127.0.0.1"
+PLAN_RESPONSE_LIMIT = 65536
 
 
 def plan_scope(scope):
@@ -79,3 +82,14 @@ def plan_scope(scope):
     if type(scope) is not ReadScope or scope.tools != {GENERATED} or scope.all_roads or len(scope.roads) != 1:
         raise PermissionError("需要单口结果仓查询授权")
     return scope
+
+
+def check_plan_token(token):
+    if not isinstance(token, str) or not re.fullmatch(r"[a-zA-Z0-9_-]{43,128}", token):
+        raise ValueError("需要独立高熵的 Core 访问凭据")
+
+
+def check_plan_limits(port, max_clients, timeout):
+    if (type(port) is not int or not 0 <= port <= 65535 or type(max_clients) is not int
+            or not 1 <= max_clients <= 32 or not math.isfinite(timeout) or not 0 < timeout <= 30):
+        raise ValueError("回环端口、并发或时限无效")
