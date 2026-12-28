@@ -564,19 +564,6 @@ def detect_glibc(root: Path) -> str | None:
     return "GLIBC_" + best
 
 
-def cleanup_test_leftovers(root: Path) -> None:
-    """测试会写日志/运行时目录，出包前必须清干净。"""
-    for extra in ("test", ".pytest_cache", "logs_data", "datahub/runtime",
-                  "infra/data/runtime"):
-        shutil.rmtree(root / extra, ignore_errors=True)
-    for pattern in ("*.log", "server.log*", "*.jsonl"):
-        for path in list(root.rglob(pattern)):
-            if path.is_file():
-                path.unlink(missing_ok=True)
-    for cache in root.rglob("__pycache__"):
-        shutil.rmtree(cache, ignore_errors=True)
-
-
 def _test_environment(root: Path) -> dict:
     env = dict(os.environ, PYTHONPATH=str(root))
     env.pop("PYTHONHOME", None)
@@ -588,48 +575,42 @@ def _test_environment(root: Path) -> dict:
     return env
 
 
-def run_test_gate(root: Path) -> dict:
-    """把仓库测试套件跑在编译产物上：只靠 import 冒烟发现不了语义差异。"""
-    step("7/8 回归测试（编译产物）")
-    tests_src = REPO / "test"
-    if not tests_src.is_dir():
-        raise ReleaseError("找不到 test/ 目录，无法做发布前回归")
+def _run_pytest(target, suite, env):
     try:
         import pytest  # noqa: F401
     except ImportError:
-        raise ReleaseError(
-            "未安装 pytest，无法跑发布前回归：\n"
-            "  .venv/bin/python -m pip install pytest\n"
-            "确需跳过请加 --skip-tests（不建议）。"
-        )
+        raise ReleaseError("未安装 pytest，无法跑发布前回归：.venv/bin/python -m pip install pytest")
 
-    target = root / "test"
-    shutil.rmtree(target, ignore_errors=True)
-    shutil.copytree(tests_src, target)
-    env = _test_environment(root)
-    started = time.time()
-    try:
-        proc = subprocess.run(
-            [sys.executable, "-m", "pytest", "test", "-q", "--tb=line",
-             "-p", "no:cacheprovider"],
-            cwd=str(root), stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-            text=True, env=env, timeout=1800,
-        )
-        output = proc.stdout
-    finally:
-        shutil.rmtree(target, ignore_errors=True)
-        cleanup_test_leftovers(root)
+    return subprocess.run(
+        [sys.executable, "-B", "-s", "-m", "pytest", suite, "-q", "--tb=line",
+         "-p", "no:cacheprovider"],
+        cwd=target, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+        text=True, env=env, timeout=1800,
+    )
 
-    summary = [ln for ln in output.splitlines() if re.search(r"\d+ (passed|failed)", ln)]
-    line = summary[-1] if summary else "（未解析到测试摘要）"
-    if proc.returncode != 0:
-        raise ReleaseError(
-            "回归测试未通过，禁止出包（编译产物与源码行为不一致）：\n  %s\n\n%s"
-            % (line, output[-2500:])
-        )
-    elapsed = time.time() - started
-    log("  %s，用时 %.0fs" % (line.strip(), elapsed))
-    return {"summary": line.strip(), "elapsed": round(elapsed, 1)}
+
+def run_test_gate(root: Path, *, suites=("test",), repository=None) -> dict:
+    """按交付提交导出夹具，只在临时编译副本中运行。"""
+    from deployment.release_tests import isolated_copy
+
+    step("7/8 回归测试（编译产物）")
+    results = {}
+    started = time.monotonic()
+    with isolated_copy(root, repository or REPO, suites) as (target, audit, info):
+        env = {key: value for key, value in _test_environment(target).items()
+               if not key.startswith(("AITC_", "NACOS_", "GIT_", "PYTEST_"))}
+        env.update(HOME=str(target.parent), PYTHONDONTWRITEBYTECODE="1", PYTHONNOUSERSITE="1",
+                   AITC_RELEASE_AUDIT_ROOT=str(audit), AITC_RELEASE_TEST_SHA=info["commit"])
+        for suite in suites:
+            proc = _run_pytest(target, suite, env)
+            lines = [line for line in proc.stdout.splitlines() if re.search(r"\d+ (passed|failed)", line)]
+            summary = lines[-1].strip() if lines else "未解析到测试摘要"
+            log(f"  {suite}  {summary}")
+            if proc.returncode or not re.search(r"\b[1-9]\d* passed\b", summary):
+                raise ReleaseError(f"回归测试未通过，禁止出包：{suite}  {summary}\n{proc.stdout[-2500:]}")
+            results[suite] = summary
+    return {**info, "summary": results["test"], "suites": results,
+            "elapsed": round(time.monotonic() - started, 1)}
 
 
 # --------------------------------------------------------------------------
