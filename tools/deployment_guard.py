@@ -216,8 +216,20 @@ def check_migration(version, shared):
         _inheritance(version.parent)
     check_node(version)
     check_node(shared, optional=True)
-    for name in ("config", "config/lib", "config_versions", ".aitc-upgrade"):
+    # 守卫早于应用加载。只检查受管配置各层，缺省文件仍由原有迁移逻辑判断。
+    for name in ("config", "config/lib", "config/runtime", "config/time_schedule",
+                 "config/time_schedule/schedule_json", "datahub", "datahub/runtime"):
+        folder = shared / name
+        check_node(folder, optional=True)
+        if name not in ("datahub", "config/time_schedule") and folder.exists():
+            for item in folder.iterdir():
+                if item.suffix == ".json":
+                    check_node(item, directory=False, optional=True, writable=False)
+    for name in ("config_versions", ".aitc-upgrade", "experience_history", "experience_reviews"):
         check_node(shared / name, optional=True)
+    # run_history.record 在启动时即追加；目录或历史文件尚未创建属于正常首装。
+    check_existing(shared / "experience_history/events.jsonl", os.O_WRONLY | os.O_APPEND)
+    _check_live_pool(shared)
     history = shared / "config_versions"
     check_existing(history / ".lock", os.O_RDWR | os.O_APPEND)
     check_existing(history / "events.jsonl", os.O_RDWR | os.O_APPEND)
@@ -226,7 +238,8 @@ def check_migration(version, shared):
 
 
 _INPUT_KINDS = ("flow", "extend", "queue", "send", "stage", "radar", "heartbeat",
-                "boyan", "overflowWarning", "flow_pre", "queue_pre", "online", "shadow")
+                "boyan", "overflowWarning", "flow_pre", "queue_pre", "online", "shadow",
+                "phase_check", "history")
 
 
 def _log_day():
@@ -235,11 +248,17 @@ def _log_day():
 
 
 def _check_data(shared):
-    for name in ("datahub", "datahub/runtime", "experience_reviews", "logs_data",
+    for name in ("logs_data", "logs_data/experience_pool", "logs_data/experience_pool/daily",
                  "server_logs", "daily_exports"):
         check_node(shared / name, optional=True)
+    # 日更和启动补跑都可能落在已有日期目录，不只复核当前日期。
+    daily = shared / "logs_data/experience_pool/daily"
+    if daily.exists():
+        for folder in daily.iterdir():
+            if folder.match("????-??-??"):
+                check_node(folder)
     check_existing(shared / "daily_exports/.export.lock", os.O_WRONLY | os.O_APPEND)
-    for name in ("experience_reviews/current", "export_daily.sh",
+    for name in ("export_daily.sh",
                  ".aitc-upgrade/active.json", ".aitc-upgrade/handover.json", ".aitc-upgrade/ready.json"):
         check_node(shared / name, directory=False, optional=True, writable=False)
     day = _log_day()
@@ -248,7 +267,22 @@ def _check_data(shared):
         check_node(folder, optional=True)
         name = f"flow_time_allocator_{day}.jsonl" if kind == "shadow" else f"{day}_{kind}.txt"
         check_existing(folder / name, os.O_WRONLY | os.O_APPEND)
+    # 旧单点仍按路口写分钟文件，预测器直接重写当日 JSON。只探测，不清空既有文件。
+    exp = shared / "logs_data/EXP"
+    check_node(exp, optional=True)
+    if exp.exists():
+        for road in exp.iterdir():
+            if road.name.isdecimal():
+                check_node(road)
+    for kind in ("flow_predictions", "queue_predictions"):
+        folder = shared / "logs_data" / kind
+        check_node(folder, optional=True)
+        check_existing(folder / f"{kind}_{day}.json", os.O_WRONLY)
+
+
+def _check_live_pool(shared):
     marker = shared / "experience_reviews/current"
+    check_node(marker, directory=False, optional=True, writable=False)
     if marker.exists():
         token = marker.read_text().strip()
         if not token or token in (".", "..") or Path(token).name != token:
@@ -259,8 +293,15 @@ def _check_data(shared):
         check_node(active)
     else:
         active = shared
+    check_pool(active)
+
+
+def check_pool(active):
+    """验证选中的池。日更以 a+ 打开两个锁，预检不建锁、不占锁。"""
     for name in ("experience_pool", "experience_pool/runs", "experience_versions"):
         check_node(active / name, optional=True)
+    for name in ("online_experience_samples.json.lock", "online_experience.json.lock"):
+        check_existing(active / "experience_pool" / name, os.O_RDWR | os.O_APPEND)
     for name in ("experience_pool/online_experience.json", "experience_pool/online_experience_samples.json",
                  "experience_pool/online_experience_rolling.json", "experience_versions/active_manifest.json"):
         check_node(active / name, directory=False, optional=True)
@@ -343,12 +384,10 @@ def revoke_local_attempt(version, shared):
         return
     if shared != version.parent / "shared" or version.resolve() != version:
         raise ValueError("无法确认候选版本与实例绑定")
-    # 只核验既有对象的身份。继承 ACL 和历史锁可用性留给完整预检，
-    # 否则新的合法预检在此处失败，修复目录后旧回执又会生效。
-    for folder in (version.parent, version, shared, shared / ".aitc-upgrade"):
-        check_node(folder, writable=False, optional=folder in (shared, shared / ".aitc-upgrade"))
-    check_node(shared / ".aitc-upgrade/active.json", directory=False, writable=False, optional=True)
-    _active_version(shared)
+    # 拒绝在不可信 shared 上读写。这里只能注销本账户、本候选目录的许可，
+    # 共享根及活动记录的身份仍由随后的完整预检核实，不能反过来阻止撤销。
+    check_node(version.parent, writable=False)
+    check_node(version, writable=False)
     writer = inspect_writer(version.parent)
     if writer and writer[2] != os.geteuid():
         raise ValueError("服务进程 UID 与部署账户不同")
@@ -523,13 +562,14 @@ def diagnose(version):
         show(version / name)
     show(version / ".aitc-maintenance.lock", "锁")
     for name in (".aitc-upgrade", "config", "config/lib", "config_versions", "experience_pool",
-                 "experience_versions", "experience_reviews", "daily_exports", "logs_data", "server_logs"):
+                 "experience_history", "experience_versions", "experience_reviews", "daily_exports", "logs_data", "server_logs"):
         show(shared / name)
     for name in _INPUT_KINDS:
         show(shared / "logs_data" / name)
     for name in (".aitc-start.lock", "config_versions/.lock", "daily_exports/.export.lock"):
         show(shared / name, "锁")
     show(shared / "config_versions/events.jsonl", "追加")
+    show(shared / "experience_history/events.jsonl", "追加")
     show(shared / ".aitc-upgrade/active.json", "只读")
     if denied:
         print("只核实上述冲突，勿改活动文件、锁或递归改权。禁止停旧。")
