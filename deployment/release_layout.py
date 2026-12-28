@@ -146,6 +146,8 @@ CRITICAL_IMPORTS = [
     "safety.service",
     "datahub",
     "datahub.traffic_schemas",
+    "core.datahub.validation",
+    "datahub.validation",
     "models",
     "agent",
     "agents",
