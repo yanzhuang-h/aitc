@@ -22,7 +22,7 @@ def sandbox():
     if not (__debug__ and os.getpid() == 1 and os.geteuid() == os.getegid() == 0
             and sys.version_info[:2] == (3, 11) and sys.flags.isolated and sys.flags.no_site and sys.dont_write_bytecode):
         raise SystemExit("只能在隔离演练入口运行")
-    uid, mode, sha = sys.argv[1:]
+    uid, mode, old, label, target, digest, sha = sys.argv[1:]
     assert int(uid) > 0 and Path("/proc/self/uid_map").read_text().split() == ["0", uid, "1"]
     assert Path("/proc/self/root").readlink() == Path("/") and not Path("/srv/shared").exists()
     assert any(row.split()[1:3] == ["/", "tmpfs"] for row in Path("/proc/mounts").read_text().splitlines())
@@ -33,10 +33,10 @@ def sandbox():
         flags = struct.unpack("16sH22x", fcntl.ioctl(sock, 0x8913, arg))[1]
         fcntl.ioctl(sock, 0x8914, struct.pack("16sH22x", b"lo", flags | 1))
     print(json.dumps(dict(mode=mode, mapped_from=uid, sha=sha, python=sys.version.split()[0], synthetic=True)))
-    return mode
+    return mode, sha, (old, label, target, digest)
 
 
-MODE = sandbox()
+MODE, HELPER_SHA, EXPECTED_PAIR = sandbox()
 HELPER = Path("/srv/aitc/helper")
 sys.path.insert(0, str(HELPER))
 from root_move import data, materials as m
@@ -48,7 +48,7 @@ HTTP, TCP = 27811, 27812
 MATERIAL = HELPER.parent / "material"
 BASE = HELPER.parent / "TLSserver"
 SOURCE = Path("/home/user/Server_AITC/TLSserver")
-UPGRADE = m.FIX if (MATERIAL / m.FIX).is_dir() else m.NEXT
+UPGRADE = m.FIX if Path("/root/build.tar").is_file() else m.NEXT
 OLD, FIRST, RESERVE, NEW = SOURCE / m.OLD, BASE / m.OLD, BASE / m.RESERVE, BASE / UPGRADE
 # 仅限 tmpfs，版本号是合成标识，commit 使用本次实测 SHA。
 DEV = BASE / "AITC-V3.0.9999.1"
@@ -76,6 +76,8 @@ def setup():
     assert not SOURCE.exists() and not BASE.exists()
     manifest = {}
     site = m.Site(SOURCE, BASE, MATERIAL, PYTHON, HTTP, TCP, UPGRADE)
+    receipt = site.rehearsal_identity(*EXPECTED_PAIR)
+    assert {p.name for p in MATERIAL.glob("AITC-V*")} == site.commits.keys()
     wheels = sorted(Path("/opt/wheels").glob("*.whl"))
     if UPGRADE == m.FIX:
         rows = Path("/root/wheels.sha256").read_text().splitlines()
@@ -134,7 +136,9 @@ AITC_RESULT_SEND_INTERVAL_SECONDS=2
         approvals[name] = dict(path=str(upload), sha256=m.digest(upload))
     write(HELPER / "approval.json", approvals)
     invoke(HELPER, PYTHON, "-I", "-B", "-S", HELPER / "root_move/import_kit.py")
-    assert m.verify(m.Site.load(HELPER)) == manifest
+    imported = m.Site.load(HELPER)
+    assert imported == site and m.verify(imported) == manifest
+    log("version_verified", mode=MODE, helper_commit=HELPER_SHA, synthetic=True, **receipt)
     log("import", files=sum(map(len, manifest.values())), synthetic_zip=True)
     # 旧目录混合属主由 verify_deploy_permissions 单独核验。这里仅构造 0777 源，不修改迁入后的任何权限。
     origin = FIRST if MODE in ("blocked", "retry") else OLD
@@ -385,7 +389,7 @@ def install_candidate():
     assert (DEV / "requirements.txt").read_bytes() == (MATERIAL / UPGRADE / "offline_wheels/requirements.txt").read_bytes()
     shutil.copytree(MATERIAL / UPGRADE / "offline_wheels", DEV / "offline_wheels")
     shutil.copyfile(MATERIAL / UPGRADE / ".env", DEV / ".env")
-    write(DEV / "release-info.json", dict(version=DEV.name.removeprefix("AITC-V"), commit=sys.argv[-1]))
+    write(DEV / "release-info.json", dict(version=DEV.name.removeprefix("AITC-V"), commit=HELPER_SHA))
 
 
 def rejected():
