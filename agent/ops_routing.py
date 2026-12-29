@@ -4,8 +4,9 @@ from dataclasses import dataclass, field
 from datetime import datetime
 import re
 
-from agents.observation_contract import (
-    BJ, FIELDS, GENERATED, KINDS, LATEST, LEARNING, PASSAGES, SENT, TOOLS,
+from .ops_time import BJ
+from contracts.observation import (
+    FIELDS, GENERATED, KINDS, LATEST, LEARNING, PASSAGES, SENT, TOOLS,
 )
 from contracts.read_scope import DIAGNOSTICS, ROUND_PARAMS, ROUND_TOOLS, SEND, WAVE, WHY
 

@@ -96,7 +96,7 @@ agent_install=(python3.11 -I requirements/install_agent.py "$root")
 
 每个版本按自己的文件清单和安装收据逐项核验。不要从新目录向旧版本追加文件，或按目录整包复制。单口仓库读取和授权适配分别留在 Core 的 `core/queries/` 与 `core/mcp/`。
 
-Core 和整包保留完整 DataHub 初始化及原来的安全校验。旧接口仍从 `agents.observation_queries` 导入。本地注册工具时才加载取证实现。独立试点只允许授权单口的 `query_latest_plan`，缺少 Core 返回不可用，不能改读本机文件。工作日计算不属于独立 Agent。MCP 仍可能间接安装 `pydantic-settings`。
+Core 和整包保留完整 DataHub 初始化及原来的安全校验。旧接口仍从 `agents.observation_queries` 导入。独立登录直接用 agent.ops_backend 绑定单口工具，时间解析归 agent.ops_time。旧版 agents.observation_contract 继续随包提供，只有整包请求本地工具时才加载读仓和历史取证实现。独立试点只允许授权单口的 `query_latest_plan`，缺少 Core 返回不可用，不能改读本机文件。工作日计算不属于独立 Agent。MCP 仍可能间接安装 `pydantic-settings`。
 
 ## 两个只读入口
 
