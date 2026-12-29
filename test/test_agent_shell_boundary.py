@@ -34,7 +34,8 @@ assert login.harness.traffic_handlers is None
 status, reply = login.query(dict(intent=GENERATED, cross_id="1900001"), None)
 assert status == 200 and reply["data"]["status"] == "no_match"
 backend.invoke_scoped.assert_called_once_with(GENERATED, {"cross_id": "1900001"}, expected_scope=scope.ref)
-blocked = {"app", "app.core.traffic_handlers", "agents.tools", "agents.qwen_agent", "agents.observation_queries",
+blocked = {"agents.observation_contract", "agents.ops_backend", "agents.round_diagnosis",
+           "app", "app.core.traffic_handlers", "agents.tools", "agents.qwen_agent", "agents.observation_queries",
            "core", "control", "datahub", "runtime", "safety"}
 assert not blocked & sys.modules.keys(), blocked & sys.modules.keys()
 """

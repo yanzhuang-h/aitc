@@ -10,7 +10,8 @@ from contracts.tool_response import ToolResponse
 from infra.tool_registry import ToolRegistry
 from contracts import unique_keys
 from agent.models import ModelDisabledError, ModelRequest, as_model_gateway
-from agents.observation_contract import FLOW_ID, LATEST, SENT, PASSAGES, LEARNING, _moment
+from contracts.observation import FLOW_ID, LATEST, SENT, PASSAGES, LEARNING
+from .ops_time import observation_moment as _moment
 from .ops_routing import (
     DIAGNOSTICS, MERGED_FIELDS, SEND, WHY, WAVE, QueryTurn, linked_send_batch, missing_fields, tool_arguments, validate_request,
     verified_round,
@@ -18,7 +19,7 @@ from .ops_routing import (
 from agent.models.usage import model_label, reported_usage, safe_response_id
 from .ops_prompts import TIMING_SKILL, prompt
 from . import ops_plan
-from agents.ops_backend import bind_scope
+from .ops_backend import bind_scope, register_observations
 from .ops_projection import _args, bound_steps, result_facts
 from .ops_trace import query_trace, step
 from .endpoint_breaker import endpoint_id, shared_breakers
@@ -197,12 +198,10 @@ class OpsAgent:
         self.backend = ops_backend
         self.roads = roads
         if plan_only:
-            from agents.observation_contract import register
-
             if ops_backend is None or isinstance(ops_backend, ToolRegistry) or query_service is not None:
                 raise ValueError("独立试点只接受有范围绑定的查询后端")
             registry = ToolRegistry()
-            register(registry, backend=ops_backend, plan_only=True)
+            register_observations(registry, backend=ops_backend, plan_only=True)
         elif registry is None:
             from agents.tools import DataQueryTools
 

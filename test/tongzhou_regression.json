@@ -1,5 +1,5 @@
 {"schema": 1, "seed_sha256": "8c5f081d392b32ad6eea1e8a264f1d7a804590166f925be49f487a1cf3e3f9c0",
- "review": {"ids": ["QA04", "CTL05"], "reason": "独立 Agent 移出 app 依赖，验证共享响应、注册表、校验类型的两种导入顺序和对象身份。单口登录与异目录加载排除 app。补旧清单回切、新旧混装和缺件拒绝，原回归继续核对整包及单口授权。", "base": "a9aaa7294e0889abc78cf4414c513211d513bd71"},
+ "review": {"ids": ["QA04", "CTL05"], "reason": "独立登录从 Agent 直接绑定唯一单口工具，缺少后端必须拒绝。复用双向导入、整包直查和跨目录测试，补核旧入口、北京时间跨年与非法截止点、注册不读本地。", "base": "6d7b0138c1a5d93a456927dded079c4819090cc5"},
  "scenarios": {
 
   "QA04": {
@@ -468,6 +468,7 @@
       "CTL05.36": {"test": "test/test_http_runtime_server.py:HttpRuntimeServerTest.test_query_rejects_duplicate_keys_before_session_and_handler", "kind": "isolated_tcp"},
       "CTL05.37": {"test": "test/test_plan_service.py:PlanServiceTests.test_ambiguous_confirmation_does_not_claim_plan_or_consult_core", "kind": "isolated_tcp"},
       "CTL05.38": {"test": "test/test_read_scope_wire.py:ReadScopeWireTests.test_shared_decoder_rejects_duplicates_in_scope_evidence_and_model_actions", "kind": "synthetic"},
+      "CTL05.41": {"test": "test/test_observation_wire.py:ObservationWireTests.test_plan_binding_and_beijing_cutoff_do_not_need_local_sources", "kind": "synthetic"},
       "CTL05.40": {"test": "test/test_service_install.py:ServiceInstallTests.test_shared_tool_modules_are_complete_without_application_files", "kind": "synthetic"},
       "CTL05.39": {"test": "test/test_service_install.py:ServiceInstallTests.test_agent_manifest_removes_store_and_retains_exact_legacy_pair", "kind": "synthetic"},
       "CTL05.35": {"test": "test/test_service_chain.py:InstalledChainProofTests.test_dynamic_proof_requires_same_batch_flow_and_protected_shared_stage", "kind": "synthetic"},

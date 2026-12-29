@@ -29,6 +29,10 @@ else:
     from contracts import observation as wire
     assert not {"app", "runtime", "datahub", "agents", "agent", "models", "core", "control", "mcp"} & sys.modules.keys()
     from agents import observation_contract as old
+from agent.ops_time import BJ, observation_moment
+from agent.ops_backend import register_observations
+assert old.BJ is BJ and old._moment is observation_moment
+assert old.register_observations is register_observations
 assert "datahub" not in sys.modules
 from datahub import classifier, flow_index
 from agents import observation_queries
@@ -43,6 +47,34 @@ assert classifier.classify_data({"ycsb_xsfx": "U"}).kind is wire.DataKind.FLOW
                 run = subprocess.run([sys.executable, "-I", "-B", "-c", probe, order],
                                      cwd=release.REPO, text=True, capture_output=True, timeout=30)
                 self.assertEqual(run.returncode, 0, run.stderr)
+
+    def test_plan_binding_and_beijing_cutoff_do_not_need_local_sources(self):
+        from agent.ops_backend import register_observations
+        from agent.ops_time import observation_moment
+        from agents import observation_contract as legacy
+
+        self.assertIsNone(observation_moment(None, None))
+        self.assertEqual(observation_moment("2026-12-31", "23:59").isoformat(),
+                         "2026-12-31T23:59:00+08:00")
+        self.assertEqual(observation_moment("2027-01-01", "00:00:01").second, 1)
+        for day, time in ((None, "08:00"), ("2026-12-29", None), ("2026-12-29", "8:00"),
+                          ("2026-02-29", "08:00"), ("2026-12-29", "24:00")):
+            with self.assertRaises(ValueError):
+                observation_moment(day, time)
+        backend = Mock()
+        with patch("agents.observation_queries._local_handlers") as load:
+            for bind in (legacy.register, register_observations):
+                registry = ToolRegistry()
+                with self.assertRaisesRegex(ValueError, "缺少查询后端"):
+                    bind(registry, backend=None, plan_only=True)
+                self.assertEqual(registry.names(), [])
+                bind(registry, backend=backend, plan_only=True)
+                self.assertEqual(registry.names(), [wire.GENERATED])
+            with self.assertRaisesRegex(ValueError, "缺少本地观测处理器"):
+                register_observations(ToolRegistry(), backend=None)
+            load.assert_not_called()
+            backend.scope.assert_not_called()
+            backend.invoke_scoped.assert_not_called()
 
     def test_core_and_agent_shape_scope_and_serialization(self):
         name, road = wire.GENERATED, "1900001"

@@ -107,7 +107,8 @@ class LayoutCompatibilityTests(unittest.TestCase):
             ("bridge", "core.mcp.bridge", "PlanBridge", ("agent", "agents", "models", "mcp", "datahub")),
             ("binding", "core.mcp.plans", "register_scope", ("agent", "agents", "models", "datahub")),
             ("backend", "agent.plan_backend", "PlanBackend", ("app", "core", "datahub", "runtime", "control", "safety")),
-            ("agent", "agents.plan_cli", "main", ("app", "core", "datahub", "runtime", "control", "Lambdas", "safety")),
+            ("agent", "agents.plan_cli", "main", ("app", "core", "datahub", "runtime", "control", "Lambdas", "safety",
+                                                  "agents.observation_contract", "agents.ops_backend")),
             ("wire", "contracts.observation", "parameters", ("agent", "agents", "app", "datahub", "runtime")),
         ):
             with self.subTest(guard=role):

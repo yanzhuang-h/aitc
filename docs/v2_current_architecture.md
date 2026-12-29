@@ -69,6 +69,7 @@ LangGraph 仍是 LangChain 的运行依赖。总控已移除轮次诊断中手�
 ### 仍有交叉依赖的位置
 
 - `runtime.application._build_agents` 与 `runtime.http_server` 仍为整包装配原 Agent、查询和会话。只关闭 LLM 时保留显式查询。移除这些连接前须有等价 HTTP、登录及错误响应对照。
+- 独立登录通过 [register_observations](../agent/ops_backend.py) 绑定唯一的 `query_latest_plan`，注册时不读取授权或业务数据。[ops_time](../agent/ops_time.py) 统一解析观测时刻。旧的 `agents.observation_contract` 仍提供兼容入口，整包请求本地工具时才读取 [本地处理器](../agents/observation_queries.py)。
 - 整包的 `agent.ops_agent` 按需加载 `agents.tools` 和轮次诊断，`agent.ops_plan` 的本地分支仍读取归档。`core.queries.diagnostics.authorized_diagnostics` 在单口工具之外仍用旧注册表。独立试点由 `ops_plan_only=True` 与单口工厂隔离。须逐项核对工具、来源、范围和错误契约后再拆其余读取。
 - 独立 Agent 只带[注册表](../infra/tool_registry.py)、[校验类型](../infra/schema_types.py)和只读契约，无需安装 `app/` 或 `lib/`。原 `app.core.tool_registry`、`app.core.models.contract_types` 和 `app.core.models.tool_response` 保留同一模块身份。整包按需导入交通处理器和本地配置，独立登录从 Core 授权中取得路口范围。参见[两个只读入口](ops_install_modes.md#两个只读入口)。
 

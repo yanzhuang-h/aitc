@@ -4,11 +4,12 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any, Mapping
 
-from app.core.models import ToolResponse
-from app.core.tool_registry import ToolRegistry
+from contracts.tool_response import ToolResponse
+from infra.tool_registry import ToolRegistry
 from contracts import read_scope
-from .observation_contract import FIELDS, register as register_observations
-from .ops_backend import OpsReadBackend, read_handler
+from contracts.observation import FIELDS
+from agent.ops_backend import OpsReadBackend, read_handler
+from .observation_contract import register as register_observations
 
 if TYPE_CHECKING:
     from datahub import MemoryQueryLayer

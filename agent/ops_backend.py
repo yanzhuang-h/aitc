@@ -6,6 +6,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from typing import Any, Mapping, Protocol
 
+from contracts.observation import GENERATED, TOOLS, parameters
 from contracts.tool_response import ToolResponse
 from infra.tool_registry import ToolRegistry
 from contracts.read_scope import ReadScope
@@ -77,6 +78,19 @@ def read_handler(name, schema, local, backend: OpsReadBackend | ToolRegistry | N
         return ToolResponse.ok(summary, data).to_dict()
 
     return read
+
+
+def register_observations(registry, *, backend, plan_only=False, local=None):
+    """整包提供本地处理器或远端后端。单口登录只能绑定远端的最新入仓方案。"""
+    if backend is None:
+        if plan_only:
+            raise ValueError("独立试点缺少查询后端")
+        if local is None:
+            raise ValueError("缺少本地观测处理器")
+    for name in (GENERATED,) if plan_only else TOOLS:
+        schema = parameters(name)
+        handler = local[name] if backend is None else None
+        registry.register(name, TOOLS[name][0], schema, read_handler(name, schema, handler, backend))
 
 
 def __getattr__(name):

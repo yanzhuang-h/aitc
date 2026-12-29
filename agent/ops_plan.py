@@ -10,13 +10,13 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from agents.ops_backend import current_scope
-from agents.observation_contract import BJ, GENERATED, KINDS, LATEST, LEARNING, MEMBER, PASSAGES, SENT
+from .ops_backend import current_scope
+from contracts.observation import GENERATED, KINDS, LATEST, LEARNING, MEMBER, PASSAGES, SENT
 from .ops_routing import (
     DIAGNOSTICS, SEND, WHY, WAVE, _ARCHIVE, _fields, _unsupported_passage_window,
     missing_fields, tool_arguments, validate_request, verified_round,
 )
-from .ops_time import normalize_time
+from .ops_time import BJ, normalize_time
 
 MAX_TOOL_CALLS = 4
 LABELS = {
