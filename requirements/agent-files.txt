@@ -51,10 +51,12 @@ agents/plan_service.py
 agents/registry.py
 agent/skills/aitc-timing-evidence/SKILL.md
 contracts/__init__.py
+contracts/evidence_time.py
 contracts/observation.py
 contracts/read_scope.py
 contracts/tool_response.py
 infra/__init__.py
+infra/evidence_trace.py
 infra/schema_types.py
 infra/tool_registry.py
 models/__init__.py

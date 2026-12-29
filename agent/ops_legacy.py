@@ -7,7 +7,8 @@ import os
 import re
 
 from . import ops_agent as core
-from agents.observation_queries import GENERATED, LATEST, LEARNING, MEMBER, PASSAGES, SENT, archive_limit
+from contracts.observation import GENERATED, LATEST, LEARNING, MEMBER, PASSAGES, SENT
+from core.queries.observations import archive_limit
 from .ops_agent import (
     MAX_TOOL_CALLS, LOOP_SECONDS, _TIMING_SECTIONS, _clarify, _link_evidence,
     _summary_action, _tool_failed, endpoint_id, step,
@@ -20,7 +21,7 @@ from .ops_routing import (
     tool_arguments, verified_round,
 )
 from .ops_time import normalize_time
-from agents.tools import DataQueryTools
+from contracts.read_scope import ROUND_TOOLS
 
 
 @dataclass(frozen=True, slots=True)
@@ -197,7 +198,7 @@ def _choose_round(previous, text, args, name, body, route):
             args.pop("cross_id", None)
         args["batch_id"] = short[1]
         name = previous["tool"]
-    if name and name not in DataQueryTools.ROUND_TOOLS and not (
+    if name and name not in ROUND_TOOLS and not (
         name == LEARNING and not DAILY_LEARNING.search(text) and (previous["tool"] == LEARNING or _batch_learning(text))
     ):
         return name
@@ -255,7 +256,7 @@ def _follow_up(previous, text, args, name, route):
     if not name and not {"cross_id", "date", "time"} <= args.keys() and (ordered := ORDERED.search(text)):
         # 复用同轮定位，不给“最近一次”、学习来源日或其他独立问题加过滤条件。
         if (_ROUND_REFERENCE.search(text[:ordered.end("first")])
-                and diagnostic_intent(ordered["first"]) in DataQueryTools.ROUND_TOOLS):
+                and diagnostic_intent(ordered["first"]) in ROUND_TOOLS):
             anchor = verified_round(previous)
             if (not anchor or _switches_round(text, anchor["batch_id"])
                     or any(anchor.get(k) != v for k, v in args.items())):
@@ -270,7 +271,7 @@ def _follow_up(previous, text, args, name, route):
     same_batch = name == LEARNING and _batch_learning(text)
     same_day = name in (LATEST, GENERATED, SENT) and _DAY_REFERENCE.search(text)
     if not (_REFERENCE.search(text) or same_batch or same_day or route.get("choice_index")
-            or (choices and (batch or args.get("time") or name in DataQueryTools.ROUND_TOOLS))):
+            or (choices and (batch or args.get("time") or name in ROUND_TOOLS))):
         return
     args.setdefault("cross_id", road)
     if "date" in args and args["date"] != previous.get("date"):
@@ -280,7 +281,7 @@ def _follow_up(previous, text, args, name, route):
             args.setdefault("date", previous["date"])
         return
     anchor = previous.get("round_anchor")
-    if not choices and (same_batch or name in DataQueryTools.ROUND_TOOLS):
+    if not choices and (same_batch or name in ROUND_TOOLS):
         if _switches_round(text, batch or (anchor or previous).get("batch_id")):
             return "请明确给出要改查的路口、日期和时刻，或明确指定批次。"
         if (anchor and batch in (None, anchor["batch_id"])
@@ -326,7 +327,7 @@ def _follow_up(previous, text, args, name, route):
             if previous.get(key) and not (key == "observation_id" and "#L" in previous[key]):
                 args.setdefault(key, previous[key])
         return
-    if name not in DataQueryTools.ROUND_TOOLS:
+    if name not in ROUND_TOOLS:
         return
     if choices:
         if not batch:
@@ -349,7 +350,7 @@ def _unresolved_reference(text, name, args):
         return "请直接给出要查询的路口、时间或批次，不使用排除条件。"
     if "cross_id" not in args and re.search(r"换(?:到|个|一个|另一个)?路口|(?:另一个|别的|其他|[上下]一?个|隔壁)路口", text):
         return "请提供要切换到的路口编号。"
-    if name in DataQueryTools.ROUND_TOOLS and re.search("最近|最新|上一笔|上一次", text) and "time" not in args:
+    if name in ROUND_TOOLS and re.search("最近|最新|上一笔|上一次", text) and "time" not in args:
         return "请补充北京时间日期、时刻，以定位目标批次。"
     # 只继承明确指代的同一批。未能识别的时间或相邻批次不能默认为旧批次。
     remaining = re.sub(r"(?<!\d)(?:\d{4}-\d{2}-\d{2}|\d{2}:\d{2}(?::\d{2})?)(?!\d)", "", text)

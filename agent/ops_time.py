@@ -1,20 +1,9 @@
 """总控问句中的显式北京时间。只规范写法，不推断缺失日期，也不选择候选轮次。"""
 
 import re
-from datetime import date, datetime, time
-from zoneinfo import ZoneInfo
+from datetime import date, time
 
-BJ = ZoneInfo("Asia/Shanghai")
-
-
-def observation_moment(day, clock):
-    if day is None and clock is None:
-        return None
-    if not day or not clock:
-        raise ValueError("请同时给出北京时间的日期和时刻")
-    if not re.fullmatch(r"[0-9]{2}:[0-9]{2}(?::[0-9]{2})?", clock):
-        raise ValueError("北京时间格式 HH:MM 或 HH:MM:SS")
-    return datetime.fromisoformat(f"{date.fromisoformat(day)}T{clock}").replace(tzinfo=BJ)
+from contracts.evidence_time import BJ, observation_moment
 
 
 _WIDTH = str.maketrans("０１２３４５６７８９／．－", "0123456789/.-")

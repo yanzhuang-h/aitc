@@ -12,7 +12,7 @@ from contracts.observation import (
 def register(registry, service=None, *, backend=None, plan_only=False):
     local = None
     if backend is None and not plan_only:
-        from .observation_queries import _local_handlers
+        from core.queries.observations import _local_handlers
 
         local = _local_handlers(service)
     register_observations(registry, backend=backend, plan_only=plan_only, local=local)

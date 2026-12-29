@@ -61,7 +61,8 @@ class ServiceInstallTests(TestCase):
         from unittest.mock import patch
 
         root = release.REPO
-        modules = ("contracts.tool_response", "infra.tool_registry", "infra.schema_types")
+        modules = ("contracts.tool_response", "infra.tool_registry", "infra.schema_types",
+                   "contracts.evidence_time", "infra.evidence_trace")
         entries = [(name, name.replace(".", "/") + ".py") for name in modules]
         self.assertTrue(set(modules) <= set(release.CRITICAL_IMPORTS))
         if (root / "release-info.json").is_file() and not (root / "requirements.txt").exists():
@@ -75,7 +76,8 @@ class ServiceInstallTests(TestCase):
         common = {"infra/__init__.py", *(path for _, path in entries)}
         self.assertTrue(common <= files)
         self.assertFalse(any(name.startswith("app/") for name in files))
-        self.assertEqual({name for name in files if name.startswith("infra/")}, common - {"contracts/tool_response.py"})
+        self.assertEqual({name for name in files if name.startswith("infra/")},
+                         {name for name in common if name.startswith("infra/")})
         old = (files - common) | install_agent._LEGACY_APP
         with TemporaryDirectory() as directory, patch.object(install_agent, "_prepare") as prepare:
             src = Path(directory)
@@ -95,12 +97,14 @@ class ServiceInstallTests(TestCase):
                     install(invalid)
             (src / "contracts").mkdir()
             (src / "contracts/tool_response.py").touch()
+            install(files - install_agent._EVIDENCE_FILES)
+            (src / "contracts/evidence_time.py").touch()
             install(files)
-            for invalid in (old, files | {"app/__init__.py"}, files | {"infra/logging.py"},
+            for invalid in (old, files - install_agent._EVIDENCE_FILES, files | {"app/__init__.py"}, files | {"infra/logging.py"},
                             files - common, *(files - {name} for name in common)):
                 with self.assertRaisesRegex(ValueError, "独立清单"):
                     install(invalid)
-            self.assertEqual(prepare.call_count, 3)
+            self.assertEqual(prepare.call_count, 4)
 
     def test_agent_manifest_removes_store_and_retains_exact_legacy_pair(self):
         from unittest.mock import patch

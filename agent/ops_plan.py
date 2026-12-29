@@ -3,14 +3,13 @@
 from datetime import date, datetime, timedelta
 from hashlib import sha256
 import json
-import os
 import re
-from pathlib import Path
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
 from .ops_backend import current_scope
+from contracts.evidence_time import archive_window_end
 from contracts.observation import GENERATED, KINDS, LATEST, LEARNING, MEMBER, PASSAGES, SENT
 from .ops_routing import (
     DIAGNOSTICS, SEND, WHY, WAVE, _ARCHIVE, _fields, _unsupported_passage_window,
@@ -87,24 +86,12 @@ def scope_for(host):
 def roads_for(host):
     if scope := scope_for(host):
         return scope.roads
-    from app import paths
-    from datahub.archive import day_snapshot, verified_day
-    root = Path(os.getenv("AITC_DIAGNOSTIC_LOG_DIR", paths.DATA_ROOT))
-    if package := verified_day():
-        file = day_snapshot(root, package, "config", "lib/cross_info.json")
-        if not file:
-            raise Ask("日包路口配置缺失或日内有变动，无法核实统一路口目录。")
-    else:
-        if host.roads is not None:
-            return host.roads
-        file = root / "cross_info.json"
-        if not file.is_file():
-            file = paths.CONFIG_BASE / "lib" / "cross_info.json"
+    from core.queries.observations import RoadDirectoryError, local_roads
+
     try:
-        raw = json.loads(file.read_bytes())
-        return {k: v.get("cross_name") or v.get("crossName") or "" for k, v in raw.items()}
-    except (OSError, ValueError, AttributeError):
-        raise Ask("无法核验路口目录，请检查当前归档的 cross_info.json。") from None
+        return local_roads(host.roads)
+    except RoadDirectoryError as error:
+        raise Ask(str(error)) from None
 
 
 def context(text, previous, draft, descriptions, explicit):
@@ -375,9 +362,14 @@ def build(host, request):
     if road and road not in roads:
         raise Ask("路口登记已变化，请重新核对。")
     if args.get("archive_end") and args.get("date"):
-        from agents.observation_queries import archive_limit
+        day = date.fromisoformat(args["date"])
+        if scope:
+            # 远端日包的日期限制由持有该包的 Core 查询时核对。
+            archive_window_end(day, args["archive_end"])
+        else:
+            from core.queries.observations import archive_limit
 
-        archive_limit(date.fromisoformat(args["date"]), args["archive_end"])
+            archive_limit(day, args["archive_end"])
     steps, used = [], set()
     anchor = flow = None
     latest_anchor = False
