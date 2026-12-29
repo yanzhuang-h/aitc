@@ -159,15 +159,19 @@ def _traffic_inputs(steps, config):
     timetable.parent.mkdir(parents=True, exist_ok=True)
     save(timetable, compile_timetable(*timetable_for([ROAD])))
     table = capacity_for([ROAD])
-    save(shared / "active.json", table)
-    save(shared / "manifest.json", dict(active_sha256=_canonical_hash(table),
-                                        seeded_point_lane_masks={f"{ROAD}/U/49": [1, 2]}))
+    active = shared / "experience_pool/online_experience.json"
+    manifest = shared / "experience_versions/active_manifest.json"
+    active.parent.mkdir(exist_ok=True)
+    manifest.parent.mkdir(exist_ok=True)
+    save(active, table)
+    save(manifest, dict(active_sha256=_canonical_hash(table),
+                        seeded_point_lane_masks={f"{ROAD}/U/49": [1, 2]}))
     (steps / "observe-flow").touch(exist_ok=False)
     return dict(AITC_FLOW_ALLOCATOR_PILOT_MODE="new", AITC_FLOW_ALLOCATOR_SHADOW_ENABLED="1",
                 AITC_FLOW_ALLOCATOR_PILOT_ROADS=ROAD, AITC_FLOW_ALLOCATOR_SHADOW_ROADS=ROAD,
-                AITC_FLOW_ALLOCATOR_SHADOW_TABLE=str(shared / "active.json"),
+                AITC_FLOW_ALLOCATOR_SHADOW_TABLE=str(active),
                 AITC_FLOW_ALLOCATOR_SHADOW_CROSS_INFO=str(config / "lib/cross_info.json"),
-                AITC_EXPERIENCE_MANIFEST=str(shared / "manifest.json"))
+                AITC_EXPERIENCE_MANIFEST=str(manifest))
 
 
 def verify_traffic(row, *, partial):
@@ -272,7 +276,8 @@ def _core(dst, state, *, observe_grants=False, dynamic=False):
                 process.kill()
                 process.wait(5)
                 raise
-        assert process.returncode == 0
+    # 首个异常原样上抛，正常退出时再核对返回码。
+    assert process.returncode == 0
     print(json.dumps(dict(process=process.pid, core=dst.name, stopped=True, received=sum(r["sent"] for r in rows),
                           cycles=[{k: v for k, v in r.items() if k != "waits"} for r in rows],
                           lock_ms=distribution(x for r in rows for x in r["waits"]),
@@ -326,12 +331,16 @@ def verify_denial(result, row, read, wire, revoked_at, end):
 
 
 def _query(core, stub, token, kind, body, *, row=None, code=200, prediction=False):
-    paths = [core.steps / p for p in ("catalog", "tools", "reads")] + [stub.output]
+    paths = [core.steps / p for p in ("catalog", "tools", "reads", "read-attempts")] + [stub.output]
     before = [len(_items(p)) for p in paths]
     start = stamp()
     result = _post(token, body, code)
     end = stamp()
-    catalog, calls, reads, model = [_items(path)[i:] for path, i in zip(paths, before)]
+    catalog, calls, reads, attempts, model = [_items(path)[i:] for path, i in zip(paths, before)]
+    if (core.steps / "observe-flow").is_file():
+        assert len(attempts) == len(reads)
+        for attempt, read in zip(attempts, reads):
+            assert attempt["scoped"] and start <= attempt["at"] <= read["at"] <= end
     # 登录前拒绝没有查询 Trace。拒绝后不允许用旧仓证据填补缺口。
     if code == 401:
         assert result["data"] == {"status": "rejected"} and not catalog + calls + reads + model
@@ -419,6 +428,7 @@ def _confirm_traffic(core, stub, token):
             assert before[field] and before[field] == after[field]
         repeat = _query(core, stub, token, "duplicate", command)
         assert repeat["meta"]["memory"]["state"] == "conflict"
+        assert len(_items(core.steps / "read-attempts")) == i + 1
         assert len(_items(core.steps / "reads")) == len(_items(core.steps / "tools")) == i + 1
         assert len(_items(stub.output)) == i + 2
         print(json.dumps(dict(mode=row["mode"], cross_id=ROAD, batch=row["batch_id"],

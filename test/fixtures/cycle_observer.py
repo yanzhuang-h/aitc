@@ -107,6 +107,10 @@ def instrument(factory):
         writer.write_send_result = Mock(wraps=writer.write_send_result)
 
         def read(cross_id=None):
+            if flow_log:
+                # 调用前记尝试，异常或全仓调用不能被成功记录数掩盖。
+                with (root / "read-attempts").open("a") as stream:
+                    stream.write(json.dumps(dict(at=stamp(), scoped=cross_id == road)) + "\n")
             frames, batch_id = snapshot(cross_id)
             if cross_id is not None:
                 proof = {}
