@@ -56,3 +56,32 @@ class ServiceInstallTests(TestCase):
             (source / "unknown.so").touch()
             with self.assertRaisesRegex(ValueError, "收据之外"):
                 install_agent._inventory(source, names, ".core-install.json")
+
+    def test_agent_manifest_removes_store_and_retains_exact_legacy_pair(self):
+        from unittest.mock import patch
+
+        root = release.REPO
+        if (root / "release-info.json").is_file() and not (root / "requirements.txt").exists():
+            self.assertFalse((root / "requirements").exists())
+            return
+        from requirements import install_agent
+
+        files = (root / "requirements/agent-files.txt").read_text().splitlines()
+        self.assertFalse(any(name.startswith("lib/") for name in files))
+        self.assertIn("contracts/__init__.py", files)
+        pair = ["lib/__init__.py", "lib/_local_json_store.py"]
+        with TemporaryDirectory() as directory, patch.object(install_agent, "_prepare") as prepare:
+            src = Path(directory)
+            (src / "agent").mkdir()
+            (src / "agent/ops_prompts.py").touch()
+            manifest = src / "requirements/agent-files.txt"
+            manifest.parent.mkdir()
+            for selection in (files, files + pair):
+                manifest.write_text("\n".join(selection))
+                install_agent.install(src / "out", src, "a" * 40, None)
+                self.assertEqual(prepare.call_args.args[-1], selection)
+            for extra in (pair[:1], pair[1:], pair + ["lib/control_functions.py"]):
+                manifest.write_text("\n".join(files + extra))
+                with self.assertRaisesRegex(ValueError, "独立清单"):
+                    install_agent.install(src / "out", src, "a" * 40, None)
+            self.assertEqual(prepare.call_count, 2)

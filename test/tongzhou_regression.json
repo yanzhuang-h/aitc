@@ -1,5 +1,5 @@
 {"schema": 1, "seed_sha256": "8c5f081d392b32ad6eea1e8a264f1d7a804590166f925be49f487a1cf3e3f9c0",
- "review": {"ids": ["OPS01"], "reason": "仅独立工具。交付核对主机、原件、缓存和上传权限，报告复制期间变化文件。首次启用前断线重验来源与安装副本，启动后仅核实原实例或保留新根。旧记录仅允许状态查询，按旧核准工具续接。可选探测不重试、不授权停服，预检和常规升级命令保持原样。", "base": "d0e789c15074783b526f506c19342715c38c77e3"},
+ "review": {"ids": ["CTL05"], "reason": "仅总控查询拒绝歧义的请求长度、重复键、非法对象。独立入口保留原鉴权和限额，MCP 业务文本逐层校验。Core 兼容旧导入，独立 Agent 新清单移除 lib，旧清单仍按当版收据核验。无控制路由、配时和现场改动。", "base": "c1ea959369d544c3d61638b2d5208ebf2a76c083"},
  "scenarios": {
 
   "QA04": {
@@ -465,6 +465,10 @@
     "expected": "Agent、模型、MCP 故障不阻断控制。登记范围与账号查询权限独立，禁止空缓存冒充运行实况。",
     "counterexample": "新口热增叠加查询超时、在途撤权、切批和代理故障。健康控制帧与关闭 Agent 时一致，未授权用户看不到新增口。",
     "required": {
+      "CTL05.36": {"test": "test/test_http_runtime_server.py:HttpRuntimeServerTest.test_query_rejects_duplicate_keys_before_session_and_handler", "kind": "isolated_tcp"},
+      "CTL05.37": {"test": "test/test_plan_service.py:PlanServiceTests.test_ambiguous_confirmation_does_not_claim_plan_or_consult_core", "kind": "isolated_tcp"},
+      "CTL05.38": {"test": "test/test_read_scope_wire.py:ReadScopeWireTests.test_shared_decoder_rejects_duplicates_in_scope_evidence_and_model_actions", "kind": "synthetic"},
+      "CTL05.39": {"test": "test/test_service_install.py:ServiceInstallTests.test_agent_manifest_removes_store_and_retains_exact_legacy_pair", "kind": "synthetic"},
       "CTL05.35": {"test": "test/test_service_chain.py:InstalledChainProofTests.test_dynamic_proof_requires_same_batch_flow_and_protected_shared_stage", "kind": "synthetic"},
       "CTL05.34": {"test": "test/test_service_chain.py:InstalledChainProofTests.test_revocation_requires_core_denial_and_no_disclosure", "kind": "synthetic"},
       "CTL05.33": {"test": "test/test_service_chain.py:InstalledChainProofTests.test_nearest_rank_latency_includes_every_measurement_once", "kind": "synthetic"},

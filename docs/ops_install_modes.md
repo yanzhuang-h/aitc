@@ -88,12 +88,25 @@ agent_install=(python3.11 -I requirements/install_agent.py "$root")
 |---|---|
 | `agents/` | 原 CLI、报文注册和兼容导入。独立安装只用桥客户端，不包含 `core.mcp.bridge` |
 | `agent/` | 清单所列的 Harness、规划、确认、记忆、追踪、受限客户端、模型客户端和两份 Markdown 资源。 |
-| `app/`、`lib/`、`models/` | 按清单保留注册表、通用类型、重复键校验和模型兼容入口。不给处理器注入配时或协调实现。 |
-| `contracts/` | 共用观测字段和 `ReadScope`。契约可描述多个工具，独立试点只注册一个。旧版本仍按原收据加载 |
+| `app/`、`models/` | 按清单保留注册表、通用类型和模型兼容入口。不给处理器注入配时或协调实现。 |
+| `contracts/` | 共用 JSON 重复键校验、观测字段和 `ReadScope`。契约可描述多个工具，独立试点只注册一个。旧版本仍按原收据加载 |
 
 每个版本按自己的文件清单和安装收据逐项核验。不要从新目录向旧版本追加文件，或按目录整包复制。单口仓库读取和授权适配分别留在 Core 的 `core/queries/` 与 `core/mcp/`。
 
 Core 和整包保留完整 DataHub 初始化及原来的安全校验。旧接口仍从 `agents.observation_queries` 导入。本地注册工具时才加载取证实现。独立试点只允许授权单口的 `query_latest_plan`，缺少 Core 返回不可用，不能改读本机文件。工作日计算不属于独立 Agent。MCP 仍可能间接安装 `pydantic-settings`。
+
+## 两个只读入口
+
+同为 `POST /api/agent/query`，调用方须明确连接哪个进程。未装配 Agent 的 Core 对此路径返回 503，配时不依赖查询是否可用。
+
+| 核对项 | 整包 `runtime/http_server.py` | 独立 `agent/plan_service.py` |
+|---|---|---|
+| 入口与登录 | 按 URL 路径路由。本机令牌用于会话绑定，显式直查仍可无会话执行 | 仅回环、精确路径和 Host，拒绝 Origin。先验证唯一 Bearer，再读最多 16 KiB JSON。失效登录返回 401 |
+| 会话与确认 | 规划模式依赖已绑定的会话库，绑定失效返回不可用，不能跳过确认 | 登录实例与 Core 授权摘要共同绑定会话。读仓前和交付前复核范围，换登录不能沿用计划 |
+| 数据范围 | 本地只读诊断工具可按各自契约核对历史与发送记录 | 仅 `query_latest_plan` 和授权单口。读确认时的当前入仓结果，拒绝历史、其他工具与跨口。不能据此推断发送或信号机执行 |
+| 错误与结果 | 参数错 400，查询繁忙 429，未捕获异常 500。HTTP 200 还需查看业务状态 | 非法字段 400、跨口直查 403。桥不可用返回 503，不能降级成本机查询或零匹配。200 可表示待确认、补问、`no_match` 或已入仓 |
+
+两个入口都要求唯一的有效 Content-Length，不接收 Transfer-Encoding，并在查询前拒绝重复键，包括嵌套确认参数及转义后同名的键。MCP 客户端对授权目录和工具返回的 JSON 文本执行同一检查，外层传输仍由 SDK 解析。旧配置代码沿用 `lib._local_json_store.unique_keys`。仅旧版独立 Agent 清单需要 `lib/__init__.py` 与 `lib/_local_json_store.py`，安装器继续兼容这对文件及原有收据。
 
 ## 隔离启动与检查
 

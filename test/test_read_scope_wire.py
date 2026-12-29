@@ -101,3 +101,34 @@ assert "datahub" not in sys.modules
             manifest.write_text("\n".join(files))
             install_agent.install(src / "out", src, "b" * 40, None)
             self.assertEqual(prepare.call_args.args[-1], files)
+
+    def test_shared_decoder_rejects_duplicates_in_scope_evidence_and_model_actions(self):
+        from unittest.mock import Mock
+        from mcp import StdioServerParameters
+
+        from agent.models.answer_json import _parse_json_response
+        from contracts import decode_object, unique_keys
+        from lib import _local_json_store
+
+        self.assertIs(_local_json_store.unique_keys, unique_keys)
+        text = r'{"items":[{"road":1,"\u0072oad":2}]}'
+        with self.assertRaisesRegex(ValueError, "^duplicate JSON key$"):
+            json.loads(text, object_pairs_hook=_local_json_store.unique_keys)
+        self.assertIsNone(_parse_json_response("~~~" + text + "~~~"))
+        self.assertEqual(decode_object('{"a":{"road":1},"b":{"road":2}}'), {"a": {"road": 1}, "b": {"road": 2}})
+
+        item = SimpleNamespace(uri=ops_mcp.SCOPE_URI, text=(
+            '{"source":"fixture","revision":"v1","roads":{"1900001":"A","1900001":"B"},'
+            '"tools":["query_latest_plan"],"all_roads":false}'
+        ))
+        with self.assertRaisesRegex(ValueError, "^duplicate JSON key$"):
+            ops_mcp.parse_scope(SimpleNamespace(contents=[item]))
+
+        client = Mock(server=StdioServerParameters(command="unused", args=[]), read_timeout_seconds=1)
+        portal = Mock()
+        backend = ops_mcp.StdioPlanBackend(client, portal)
+        item.text = '{"data":{"cross_id":"1900002","cross_id":"1900001"}}'
+        portal.call.return_value = SimpleNamespace(is_error=False, content=[item])
+        with self.assertRaisesRegex(ValueError, "^duplicate JSON key$"):
+            backend.invoke_scoped(GENERATED, {"cross_id": "1900001"}, expected_scope="v1")
+        portal.call.assert_called_once()

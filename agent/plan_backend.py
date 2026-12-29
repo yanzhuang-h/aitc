@@ -1,10 +1,10 @@
 """单口 Streamable HTTP 客户端。仅保留可信宿主提供的回环端口和主体凭据。"""
 import asyncio
-import json
 import re
 from threading import BoundedSemaphore
 
 from app.core.models.tool_response import plan_reply
+from contracts import decode_object
 from contracts.observation import GENERATED
 from contracts.read_scope import (
     PLAN_HOST as _HOST, PLAN_RESPONSE_LIMIT as _LIMIT, SCOPE_META, SCOPE_URI, check_plan_limits, check_plan_token,
@@ -84,7 +84,7 @@ class PlanBackend:
                 if reply.is_error or (await read()).ref != expected:
                     raise PermissionError
                 item, = reply.content
-                return checked_reply(json.loads(item.text), args["cross_id"])
+                return checked_reply(decode_object(item.text), args["cross_id"])
 
     def _request(self, args=None, expected=None):
         with step("transport", transport="mcp_http", operation=GENERATED if args else "scope") as event:

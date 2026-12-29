@@ -70,7 +70,7 @@ LangGraph 仍是 LangChain 的运行依赖。总控已移除轮次诊断中手�
 
 - `runtime.application._build_agents` 与 `runtime.http_server` 仍为整包装配原 Agent、查询和会话。只关闭 LLM 时保留显式查询。移除这些连接前须有等价 HTTP、登录及错误响应对照。
 - 整包的 `agent.ops_agent` 按需加载 `agents.tools` 和轮次诊断，`agent.ops_plan` 的本地分支仍读取归档。`core.queries.diagnostics.authorized_diagnostics` 在单口工具之外仍用旧注册表。独立试点由 `ops_plan_only=True` 与单口工厂隔离。须逐项核对工具、来源、范围和错误契约后再拆其余读取。
-- `agent/` 仍复用 `app.core` 的注册表、通用类型及 `lib/_local_json_store.py` 的重复键校验。变更这些模块时同步核对独立清单、旧收据与编译入口。
+- `agent/` 仍复用 `app.core` 的注册表和通用类型。重复键校验由 `contracts.unique_keys` 提供，旧配置模块保留同一函数。独立 Agent 无需安装 `lib/`。参见[两个只读入口](ops_install_modes.md#两个只读入口)。
 
 ### B5 后续迁移条件
 
@@ -82,7 +82,6 @@ LangGraph 仍是 LangChain 的运行依赖。总控已移除轮次诊断中手�
 | runtime | `result_formatter.build_phase` | 保留首段零秒、顺序与报文类型。启动、停机、日志分段、数据根和交接各自另验 |
 | control | `control.schemas.SignalPlan` | 类型身份与序列化一致，候选、协调输入和降级原因逐口核对 |
 | safety | `safety.coverage.read_bounds_check` | 缺项保持未知，判定、回退复检和拒发理由逐项一致 |
-| lib | `_local_json_store.unique_keys` | 新旧导入同样拒绝重复键，独立 Agent 仍可安装。算法另需授权 |
 | time_schedule | `nacos_schedule_config.validate_time_schedule_manifest` | 核对日型、Data ID、文件名、修订和读回，保留同步锁与热更时机 |
 
 海淀静态、通州动态及历史路口分别比候选、入仓、许可和实收。首个差异即暂停该迁移。协调算法、接口、样例和联合验收等同门窗口，详见[现有交接](coordination_handoff.md)。

@@ -5,7 +5,7 @@ import json
 import re
 from typing import Any
 
-from lib._local_json_store import unique_keys
+from contracts import unique_keys
 
 
 def _parse_json_response(content: str) -> Any:

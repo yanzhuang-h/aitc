@@ -63,6 +63,8 @@ if "agent/plan_cli.py" in files:
     from agent import plan_cli as cli
     assert agents.plan_cli.main is cli.main and agents.plan_cli.local_gateway is cli.local_gateway
     assert not {"core", "datahub", "runtime", "control", "safety"} & sys.modules.keys()
+if "lib/_local_json_store.py" not in files:
+    assert "lib" not in sys.modules
 packages = {f.partition("/")[0] for f in files}
 for name, module in tuple(sys.modules.items()):
     if name.partition(".")[0] in packages and getattr(module, "__file__", None):
@@ -156,8 +158,13 @@ def install(root, src, version, wheels):
             raise ValueError("独立清单缺少只读观测契约")
     else:
         shared = {"datahub/archive_index.py", "datahub/classifier.py", "datahub/flow_index.py"}
+    # 旧 Agent 清单只用过这对文件。兼容整对旧声明，不再按 lib/ 目录放行。
+    legacy = {name for name in files if name.startswith("lib/")}
+    if legacy and legacy != {"lib/__init__.py", "lib/_local_json_store.py"}:
+        raise ValueError("独立清单只兼容旧版 JSON 模块")
+    shared.update(legacy)
     for name in files:
-        if ((name not in shared and not name.startswith(("agent/", "agents/", "app/", "lib/", "models/")))
+        if ((name not in shared and not name.startswith(("agent/", "agents/", "app/", "models/")))
                 or not name.endswith((".py", ".md"))):
             raise ValueError("独立清单只允许 Agent 源码和资源")
     # 只校验新安装清单的资源位置。已安装旧版本仍按自己的收据复核和回切。
