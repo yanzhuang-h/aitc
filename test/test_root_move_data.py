@@ -1,6 +1,7 @@
 """隔离构造与 1221 写盘格式相同的合成池，不接触开发或生产实例。"""
 from __future__ import annotations
 
+from datetime import date
 import fcntl
 import hashlib
 import json
@@ -99,6 +100,81 @@ class MoveDataTests(unittest.TestCase):
         self.assertEqual(self.log.stat().st_mode & 0o777, 0o777)
         with self.assertRaises(ValueError):
             self.copy()  # 不复用残留目录。
+
+    def test_essential_history_date_and_state(self):
+        since = date(2026, 12, 20)
+        expected = set()
+        for day in ("2026-12-19", "2026-12-20", "2027-01-03"):
+            names = [f"{kind}/{day}_{kind}.txt" for kind in ("flow", "extend", "queue", "flow_pre", "queue_pre")]
+            names += [f"{kind}_predictions/{kind}_predictions_{day}.json" for kind in ("flow", "queue")]
+            names.append(f"experience_pool/daily/{day}/observations.json")
+            for name in names:
+                put(self.shared / "logs_data" / name, {})
+                if day != "2026-12-19":
+                    expected.add("shared/logs_data/" + name)
+        before = data.inspect(self.old, self.new, online=True, since=since)
+        result = data.copy_snapshot(self.old, self.new, self.stage, since=since)
+        self.assertEqual(result["files"], before["files"])
+        self.assertEqual({k for k in result["files"] if k.startswith("shared/logs_data/")}, expected)
+        for rel in (data._CONTROLLER, data._TABLE, data._SAMPLES, data._ROLLING, data._MANIFEST,
+                    Path(self.meta["rollback_version_path"]).relative_to(self.shared)):
+            self.assertTrue((self.stage / "shared" / rel).is_file())
+        self.assertTrue((self.stage / "version" / self.schedule.relative_to(self.old)).is_file())
+        self.assertTrue(self.log.is_file())
+
+    def test_essential_skips_output_trees_and_server_logs(self):
+        # 目录里特意放入未登记的条目，精简模式不应进入这些纯输出目录。
+        for name in ("EXP", "control_snapshots"):
+            put(self.shared / "logs_data" / name / "unmanaged", "old")
+        skipped = [put(self.old / "AITC.log", "old"), self.old / "server.log.2026-12-19",
+                   put(self.shared / "server_logs/server.log", "old"),
+                   put(self.shared / "logs_data/send/2026-12-19_send.txt", "old")]
+        with patch.object(data, "_source_file", wraps=data._source_file) as opened:
+            result = data.copy_snapshot(self.old, self.new, self.stage, since=date(2026, 12, 19))
+        self.assertFalse({c.args[0] for c in opened.call_args_list}.intersection(skipped))
+        self.assertTrue(all(p.exists() for p in skipped))
+        self.assertIn("shared/" + str(self.log.relative_to(self.shared)), result["files"])
+        self.assertFalse((self.stage / "shared/logs_data/EXP").exists())
+        self.assertFalse((self.stage / "shared/logs_data/control_snapshots").exists())
+        with self.assertRaises(ValueError):
+            data.inspect(self.old, self.new)
+
+    def test_essential_preserves_only_confirmed_archive(self):
+        archive = self.shared / "logs_data/data-20261112.tar.gz"
+        with archive.open("xb") as stream:
+            stream.truncate(180027342)
+        stat = archive.stat()
+        with self.assertRaises(ValueError):
+            data.inspect(self.old, self.new)
+        with patch.object(data, "_source_file", wraps=data._source_file) as opened:
+            data.copy_snapshot(self.old, self.new, self.stage, since=date(2026, 12, 19))
+        self.assertNotIn(archive, [c.args[0] for c in opened.call_args_list])
+        self.assertEqual(data._identity(archive.stat()), data._identity(stat))
+        self.assertFalse((self.stage / "shared" / archive.relative_to(self.shared)).exists())
+        alias = self.base / "alias"
+        alias.hardlink_to(archive)
+        with self.assertRaises(ValueError):
+            data.inspect(self.old, self.new, since=date(2026, 12, 19))
+        alias.unlink()
+        other = archive.rename(archive.with_name("data-20261113.tar.gz"))
+        with self.assertRaises(ValueError):
+            data.inspect(self.old, self.new, since=date(2026, 12, 19))
+        other.rename(archive)
+        archive.write_bytes(b"changed")
+        with self.assertRaises(ValueError):
+            data.inspect(self.old, self.new, since=date(2026, 12, 19))
+
+    def test_essential_rejects_unsafe_entries(self):
+        logs = self.shared / "logs_data"
+        for name in ("EXP", "control_snapshots", "data-20261112.tar.gz", "flow/2025-01-01_flow.txt"):
+            path = logs / name
+            path.symlink_to(self.base)
+            with self.subTest(name=name, guard="link"), self.assertRaises(ValueError):
+                data.inspect(self.old, self.new, since=date(2026, 12, 19))
+            path.unlink()
+        put(logs / "flow/unexpected.txt", "unknown")
+        with self.assertRaises(ValueError):
+            data.inspect(self.old, self.new, since=date(2026, 12, 19))
 
     def test_final_pass_covers_add_delete_and_modify(self):
         first = data.inspect(self.old, self.new)

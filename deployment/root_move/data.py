@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 from contextlib import contextmanager
+from datetime import date
 import fcntl
 import hashlib
 import json
@@ -72,7 +73,26 @@ def _identity(meta):
             meta.st_mtime_ns, meta.st_ctime_ns)
 
 
-def _walk(root, *, version, online=False):
+def _needed(rel, version, since):
+    """仅在原根应用。调用前必须先通过原文件规则。"""
+    if version:
+        return not re.fullmatch(_SERVER, rel)
+    if not rel.startswith("logs_data/"):
+        return not rel.startswith("server_logs/")
+    parts = rel.split("/")
+    kind = parts[1]
+    if kind in {"flow", "extend", "queue", "flow_pre", "queue_pre"}:
+        day = parts[-1][:10]
+    elif kind in {"flow_predictions", "queue_predictions"}:
+        day = parts[-1][-15:-5]
+    elif kind == "experience_pool":
+        day = parts[-2]
+    else:
+        return False
+    return date.fromisoformat(day) >= since
+
+
+def _walk(root, *, version, online=False, since: date | None = None):
     """旧版本只进入已知数据位置。shared 和数据子树默认拒绝未知内容。"""
     entries = {}
 
@@ -92,6 +112,9 @@ def _walk(root, *, version, online=False):
             _require(meta.st_dev == device, "数据目录包含跨设备挂载")
             if stat.S_ISDIR(meta.st_mode):
                 _require(_managed_dir(rel, version), f"未知数据目录 {rel!r}")
+                # 两类纯输出可含千万条历史小文件。仅检查目录入口，不访问其内容。
+                if since is not None and not version and rel in {"logs_data/EXP", "logs_data/control_snapshots"}:
+                    continue
                 child = os.open(name, _DIR, dir_fd=fd)
                 try:
                     _require(_identity(os.fstat(child)) == _identity(meta), "扫描期间目录被替换")
@@ -105,7 +128,11 @@ def _walk(root, *, version, online=False):
                     os.close(child)
             else:
                 _require(stat.S_ISREG(meta.st_mode) and meta.st_nlink == 1, f"数据不是独立普通文件 {rel!r}")
-                if _managed_file(rel, version):
+                if since is not None and not version and rel == "logs_data/data-20261112.tar.gz":
+                    # 已确认的手工导出原位保留。禁止把其他未知压缩包视为可忽略。
+                    _require(meta.st_size == 180027342, "历史手工包大小已变化")
+                    continue
+                if _managed_file(rel, version) and (since is None or _needed(rel, version, since)):
                     entries[rel] = _identity(meta)
 
     with _directory(root) as directory:
@@ -184,10 +211,10 @@ def version_files(version):
     return set(_walk(version, version=True))
 
 
-def _inventory(version, *, online=False):
+def _inventory(version, *, online=False, since=None):
     return {f"{name}/{rel}": meta
             for name, root in (("version", version), ("shared", version.parent / "shared"))
-            for rel, meta in _walk(root, version=name == "version", online=online).items()}
+            for rel, meta in _walk(root, version=name == "version", online=online, since=since).items()}
 
 
 @contextmanager
@@ -344,7 +371,7 @@ def _prefix(stream, size, output=None):
     return digest.hexdigest()
 
 
-def _snapshot(source_version, target_version, stage, *, online):
+def _snapshot(source_version, target_version, stage, *, online, since):
     old = source_version.parent
     new = target_version.parent
     _require(old.anchor == new.anchor == "/" and ".." not in (*source_version.parts, *target_version.parts)
@@ -359,7 +386,7 @@ def _snapshot(source_version, target_version, stage, *, online):
     # FileRuntimeOutputStore.write_experience 在同一分钟内用 w 覆写 EXP。
     # 在线准备不把该桶冒充稳定副本；只有停写后的严格全量结果可交接。
     minute = time.strftime("/EXP_%Y-%m-%d-%H-%M.json") if online else None
-    entries = _inventory(source_version, online=online)
+    entries = _inventory(source_version, online=online, since=since)
     if online:
         entries = {name: meta for name, meta in entries.items()
                    if not (name.startswith("shared/logs_data/EXP/") and name.endswith(minute))}
@@ -421,9 +448,11 @@ def _snapshot(source_version, target_version, stage, *, online):
                     output.write(replacement)
                     _seal(output, identity)
                 _verify(dest, files[name])
-    after = _inventory(source_version, online=online)
+    after = _inventory(source_version, online=online, since=since)
     result = {"source": source, "files": files, "bytes": sum(entries[name][4] for name in files),
               "pool": pool, "active_sha256": manifests[pool + "/" + _MANIFEST]["active_sha256"]}
+    if since is not None:
+        result["history_since"] = since.isoformat()
     if not online:
         _require(entries == after, "源目录发生增删改，禁止接管")
         return result
@@ -454,9 +483,10 @@ def _verify(path, expected):
         _require(hashlib.file_digest(stream, "sha256").hexdigest() == expected, "暂存数据回读不一致")
 
 
-def inspect(source_version: Path, target_version: Path, *, online=False) -> dict:
-    return _snapshot(source_version, target_version, None, online=online)
+def inspect(source_version: Path, target_version: Path, *, online=False, since: date | None = None) -> dict:
+    return _snapshot(source_version, target_version, None, online=online, since=since)
 
 
-def copy_snapshot(source_version: Path, target_version: Path, stage: Path, *, online=False) -> dict:
-    return _snapshot(source_version, target_version, stage, online=online)
+def copy_snapshot(source_version: Path, target_version: Path, stage: Path, *, online=False,
+                  since: date | None = None) -> dict:
+    return _snapshot(source_version, target_version, stage, online=online, since=since)

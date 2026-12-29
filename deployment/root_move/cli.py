@@ -1,5 +1,6 @@
 """受信安装树的一次性移交。使用指定 Python 3.11 -I -B -S，禁止从源实例导入。"""
 from contextlib import contextmanager, ExitStack
+from datetime import date, datetime, timedelta, timezone
 import fcntl
 import hashlib
 import json
@@ -141,6 +142,11 @@ def _space(files, site, snapshot):
     m.capacity(site, max(2 << 30, packages * 10) + snapshot["bytes"] * 6)
 
 
+def _history_start():
+    # 预测最多需要前 10 个工作日，另留当天已写数据。跨夜使用准备时的下界。
+    return datetime.now(timezone(timedelta(hours=8))).date() - timedelta(days=14)
+
+
 class Transfer:
     def __init__(self, site):
         self.site = site
@@ -151,6 +157,7 @@ class Transfer:
         self.shared = site.target / "shared"
         self.path = self.work / "state.json"
         self.state = {}
+        self.since = None
 
     def _save(self, phase, **fields):
         self.state.update(fields, phase=phase)
@@ -191,7 +198,7 @@ class Transfer:
 
     def _snapshot(self, online):
         stage = Path(tempfile.mkdtemp(prefix="pre-" if online else "end-", dir=self.work))
-        result = data.copy_snapshot(self.origin, self.first, stage, online=online)
+        result = data.copy_snapshot(self.origin, self.first, stage, online=online, since=self.since)
         _write(stage / "receipt.json", json.dumps(result, sort_keys=True).encode())
         _durable(stage)
         return stage, result
@@ -210,12 +217,16 @@ class Transfer:
                 fcntl.flock(handle, fcntl.LOCK_SH | fcntl.LOCK_NB)
         m.require(os.access(site.python, os.X_OK), "解释器不可执行")
         writer = self._observe(self.origin)
-        snap = data.inspect(self.origin, self.first, online=True)
+        scope = {}
+        if site.history == "essential-v1":
+            self.since = _history_start()
+            scope = dict(history=site.history, history_since=self.since.isoformat())
+        snap = data.inspect(self.origin, self.first, online=True, since=self.since)
         m.require(writer["experience_root"] == str(site.source / snap["pool"]), "在用经验来源不符")
         _space(self.files, site, snap)
         if readonly:
-            return dict(phase="checked", writer=writer, bytes=snap["bytes"], may_stop=False)
-        self.state.update(identity=self.identity, original=original, writer=writer, phase="preparing")
+            return dict(phase="checked", writer=writer, bytes=snap["bytes"], may_stop=False, **scope)
+        self.state.update(identity=self.identity, original=original, writer=writer, phase="preparing", **scope)
         if exists:
             self._save("preparing")
         else:
@@ -242,7 +253,7 @@ class Transfer:
                   "准备期间实例或在用经验发生变化")
         self._save("prepared", prepared_ns=time.time_ns(), backup=stage.name,
                    backup_digest=m.digest(stage / "receipt.json"))
-        return dict(phase="prepared", writer=writer, bytes=snap["bytes"], may_stop=True)
+        return dict(phase="prepared", writer=writer, bytes=snap["bytes"], may_stop=True, **scope)
 
     @contextmanager
     def _stopped(self):
@@ -289,6 +300,11 @@ class Transfer:
         m.require(not os.path.lexists(self.shared), "数据已启用，禁止重新从旧根复制")
         backup = self.work / self.state["backup"] / "receipt.json"
         m.require(m.digest(backup) == self.state["backup_digest"], "预备备份凭据不符")
+        if self.site.history == "essential-v1":
+            self.since = date.fromisoformat(self.state["history_since"])
+            m.require(self.since <= _history_start() and
+                      json.loads(backup.read_bytes())["history_since"] == self.since.isoformat(),
+                      "历史范围与准备凭据不一致")
         with self._stopped() as confirm:
             for version in (self.first, self.reserve):
                 _fixed_files(version, self.files[m.OLD], self.site.python)
@@ -307,7 +323,7 @@ class Transfer:
             self._save("staged", final=stage.name, receipt=m.digest(stage / "receipt.json"))
             confirm()
             m.require(self._source() == self.state["original"] and
-                      data.inspect(self.origin, self.first)["source"] == snap["source"],
+                      data.inspect(self.origin, self.first, since=self.since)["source"] == snap["source"],
                       "原数据发生变动，请保持停写后重试")
             # 先持久记录意图。此后绝不再从旧根同步，含 rename 失败或启动前断电。
             self._save("starting")
@@ -357,6 +373,8 @@ class Transfer:
         with _lock(site.target.parent):
             self.files = m.verify(site)
             binding = vars(site).copy()
+            if site.history == "all":
+                binding.pop("history")  # 原工具已存在的全量交接仍可恢复。
             if site.upgrade == m.NEXT:
                 binding.pop("upgrade")  # 保留既有固定双版本的中断恢复指纹
             self.identity = _fingerprint([binding, self.files])

@@ -1,5 +1,5 @@
 {"schema": 1, "seed_sha256": "8c5f081d392b32ad6eea1e8a264f1d7a804590166f925be49f487a1cf3e3f9c0",
- "review": {"base": "0a68999530edb702b3594752649e2de5263706cd", "ids": ["OPS01"], "reason": "正式迁根 1221.0 与 1229.0 固定双原件。复用旧包导入、权限修复、回退和日志边界，新增审批自洽但任一原件不符、误用实验材料的拒绝及正确配对。仅扩展交付工具与隔离演练，不改配时。"},
+ "review": {"base": "86f05e6eb33b32c5cb46c47b6550d7d9993101e5", "ids": ["OPS01"], "reason": "仅对 1221.0 到 1229.0 的独立迁根工具提供可选历史范围，验证数据筛选、配置与经验保留、跨日恢复、原位存档和拒绝异常路径。默认全量及业务包行为保持原样。"},
  "scenarios": {
 
   "QA04": {
@@ -506,6 +506,12 @@
     "expected": "shared 与实例隔离，旧版升级保留接口写入、命名空间和已删除配置，异常恢复保持可回退。",
     "counterexample": "预检后平台继续更新、启动中断、迁移后回切、编译包启动。不能重新播种旧平台名单、覆盖用户配置或改运维原命令。",
     "required": {
+      "OPS01.169": {"test": "test/test_root_move_data.py:MoveDataTests.test_essential_history_date_and_state", "kind": "synthetic"},
+      "OPS01.170": {"test": "test/test_root_move_data.py:MoveDataTests.test_essential_skips_output_trees_and_server_logs", "kind": "synthetic"},
+      "OPS01.171": {"test": "test/test_root_move_data.py:MoveDataTests.test_essential_preserves_only_confirmed_archive", "kind": "synthetic"},
+      "OPS01.172": {"test": "test/test_root_move_data.py:MoveDataTests.test_essential_rejects_unsafe_entries", "kind": "synthetic", "count": 4, "subtests": {"link": 4}},
+      "OPS01.173": {"test": "test/test_root_move_cli.py:TransferTest.test_essential_prepare_pins_history_and_rechecks_final_inputs", "kind": "synthetic"},
+      "OPS01.174": {"test": "test/test_root_move_cli.py:TransferTest.test_essential_history_is_explicit_and_only_for_release", "kind": "synthetic"},
       "OPS01.167": {"test": "test/test_root_move_import.py:KitImport.test_real_release_pair_requires_both_pins", "kind": "synthetic"},
       "OPS01.168": {"test": "test/test_root_move_import.py:KitImport.test_original_pair_never_falls_back_to_synthetic", "kind": "synthetic"},
       "OPS01.166": {"test": "test/test_config_upgrade.py:UpgradeTests.test_previous_experience_is_independent_and_blocked_rollback_is_recoverable", "kind": "synthetic"},
