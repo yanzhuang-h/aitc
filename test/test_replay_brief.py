@@ -83,3 +83,148 @@ class ReplayBriefTests(TestCase):
         self.assertIn("顺序变化", _version_diff(segments, [order], ROAD))
         bad = dict(recorded_conditions_match=False, condition_mismatches=["day_inputs"])
         self.assertIn("不可比", _version_diff(segments * 2, [order, bad], ROAD))
+
+    def test_tongzhou_overview_preserves_history_and_whole_warehouse(self):
+        from lib.road_groups import TONGZHOU
+
+        make_day(self.base)
+        _, plain = self.replay("plain")
+        _, report = self.replay("area", "--tongzhou")
+        self.assertEqual(report["history"], plain["history"])
+        for name in ("history.jsonl", "0001/replay/results.jsonl"):
+            self.assertEqual((self.work / "area" / name).read_bytes(), (self.work / "plain" / name).read_bytes())
+        self.assertFalse((self.work / "plain/tongzhou_roads.json").exists())
+        summary = json.loads((self.work / "area" / report["tongzhou"]).read_bytes())
+        self.assertEqual(set(summary["roads"]), TONGZHOU)
+        self.assertEqual(summary["replayed_batches"], 2)
+        self.assertFalse(summary["historical_registration_verified"])
+        row = summary["roads"][ROAD]
+        self.assertEqual(row["replay"]["registered_batches"], 2)
+        self.assertEqual(row["replay"]["fine_turn_enabled"], {"yes": 2})
+        self.assertEqual(row["replay"]["coordinator_source"], {"fine_turn": 2})
+        self.assertEqual(row["replay"]["warehouse"], {"published": 2})
+        # 历史夹具每批只有带路口和批号的 flow_control 标记，缺少历史开关和时长来源。
+        self.assertIsNone(row["historical"]["fine_turn_enabled"])
+        self.assertEqual(row["historical"]["coordinator_source"], {"unknown": 2})
+        self.assertEqual(row["historical"]["send_allowed"], {"unknown": 2})
+        self.assertEqual(row["historical"]["send"], {"socket_sent": 2})
+        self.assertIsNone(row["historical"]["platform_receipt"])
+        self.assertIsNone(row["historical"]["controller_execution"])
+
+    def test_tongzhou_missing_registration_conflicts_and_repeated_send(self):
+        from tools.day_batches import compare_history
+        from tools.replay_tongzhou import TongzhouEvidence
+
+        other = "1700452"
+        folder = self.work / "0001/replay"
+        folder.mkdir(parents=True)
+        group = dict(boot_id="boot", batch_ids=["b1"], decision_times=[1], server_files=["server.log"])
+        trace = dict(status="withheld", send_allowed=False, fine_turn_enabled=True,
+                     coordinator_source="withheld", approved_lookup={"status": "matched"})
+        batch = dict(historical_batch_id="b1", decision_time=1, roads={ROAD: trace})
+        (folder / "batch_evidence.jsonl").write_text(json.dumps(batch) + "\n")
+        decision = dict(event="aitc.decision", batch_id="b1", intersection_id=ROAD, status="published")
+        candidate = dict(batch_id="b1", cross_id=other, timing_source="fine_turn", success=True, raw="SECRET")
+        (self.work / "server.log").write_text(
+            json.dumps(decision) + "\n" + json.dumps(dict(decision, status="withheld")) + "\n" +
+            "INFO flow_control {invalid\nINFO flow_control " + json.dumps(candidate) + "\n" +
+            "INFO flow_control " + json.dumps(dict(candidate, cross_id=ROAD, batch_id="b2")) + "\n")
+        send = dict(AITC_DECISION_BATCH_ID="b1", AITC_SYS_TS=1798070400, additional={"tlLogic": {"id": other}})
+        (self.work / "send").write_text((json.dumps(send) + "\n") * 2)
+        evidence = TongzhouEvidence()
+        stats = compare_history(self.work, [group], self.work, "send", tongzhou=evidence)
+        self.assertEqual((stats["rows"], stats["send_records"]), (1, 0))
+        area = evidence.summary(dict(day="2026-12-24", status="partial", gaps=["SECRET"],
+                                     start=1, end=2, segments=[dict(rounds=1)]))
+        self.assertEqual((area["package_status"], area["gap_count"]), ("partial", 1))
+        self.assertEqual((stats["invalid_lines"], area["invalid_candidate_lines"]), (0, 1))
+        self.assertNotIn("SECRET", json.dumps(area))
+        row = area["roads"][ROAD]
+        self.assertEqual(row["replay"]["approved_lookup"], {"matched": 1})
+        self.assertEqual(row["replay"]["coordinator_source"], {"withheld": 1})
+        self.assertEqual(row["replay"]["send_allowed"], {"no": 1})
+        self.assertEqual(row["historical"]["warehouse"], {"conflict": 1})
+        self.assertEqual(row["historical"]["coordinator_source"], {"unknown": 1})
+        self.assertEqual(row["historical"]["send"], {"unknown": 1})
+        extra = area["roads"][other]
+        self.assertEqual(extra["replay"]["registered_batches"], 0)
+        self.assertEqual(extra["historical"]["coordinator_source"], {"fine_turn": 1})
+        self.assertEqual(extra["historical"]["send"], {"log_only": 1})
+        self.assertEqual(extra["historical"]["warehouse"], {"unknown": 1})
+
+        empty = TongzhouEvidence().summary(dict(day="2026-12-24", status="legacy", gaps=["缺版本"],
+                                                start=1, end=2, segments=[]))
+        self.assertEqual(empty["replayed_batches"], 0)
+        self.assertIsNone(empty["roads"][ROAD]["replay"]["registered_batches"])
+
+    def test_tongzhou_only_published_frames_and_unambiguous_history(self):
+        from tools.day_batches import compare_history
+        from tools.replay_tongzhou import TongzhouEvidence
+
+        # 底数先命中再被阶段服务调整，需要保留两个步骤。
+        from tools.replay_tongzhou import _candidate
+        adjusted = dict(success=True, timing_source="phase_service", base_timing_source="fine_turn")
+        self.assertEqual(_candidate(adjusted), "fine_turn_then_phase_service")
+        self.assertEqual(_candidate(dict(adjusted, success=False)), "unknown")
+        self.assertEqual(_candidate(dict(adjusted, base_timing_source=None)), "other")
+
+        # b1 五口含残帧及明确矛盾的发布目标。后两口有真实历史证据，复算未登记。
+        roads = [ROAD, "1700035", "1700452", "1700344", "1700233", "1700345", "1700457"]
+        groups = []
+        for index, batch in enumerate(("b1", "b2"), 1):
+            folder = self.work / f"{index:04d}/replay"
+            folder.mkdir(parents=True)
+            registered = roads[:5] if index == 1 else [ROAD]
+            replay = dict(historical_batch_id=batch, decision_time=index, roads=dict.fromkeys(registered, {}))
+            (folder / "batch_evidence.jsonl").write_text(json.dumps(replay) + "\n")
+            groups.append(dict(boot_id=f"boot{index}", batch_ids=[batch], decision_times=[index], server_files=[batch]))
+
+        def decision(road, status, **extra):
+            return json.dumps(dict(event="aitc.decision", batch_id="b1", intersection_id=road,
+                                   status=status, formatted_plan={"id": road}, **extra))
+
+        def send(road, batch="b1"):
+            return json.dumps(dict(AITC_DECISION_BATCH_ID=batch, AITC_SYS_TS=1798070400,
+                                   additional={"tlLogic": {"id": road}}))
+
+        source = dict(cross_id=roads[6], batch_id="b1", success=True, timing_source="fine_turn")
+        (self.work / "b1").write_text("\n".join([
+            decision(ROAD, "withheld"), decision(roads[1], "batch_failed", send_allowed=True),
+            decision(roads[2], "published", publication_target="wrong"),
+            decision(roads[3], "published", publication_target="result_warehouse", send_allowed=True),
+            decision(roads[4], "published", send_allowed="true"),
+            decision(roads[5], "published"), decision(roads[5], "withheld"),
+            "INFO flow_control " + json.dumps(source),
+            "INFO flow_control " + json.dumps(dict(source, timing_source="controller_period")),
+            # 同一文件里的 b2 属于另外的启动段。首键 b1 不能让后一个键覆盖 b2。
+            decision(ROAD, "published")[:-1] + ', "batch_id":"b2"}',
+            decision(ROAD, "published").replace('"b1"', '"b2"'),
+            'INFO flow_control {"batch_id":"b1","batch_id":"b2","cross_id":"' + ROAD + '"}',
+        ]) + "\n")
+        (self.work / "b2").write_text("")
+        (self.work / "send").write_text("\n".join([
+            *(send(r) for r in roads[:4]), send(roads[4]).replace('"id":', '"programID":1, "id":'),
+            send(ROAD, "b2").replace('"id":', '"id":"wrong", "id":'),
+        ]) + "\n")
+
+        evidence = TongzhouEvidence()
+        stats = compare_history(self.work, groups, self.work, "send", tongzhou=evidence)
+        history = [json.loads(line) for line in (self.work / "history.jsonl").read_text().splitlines()]
+        self.assertEqual((stats["rows"], stats["invalid_lines"], stats["conflicting_decisions"]), (6, 3, 0))
+        self.assertTrue(history[0]["historical_plan_matches_send"])  # 原口径只比帧摘要
+        self.assertIsNone(history[-1]["historical"])
+        self.assertIsNone(history[-1]["actual_send"])
+        self.assertEqual(evidence.invalid_candidates, 1)
+        self.assertEqual(len(evidence.gaps()), 2)
+        self.assertEqual(evidence.conflicts, 3)
+        a, b, c, d, e, f, g = (evidence.roads[r]["historical"] for r in roads)
+        self.assertEqual(a["published_matches_send"], {"unknown": 2})
+        self.assertEqual(b["published_matches_send"], {"unknown": 2})
+        self.assertEqual(b["send_allowed"], {"unknown": 2})
+        self.assertEqual(c["published_matches_send"], {"conflict": 1, "unknown": 1})
+        self.assertEqual(d["published_matches_send"], {"yes": 1, "unknown": 1})
+        self.assertEqual(d["send_allowed"], {"yes": 1, "unknown": 1})
+        self.assertEqual(e["published_matches_send"], {"no": 1, "unknown": 1})
+        self.assertEqual(e["send_allowed"], {"unknown": 2})
+        self.assertEqual(f["warehouse"], {"conflict": 1, "unknown": 1})
+        self.assertEqual(g["coordinator_source"], {"conflict": 1, "unknown": 1})

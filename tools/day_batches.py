@@ -10,6 +10,7 @@ import re
 import sqlite3
 from tempfile import NamedTemporaryFile
 
+from contracts import unique_keys
 from infra.logging import plan_fingerprint
 from infra.send_evidence import sent_timestamp, socket_timestamp
 
@@ -50,7 +51,7 @@ def _record(line):
     match = _HEADER.match(line, offset)
     if match:
         return match[2].decode("ascii"), match[1].decode("ascii"), None
-    row = json.loads(line[offset:])
+    row = json.loads(line[offset:], object_pairs_hook=unique_keys)
     if isinstance(row, dict) and row.get("event") in ("aitc.decision", "aitc.decision_batch"):
         return row["batch_id"], row["event"][5:], None
 
@@ -212,7 +213,7 @@ def _summary(row):
     )
 
 
-def _targets(db, groups, output):
+def _targets(db, groups, output, tongzhou=None):
     logs, selected = {}, {}
     for index, group in enumerate(groups, 1):
         if not group:
@@ -234,6 +235,11 @@ def _targets(db, groups, output):
                         or batch in selected):
                     raise ValueError("复算批次与历史分段不一致")
                 selected[batch] = boot
+                if tongzhou:
+                    # 保留同批历史存在、复算未登记的口。仅供逐口取证，不进入原历史对照。
+                    missing = tongzhou.replay(row["roads"])
+                    db.executemany("INSERT INTO pairs(batch,road,stamp,conflict) VALUES(?,?,?,0)",
+                                   ((batch, road, row["decision_time"]) for road in missing))
                 for road, trace in row["roads"].items():
                     if not _plain(road):
                         raise ValueError("复算路口标识异常")
@@ -242,7 +248,7 @@ def _targets(db, groups, output):
     return logs, selected
 
 
-def _index_history(db, root, logs, selected, send_path, stats, observe_plan):
+def _index_history(db, root, logs, selected, send_path, stats, observe_plan, tongzhou=None):
     # 每个启动段只扫一次。仅把复算所选批次、路口的摘要写入临时索引。
     for name, boot in list(logs.items()) + ([(send_path, None)] if send_path else []):
         path = root / name
@@ -253,20 +259,29 @@ def _index_history(db, root, logs, selected, send_path, stats, observe_plan):
                 if line is None:
                     raise ValueError
                 if boot is not None:
+                    if (tongzhou and b"flow_control {" in line
+                            and line.partition(b"{")[0].endswith(b"flow_control ")):
+                        tongzhou.historical_flow(line, boot, selected)
+                        continue
                     if b'"aitc.decision"' not in line:
                         continue
                     record = _record(line)
-                    if not record or record[1] != "decision" or selected.get(record[0]) != boot:
+                    if not record or record[1] != "decision" or record[0] not in selected:
                         continue
-                    row = json.loads(line[line.index(b"{"):])
+                    row = json.loads(line[line.index(b"{"):], object_pairs_hook=unique_keys)
                     batch = row["batch_id"]
+                    if (row["event"] != "aitc.decision" or batch != record[0]
+                            or selected.get(batch) != boot):
+                        raise ValueError
+                    if tongzhou:
+                        tongzhou.historical_decision(row)
                     summary = json.dumps(_summary(row))
                     hit = db.execute("""UPDATE pairs SET conflict=conflict OR (history IS NOT NULL AND history != ?),
                                      history=? WHERE batch=? AND road=?""",
                                      (summary, summary, batch, str(row["intersection_id"])))
                     plan = row.get("formatted_plan")
                 else:
-                    row = json.loads(line)
+                    row = json.loads(line, object_pairs_hook=unique_keys)
                     batch = row["AITC_DECISION_BATCH_ID"]
                     if batch not in selected:
                         continue
@@ -286,19 +301,10 @@ def _index_history(db, root, logs, selected, send_path, stats, observe_plan):
                 observe_plan(batch, plan, boot is None)
 
 
-def _report(db, target, stats):
+def _report(db, target, stats, tongzhou=None):
     for batch, road, stamp, replay, history, conflict in db.execute("SELECT * FROM pairs ORDER BY rowid"):
-        replay = json.loads(replay)
+        replay = json.loads(replay) if replay is not None else None
         historical = json.loads(history) if history and not conflict else None
-        stats["rows"] += 1
-        stats["conflicting_decisions" if conflict else "compared" if historical else "missing_decisions"] += 1
-        differences, unknown = [], []
-        for key, value in replay.items():
-            prior = (historical or {}).get(key)
-            if value is None or prior is None:
-                unknown.append(key)
-            elif value != prior:
-                differences.append(key)
         # 多连接广播和同批重发均保留记录数。日志时间不可冒充 socket 成功时刻。
         sends = []
         omitted = 0
@@ -309,13 +315,31 @@ def _report(db, target, stats):
             """SELECT digest,basis,count(*),min(stamp),max(stamp) FROM sends
                WHERE batch=? AND road=? GROUP BY digest,basis ORDER BY min(stamp),digest,basis""", (batch, road)
         ):
-            stats["send_records"] += count
-            send_mismatch |= digest != replay["send_plan_sha256"]
+            if replay is not None:
+                stats["send_records"] += count
+                send_mismatch |= digest != replay["send_plan_sha256"]
             published_matches_send &= digest == historical_plan
             if len(sends) < 16:
                 sends.append(dict(plan_sha256=digest, basis=basis, records=count, first=first, last=last))
             else:
                 omitted += 1
+        differences, unknown = [], []
+        item = dict(batch_id=batch, intersection_id=road, decision_time=stamp, historical=historical,
+                    replay=replay, actual_send=sends or None, conflicting_decisions=bool(conflict),
+                    historical_plan_matches_send=published_matches_send if sends and historical_plan else None,
+                    differences=differences, unknown=unknown, omitted_send_groups=omitted)
+        if tongzhou:
+            tongzhou.joined(item)
+        if replay is None:
+            continue
+        stats["rows"] += 1
+        stats["conflicting_decisions" if conflict else "compared" if historical else "missing_decisions"] += 1
+        for key, value in replay.items():
+            prior = (historical or {}).get(key)
+            if value is None or prior is None:
+                unknown.append(key)
+            elif value != prior:
+                differences.append(key)
         if not sends:
             unknown.append("actual_send")
         elif replay["send_allowed"] is False:
@@ -327,15 +351,11 @@ def _report(db, target, stats):
         if differences:
             stats["changed"] += 1
             stats["differences"].update(differences)
-        item = dict(batch_id=batch, intersection_id=road, decision_time=stamp, historical=historical,
-                    replay=replay, actual_send=sends or None, conflicting_decisions=bool(conflict),
-                    historical_plan_matches_send=published_matches_send if sends and historical_plan else None,
-                    differences=differences, unknown=unknown, omitted_send_groups=omitted)
         target.write(json.dumps(item, ensure_ascii=False, allow_nan=False) + "\n")
 
 
 def compare_history(root: Path, groups: list[dict], output: Path, send_path: str | None,
-                    *, observe_plan=None) -> dict:
+                    *, observe_plan=None, tongzhou=None) -> dict:
     """只接收已验日包及其分段。历史发送与虚拟时钟下的准入判断分别报告。"""
     root, output = Path(root).absolute(), Path(output).absolute()
     stats = dict(file="history.jsonl", rows=0, compared=0, changed=0, missing_decisions=0,
@@ -347,9 +367,9 @@ def compare_history(root: Path, groups: list[dict], output: Path, send_path: str
             CREATE TABLE sends(batch, road, digest, stamp, basis);
             CREATE INDEX by_pair ON sends(batch,road);
         """)
-        logs, selected = _targets(db, groups, output)
+        logs, selected = _targets(db, groups, output, tongzhou)
         if selected:
-            _index_history(db, root, logs, selected, send_path, stats, observe_plan)
+            _index_history(db, root, logs, selected, send_path, stats, observe_plan, tongzhou)
         with (output / stats["file"]).open("x", encoding="utf-8") as target:
-            _report(db, target, stats)
+            _report(db, target, stats, tongzhou)
     return stats
