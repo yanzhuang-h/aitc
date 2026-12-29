@@ -231,7 +231,7 @@ class HttpRuntimeServer(LoggingMixin):
                 if path in _USAGE_PATHS:
                     self._send_json(405, {"error": "用量查询只支持 GET"})
                     return
-                body = self._read_json_body(ops_query=path == "/api/agent/query")
+                body = self._read_json_body()
                 if body is None:
                     return
 
@@ -515,7 +515,9 @@ class HttpRuntimeServer(LoggingMixin):
                     return
                 self._send_json(200, payload)
 
-            def _read_json_body(self, *, ops_query=False):
+            def _read_json_body(self):
+                # 本地调查窗口也覆写并复用此无参入口。
+                ops_query = self.command == "POST" and urlparse(self.path).path == "/api/agent/query"
                 if ops_query:
                     lengths = self.headers.get_all("Content-Length", [])
                     if ("Transfer-Encoding" in self.headers or len(lengths) != 1
