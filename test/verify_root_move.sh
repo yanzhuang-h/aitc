@@ -3,8 +3,9 @@
 # 参数依次为模式、测试机无特权账号、独立 Python 3.11 目录、经核定的离线 wheel 目录。
 set -euo pipefail
 # 四参数仅为 1228.1 历史对照。编译候选须六参数，目录内另需同次离线解析的 wheels.sha256。
-[[ $# == 4 || $# == 6 ]] || { echo 'usage: verify_root_move.sh clean|full|blocked|retry|recovery LAB_USER PYTHON_DIR WHEEL_DIR [BUILD_TAR SHA256]' >&2; exit 2; }
-case "$1" in full|clean|blocked|retry|recovery) ;; *) exit 2 ;; esac
+[[ $# == 4 || $# == 6 ]] || { echo 'usage: verify_root_move.sh clean|full|direct|blocked|retry|recovery LAB_USER PYTHON_DIR WHEEL_DIR [BUILD_TAR SHA256]' >&2; exit 2; }
+case "$1" in full|direct|clean|blocked|retry|recovery) ;; *) exit 2 ;; esac
+[[ $1 != direct || $# == 6 ]] || { echo "direct 仅接受六参数的隔离编译候选" >&2; exit 2; }
 [[ $2 =~ ^[a-z_][a-z0-9_-]*$ ]]
 for path in "$3" "$4"; do
   [[ $path =~ ^/(srv|opt)/[a-zA-Z0-9._/-]+$ && $path != *..* && $path != /srv/shared* ]]

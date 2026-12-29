@@ -274,6 +274,35 @@ class UpgradeTests(TestCase):
             with self.assertRaises(ValueError):
                 upgrade._check_legacy_pool({**active, key: masks}, sample)
 
+    def test_previous_experience_is_independent_and_blocked_rollback_is_recoverable(self):
+        self.preview()
+        self.switch()
+        old = self.parent / "previous"
+        release(old, OLD)
+        current = {"1700344": {"U": {"50": [0, 0, 3] + [0] * 7}}}
+        previous = {"1700344": {"U": {"50": [0, 0, 2] + [0] * 7}}}
+        active = "experience_versions/experience_current.json"
+        prior = "experience_versions/experience_previous.json"
+        manifest = dict(runtime_path=str(self.shared / review.TABLE), release_id="test",
+                        version_path=str(self.shared / active), rollback_version_path=str(self.shared / prior),
+                        active_sha256=review._canonical_hash(current), previous_sha256=review._canonical_hash(previous))
+        for path in (review.TABLE, review.SAMPLES):
+            write(self.shared, path, current if path == review.TABLE else {"roads": {}, "state": {}})
+            Path(str(self.shared / path) + ".lock").touch()
+        write(self.shared, active, current)
+        write(self.shared, prior, current)
+        write(self.shared, review.MANIFEST, manifest)
+        with self.assertRaisesRegex(ValueError, "rollback_version_path"):
+            upgrade.legacy_copy(self.version, self.shared, old)
+        self.assertFalse((self.shared / upgrade.STATE / "legacy.json").exists())
+        self.assertFalse(list(self.parent.glob("previous-compat-*")))
+        self.assertEqual(read(self.shared, review.TABLE), current)
+        write(self.shared, prior, previous)
+        copy = upgrade.legacy_copy(self.version, self.shared, old)
+        self.assertEqual(copy.name, read(self.shared / upgrade.STATE, "legacy.json")["directory"])
+        self.assertEqual(read(self.shared, review.MANIFEST), manifest)
+        self.assertEqual(read(self.shared, prior), previous)
+
     def test_timeline_and_deletion_on_legacy_reupgrade(self):
         old = self.parent / "AITC-V3.0.1221.0"
         release(old, OLD)

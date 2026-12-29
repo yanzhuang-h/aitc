@@ -72,8 +72,15 @@ def write(path, obj):
     path.write_text(json.dumps(obj, sort_keys=True))
 
 
+def experience(count):
+    # 与回环路口隔离。1700344 北向 2 号车道为 1B，两个版本均可验证。
+    return {"1700344": {"U": {"50": [0, 0, count, 0, 0, 0, 0, 0, 0, 0]}}}
+
+
 def setup():
     assert not SOURCE.exists() and not BASE.exists()
+    if MODE == "direct":
+        assert UPGRADE == m.FIX and not (MATERIAL / m.NEXT).exists() and not Path("/root/development").exists()
     manifest = {}
     site = m.Site(SOURCE, BASE, MATERIAL, PYTHON, HTTP, TCP, UPGRADE)
     receipt = site.rehearsal_identity(*EXPECTED_PAIR)
@@ -158,13 +165,13 @@ AITC_RESULT_SEND_INTERVAL_SECONDS=2
     snap = shared / "experience_versions/experience_demo.json"
     prev = snap.with_name("experience_demo_previous.json")
     for p in (table, snap, prev):
-        write(p, {})
+        write(p, experience(1 if p == prev else 2) if MODE == "direct" else {})
     write(sample, dict(roads={}, state={}))
     for p in (table, sample):
         Path(str(p) + ".lock").touch()
     write(snap.with_name("active_manifest.json"), dict(schema_version=1, release_id="demo",
           runtime_path=str(table), version_path=str(snap), rollback_version_path=str(prev),
-          active_sha256=m.digest(snap), previous_sha256=m.digest(prev)))
+          active_sha256=data._canonical(read(snap)), previous_sha256=data._canonical(read(prev))))
     log("sources", manifest=m.digest(MATERIAL / "manifest.json"), source_mode=oct(stat.S_IMODE(shared.stat().st_mode)))
     return origin
 
@@ -283,10 +290,61 @@ def compiled(version, pid):
         assert m.digest(ext) == m.digest(MATERIAL / UPGRADE / ext.relative_to(version))
         maps = Path(f"/proc/{pid}/maps").read_text().splitlines()
         assert any("r-x" in row and row.endswith(" " + str(ext)) for row in maps)
-        log("mapped", pid=pid, sha256=m.digest(ext), business=m.FIX_COMMIT)
+        modules = {}
+        if MODE == "direct":
+            for line in maps:
+                if "r-x" not in line:
+                    continue
+                path = Path(line.split()[-1])
+                if not path.is_relative_to(version) or path.suffix != ".so":
+                    continue
+                rel = path.relative_to(version)
+                if rel.parts[0] == ".venv":
+                    continue
+                assert m.digest(path) == m.digest(MATERIAL / UPGRADE / rel)
+                assert not path.with_name(path.name.split(".")[0] + ".py").exists()
+                modules[str(rel)] = m.digest(path)
+            assert any(name.startswith("app/config.") for name in modules)
+        log("mapped", pid=pid, sha256=m.digest(ext), business=m.FIX_COMMIT,
+            extensions=len(modules), inventory=data._canonical(modules))
 
 
-def online(version, expected=None, start=False):
+def direct_identity(version, pid, current):
+    from root_move import cli as migration
+    proof = migration.check.inspect_instance(SOURCE, BASE, online=version,
+            expected_env=migration._settings(version / ".env"), http_port=HTTP, tcp_port=TCP)
+    assert proof["pid"] == pid and proof["experience_root"] == str(version.parent / "shared")
+    release = read(version / "release-info.json")
+    assert release["commit"] == (m.FIX_COMMIT if version == NEW else m.COMMITS[m.OLD])
+    origin = MATERIAL / (UPGRADE if version == NEW else m.OLD)
+    assert m.digest(version / "Server_AITC.py") == m.digest(origin / "Server_AITC.py")
+    assert not DEV.exists() and not (BASE / m.NEXT).exists()
+    if version == NEW:
+        journal = read(ACTIVE.with_name("handover.json"))
+        assert journal["permit_id"] == journal["permit"]["permit_id"]
+        assert journal["permit"]["release_target"] == release and journal["status"] == "listening"
+        assert journal["permit"]["selected_pool"] == str(SHARED)
+        assert stat.S_IMODE((SHARED / "export_daily.sh").stat().st_mode) == 0o600
+        boot, = (path.parent for path in (SHARED / "server_logs").glob("*/server.log")
+                 if (version / "server.log").samefile(path))
+        run = read(boot / "run.json")
+        assert run["boot_id"] == boot.name and run["release"] == release
+        assert run["config_id"] == read(SHARED / "config_versions/active.json")["id"]
+        archive = SHARED / "experience_history" / run["experience_id"]
+        files = read(archive / "manifest.json")
+        assert {"experience_versions/active_manifest.json", "experience_pool/online_experience.json"} <= files.keys()
+        assert len(files) == 4
+        for rel, digest in files.items():
+            assert m.digest(SHARED / rel) == digest == m.digest(archive / "files" / rel)
+        log("boot", config_id=run["config_id"], experience_id=run["experience_id"], pid=pid,
+            permit_hash=data._canonical(journal["permit_id"]), boot_id=run["boot_id"])
+    info = read(version.parent / "shared/experience_versions/active_manifest.json")
+    log("identity", **proof, commit=release["commit"], config=data._canonical(current),
+        green=current["road_info"].get("9900981", {}).get("1", {}).get("min_pass_time", [None])[0],
+        experience=info["release_id"], active=info["active_sha256"], previous=info["previous_sha256"])
+
+
+def online(version, expected=None, start=False, experience_version=None):
     if start:
         writer(None)
         invoke(version, "/bin/bash", "tools/start.sh")
@@ -305,11 +363,19 @@ def online(version, expected=None, start=False):
         assert read(ACTIVE.with_name("handover.json"))["commit"] == active
     if version.parent == BASE:
         info = read(SHARED / "experience_versions/active_manifest.json")
+        if experience_version is not None:
+            assert info == experience_version
         for field in ("runtime_path", "version_path", "rollback_version_path"):
             p = Path(info[field])
-            assert p.is_relative_to(SHARED) and m.digest(p) == info["active_sha256"]
+            key = "previous_sha256" if field == "rollback_version_path" else "active_sha256"
+            assert p.resolve(strict=True) == p and p.is_relative_to(SHARED)
+            assert data._canonical(read(p)) == info[key]
+        if MODE == "direct":
+            assert info["active_sha256"] != info["previous_sha256"]
         assert read(SHARED / "experience_pool/online_experience_samples.json") == {"roads": {}, "state": {}}
         audit(version.name)
+    if MODE == "direct":
+        direct_identity(version, pid, current)
     log("online", pid=pid, version=version.name, roads=len(current["road_info"]))
     return pid
 
@@ -361,12 +427,14 @@ def loopback(version, instrumented=None):
                     continue
                 if identity := batch(sent):
                     assert (writer(version) == pid if instrumented is None else instrumented.poll() is None)
-                    assert sent["AITC_EXPERIENCE_PROVENANCE"]["release_id"] == "demo"
+                    info = read(version.parent / "shared/experience_versions/active_manifest.json")
+                    assert sent["AITC_EXPERIENCE_PROVENANCE"]["release_id"] == info["release_id"]
                     for kind, data_in in zip(("flow", "extend"), records):
                         assert any(data_in.items() <= row.items() for row in rows(kind))
                     plan = frame["additional"]["tlLogic"]
                     assert int(plan["programID"]) == 2 and [p["duration"] for p in plan["phase"]] == [45, 25, 50]
-                    log("loopback", pid=pid, batch=identity, plan=sent["AITC_PLAN_SHA256"])
+                    log("loopback", pid=pid, batch=identity, plan=sent["AITC_PLAN_SHA256"],
+                        experience=info["release_id"], version=version.name)
                     return
     raise AssertionError("未核对到本轮决策、发送和回环实收")
 
@@ -497,12 +565,13 @@ def migrate():
         stop(FIRST)
         online(FIRST, latest, start=True)
         assert cli("status")["current_verified"]["pid"] == writer(FIRST)
-        if MODE == "full":
+        if MODE in ("full", "direct"):
             assert cli("upgrade-ready")["phase"] == "upgrade-ready"
             upgrades(first)
         else:
             stop(FIRST)
     assert frozen == data.inspect(OLD, FIRST)
+    log("source_unchanged", inventory=data._canonical(frozen))
 
 
 def midnight(version):
@@ -632,27 +701,61 @@ with open("received.tar.gz", "rb") as src:
     return True
 
 
-def upgrades(road):
-    preflight(FIRST)
-    edit(road, 33)
-    latest = pair(FIRST)
-    preserved = m.digest(FIRST / "lib/road_info.json")
-    stop(FIRST)
-    online(NEW, latest, start=True)
+def activate_fixture(version, count, *, masked=False):
+    """仅在映射 root 夹具里，用所在版本的发布器更换合成经验。"""
+    writer(None)
+    manifest = SHARED / "experience_versions/active_manifest.json"
+    prior = read(manifest)
+    cross = (SHARED / "config" if version == NEW else version) / "lib/cross_info.json"
+    invoke(version, ".venv/bin/python", "-I", "-B", "-c", """
+import json, os, sys
+sys.path.insert(0, os.getcwd())
+from lib.data_ANS.experience_release import activate_validated_experience_table
+result = activate_validated_experience_table(json.loads(sys.argv[1]), sys.argv[2], sys.argv[3],
+    sys.argv[4], required_road_ids=["1700344"], **json.loads(sys.argv[5]))
+assert result["activated"] and result["validation"]["valid"]
+""", json.dumps(experience(count)), prior["runtime_path"], cross, manifest.parent,
+           json.dumps({"seeded_point_lane_masks": {"1700344/U/50": [2]}} if masked else {}))
+    result = read(manifest)
+    assert result["previous_release_id"] == prior["release_id"]
+    assert result["previous_sha256"] == prior["active_sha256"] == data._canonical(experience(count - 1))
+    assert result["active_sha256"] == data._canonical(experience(count))
+    assert result["release_id"] != prior["release_id"] and result["runtime_path"] == prior["runtime_path"]
+    assert data._canonical(read(Path(prior["version_path"]))) == prior["active_sha256"]
+    log("experience", count=count, release=result["release_id"], previous=prior["release_id"], masked=masked)
+    return result
+
+
+def rollback(version, rc=0):
+    writer(None)
+    script = Path("tools/config_upgrade.py")
+    if MODE == "direct":
+        assert version == NEW and m.digest(version / script) == m.digest(MATERIAL / m.FIX / script)
+    return invoke(version, ".venv/bin/python", "-I", "-B", script, "prepare-rollback", "--legacy", FIRST, rc=rc)
+
+
+def refuse_lossy(latest):
+    masked = activate_fixture(NEW, 5, masked=True)
+    assert masked["seeded_point_lane_masks"] == {"1700344/U/50": [2]}
+
+    def snapshot():
+        paths = [ACTIVE, ACTIVE.with_name("legacy.json"), ACTIVE.with_name("handover.json"),
+                 SHARED / "export_daily.sh", SHARED / "config_versions/active.json"]
+        for root in ("config", "experience_pool", "experience_versions"):
+            paths.extend(p for p in (SHARED / root).rglob("*") if p.is_file())
+        return ({p: m.digest(p) for p in paths}, set(BASE.glob(m.OLD + "-compat-*")))
+
+    before = snapshot()
+    assert "旧版不支持已发布的车道掩码" in rollback(NEW, rc=1)
+    assert snapshot() == before
+    log("lossy_refused", unchanged=True, reason="lane_mask")
+    online(NEW, latest, start=True, experience_version=masked)
     loopback(NEW)
-    edit(road, 34)
-    latest = pair(NEW)
     stop(NEW)
-    pid = online(NEW, latest, start=True)
-    # 真实启动段没有昨日完整输入，必须如实返回 partial。
-    output = invoke(BASE, "/bin/bash", "shared/export_daily.sh", rc=2)
-    partial = json.loads(output.splitlines()[0])
-    assert partial["status"] == "partial" and not partial["deliverable"] and writer(NEW) == pid
-    assert not pickup(SHARED, partial["day"], partial)
-    # 上一套固定版本经过轮转后再向本次开发提交交接，二者绝不共用 .venv。
-    stop(NEW)
-    midnight(NEW)
-    online(NEW, latest, start=True)
+    log("recovered", masked=True)
+
+
+def via_development(road):
     install_candidate()
     preflight(NEW, DEV)
     edit(road, 35)
@@ -664,23 +767,91 @@ def upgrades(road):
     midnight(DEV)
     online(DEV, latest, start=True)
     stop(DEV)
+    return latest
+
+
+def upgrades(road):
+    preflight(FIRST)
+    edit(road, 33)
+    latest = pair(FIRST)
+    preserved = m.digest(FIRST / "lib/road_info.json")
+    stop(FIRST)
+    online(NEW, latest, start=True)
+    loopback(NEW)
+    launcher = m.digest(SHARED / "export_daily.sh")
+    edit(road, 34)
+    latest = pair(NEW)
+    assert latest["road_info"][road]["1"]["min_pass_time"][0] == 34
+    stop(NEW)
+    pid = online(NEW, latest, start=True)
+    # 真实启动段没有昨日完整输入，必须如实返回 partial。
+    output = invoke(BASE, "/bin/bash", "shared/export_daily.sh", rc=2)
+    partial = json.loads(output.splitlines()[0])
+    assert partial["status"] == "partial" and not partial["deliverable"] and writer(NEW) == pid
+    assert not pickup(SHARED, partial["day"], partial)
+    log("incomplete_day", deliverable=False, status=partial["status"])
+    stop(NEW)
+    midnight(NEW)
+    online(NEW, latest, start=True)
+    if MODE == "direct":
+        target = NEW
+        stop(NEW)
+        revision = activate_fixture(NEW, 3)
+        online(NEW, latest, start=True, experience_version=revision)
+        loopback(NEW)
+        stop(NEW)
+    else:
+        target = DEV
+        revision = None
+        latest = via_development(road)
     active = read(ACTIVE)
-    invoke(DEV, ".venv/bin/python", "-I", "-B", "tools/config_upgrade.py", "prepare-rollback", "--legacy", FIRST)
+    assert active["directory"] == target.name
+    if MODE == "direct":
+        with (SHARED / ".aitc-start.lock").open("rb") as handle:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            assert "升级检查失败" in rollback(target, rc=1)
+            assert not ACTIVE.with_name("legacy.json").exists() and not list(BASE.glob(m.OLD + "-compat-*"))
+            assert read(ACTIVE) == active
+        log("lock_refused", unchanged=True)
+    rollback(target)
+    log("rollback_prepared", business=active["release"]["commit"], target=m.COMMITS[m.OLD])
     copy = BASE / read(ACTIVE.with_name("legacy.json"))["directory"]
     assert copy.parent == BASE and copy.resolve() == copy and copy.name.startswith(m.OLD + "-compat-")
     assert read(copy / ".aitc-compat.json")["active"] == active and not (copy / ".venv").exists()
     invoke(copy, "/bin/bash", "tools/deploy.sh")
-    online(copy, latest, start=True)
+    online(copy, latest, start=True, experience_version=revision)
     loopback(copy)
-    preflight(copy, DEV)
+    if MODE == "direct":
+        stop(copy)
+        revision = activate_fixture(copy, 4)
+        online(copy, latest, start=True, experience_version=revision)
+        loopback(copy)
+    preflight(copy, target)
     edit(road, 36)
+    if MODE == "direct":
+        edit("9900984", 37)
+        assert api("road_info/delete", Cross_id="9900983")["deleted"]
     latest = pair(copy)
+    if MODE == "direct":
+        assert latest["road_info"][road]["1"]["min_pass_time"][0] == 36
+        assert "9900984" in latest["road_info"] and not {"9900982", "9900983"} & latest["road_info"].keys()
     stop(copy)
-    online(DEV, latest, start=True)
-    stop(DEV)
-    online(DEV, latest, start=True)
-    loopback(DEV)
-    stop(DEV)
+    online(target, latest, start=True, experience_version=revision)
+    stop(target)
+    online(target, latest, start=True, experience_version=revision)
+    loopback(target)
+    stop(target)
+    if MODE == "direct":
+        assert read(ACTIVE) != active == read(ACTIVE.with_name("legacy.json"))["active"]
+        refuse_lossy(latest)
+        assert m.digest(SHARED / "export_daily.sh") == launcher
+        for lock in (SHARED / ".aitc-start.lock", NEW / ".aitc-maintenance.lock",
+                     SHARED / "config_versions/.lock", SHARED / "daily_exports/.export.lock",
+                     SHARED / "experience_pool/online_experience.json.lock",
+                     SHARED / "experience_pool/online_experience_samples.json.lock"):
+            with lock.open("rb") as handle:
+                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        log("locks_released", count=6, launcher=launcher)
     assert m.digest(FIRST / "lib/road_info.json") == preserved
     audit("shutdown")
     # 北京相邻两日独立合成材料，完全隔离于上面真实启动、升级、回滚的实例。

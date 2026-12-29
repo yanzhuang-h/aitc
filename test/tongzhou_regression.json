@@ -1,5 +1,5 @@
 {"schema": 1, "seed_sha256": "8c5f081d392b32ad6eea1e8a264f1d7a804590166f925be49f487a1cf3e3f9c0",
- "review": {"ids": ["OPS01"], "reason": "72 号。将四参数历史对照和六参数编译候选分别绑定至目标、原件与业务提交。既有受信范围不扩展，不涉及正式交付。", "base": "9df26e09cb98b098a91edef57587b8be2d8a2878"},
+ "review": {"ids": ["OPS01"], "reason": "72 号。保留经开发版的 full，增加 direct 六参数独立路径。通过各版本原有发布器生成可区分的隔离经验，对照活动及回退快照、权限、独占监听、配置和启动段。增加损坏上一版快照拒绝及恢复回归。", "base": "8135b927c5653e4dfbd7c1a0bea5e45bf0e27ac3"},
  "scenarios": {
 
   "QA04": {
@@ -505,6 +505,7 @@
     "expected": "shared 与实例隔离，旧版升级保留接口写入、命名空间和已删除配置，异常恢复保持可回退。",
     "counterexample": "预检后平台继续更新、启动中断、迁移后回切、编译包启动。不能重新播种旧平台名单、覆盖用户配置或改运维原命令。",
     "required": {
+      "OPS01.166": {"test": "test/test_config_upgrade.py:UpgradeTests.test_previous_experience_is_independent_and_blocked_rollback_is_recoverable", "kind": "synthetic"},
       "OPS01.165": {"test": "test/test_root_move_materials.py:MaterialTests.test_rehearsal_requires_explicit_candidate_and_exact_pair", "kind": "synthetic"},
       "OPS01.90": {"test": "test/test_daily_logs.py:DailyLogsTests.test_absent_send_requires_every_decision_to_be_withheld", "kind": "synthetic"},
       "OPS01.89": {"test": "test/test_service_install.py:ServiceInstallTests.test_private_manifests_or_compiled_tree", "kind": "synthetic"},
