@@ -111,7 +111,7 @@ Core 和整包保留完整 DataHub 初始化及原来的安全校验。旧接口
 
 整包的 [runtime.ops_session](../runtime/ops_session.py) 负责回环地址、私有目录和环境变量检查。它与本机试用工具共用 [agent.local_session](../agent/local_session.py) 的令牌校验和 SQLite 会话库检查。沿用同一令牌、归档路径和会话库可接续有效会话，换令牌或归档路径后原会话不可见。缺少 SQLite 时常驻服务仍可执行无会话直查。
 
-本机试用命令的 `--report-owner` 只按令牌和归档路径生成报告索引指纹，不打开会话库或导入交通服务。实际启动试用时才使用[只读 HTTP 入口](../runtime/local_queries.py)。
+本机试用命令的 `--report-owner` 只按令牌和归档路径生成报告索引指纹，不打开会话库或导入交通服务。实际启动试用时才使用[只读 HTTP 入口](../runtime/local_queries.py)。变更该入口时，在编译副本中执行 `test.test_ops_memory_local`，覆盖实际启动、授权续问、拒绝写入和停止。仅导入模块无法发现运行时创建请求处理器的错误。
 
 整包面板通过 [agent.ops_monitor](../agent/ops_monitor.py) 按绑定身份读取结构化步骤和报告，保留旧 `agents.ops_monitor` 导入。报告索引只允许读取当前身份获授权的项目。独立单口安装清单不包含整包面板和本机令牌绑定。
 

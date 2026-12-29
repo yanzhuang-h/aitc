@@ -9,9 +9,12 @@ class LocalQueries(HttpRuntimeServer):
     def _build_handler(self):
         authorize = self._session_scope
 
-        class LocalHandler(super()._build_handler()):
+        # 编译扩展中，嵌套类的基类表达式无法可靠取得零参数 super 所需的闭包。
+        base = HttpRuntimeServer._build_handler(self)
+
+        class LocalHandler(base):
             def parse_request(self):
-                if not super().parse_request():
+                if not base.parse_request(self):
                     return False
                 # 原服务接受任意路径上报数据。必须在分派之前拒绝其他方法和路径。
                 if self.command == "GET" and self.path.partition("?")[0] in ("/ops", "/api/agent/observability"):
@@ -34,7 +37,7 @@ class LocalQueries(HttpRuntimeServer):
 
             def _read_json_body(self):
                 try:
-                    return super()._read_json_body()
+                    return base._read_json_body(self)
                 except (UnicodeDecodeError, RecursionError):
                     self._send_json(400, {"error": "请求不是有效的 UTF-8 JSON"})
 
