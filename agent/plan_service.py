@@ -14,7 +14,7 @@ from threading import BoundedSemaphore, Event, Thread, Timer
 from time import perf_counter
 from typing import Mapping
 
-from lib._local_json_store import unique_keys
+from contracts import decode_object
 from agent.models.usage import capture_usage
 from .harness import AgentHarness
 from contracts.observation import GENERATED
@@ -186,9 +186,7 @@ class _Handler(BaseHTTPRequestHandler):
             self._reader.cancel()
             if len(raw) != int(sizes[0]):
                 raise ValueError
-            body = json.loads(raw.decode(), object_pairs_hook=unique_keys)
-            if not isinstance(body, dict):
-                raise ValueError
+            body = decode_object(raw.decode("utf-8"))
         except (ValueError, RecursionError):
             return self._reject(400)
         trace, attempts = None, []

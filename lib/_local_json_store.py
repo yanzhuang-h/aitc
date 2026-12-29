@@ -2,12 +2,8 @@ import json
 import os
 import tempfile
 
-
-def unique_keys(pairs):
-    data = dict(pairs)
-    if len(data) != len(pairs):
-        raise ValueError("duplicate JSON key")
-    return data
+# 保留旧配置读写方的导入路径。
+from contracts import unique_keys as unique_keys
 
 
 def read_json_object(path, *, object_pairs_hook=None, required=False):

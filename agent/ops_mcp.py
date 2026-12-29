@@ -1,12 +1,12 @@
 """只读单口试点。连接由可信宿主建立，查询参数中没有命令、端点或授权信息。"""
 
-import json
 import math
 from functools import partial
 
 from anyio.from_thread import BlockingPortal
 from mcp import Client, StdioServerParameters
 
+from contracts import decode_object
 from contracts.observation import GENERATED
 from contracts.read_scope import ReadScope, SCOPE_META, SCOPE_URI, plan_scope
 
@@ -15,7 +15,7 @@ def parse_scope(reply):
     item, = reply.contents
     if str(item.uri) != SCOPE_URI:
         raise ValueError("Core 授权目录不匹配")
-    fields = json.loads(item.text)
+    fields = decode_object(item.text)
     if fields["tools"] != [GENERATED] or fields["all_roads"] is not False:
         raise PermissionError("Core 只读试点授权无效")
     fields["tools"] = frozenset(fields["tools"])
@@ -44,7 +44,7 @@ class StdioPlanBackend:
         if reply.is_error:
             raise PermissionError("Core 拒绝查询或结果不可用")
         item, = reply.content
-        result = json.loads(item.text)
+        result = decode_object(item.text)
         if result["data"]["cross_id"] != arguments["cross_id"]:
             raise ValueError("Core 返回路口不匹配")
         return result

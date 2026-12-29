@@ -60,8 +60,6 @@ app/core/tool_registry.py
 contracts/__init__.py
 contracts/observation.py
 contracts/read_scope.py
-lib/__init__.py
-lib/_local_json_store.py
 models/__init__.py
 models/errors.py
 models/gateway.py

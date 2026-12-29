@@ -225,3 +225,14 @@ class PlanServiceTests(unittest.TestCase):
         self.app.memory = None
         self.assertEqual(self.query(request)["meta"]["memory"]["state"], "unavailable")
         self.core.invoke_scoped.assert_not_called()
+
+    def test_ambiguous_confirmation_does_not_claim_plan_or_consult_core(self):
+        request = _decision(self.query(ASK))
+        self.core.scope.reset_mock()
+        ambiguous = json.dumps(request).replace('"action": "confirm"', '"action":"cancel","action":"confirm"').encode()
+        self.assertEqual(self.query(ambiguous, token="bad", status=401)["data"]["status"], "rejected")
+        self.assertEqual(self.query(ambiguous, status=400)["data"]["status"], "rejected")
+        self.core.scope.assert_not_called()
+        self.core.invoke_scoped.assert_not_called()
+        self.assertEqual(self.query(request)["data"], PUBLISHED)
+        self.core.invoke_scoped.assert_called_once()

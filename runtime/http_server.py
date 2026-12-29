@@ -13,6 +13,7 @@ from typing import Any, Callable, Mapping
 from urllib.parse import parse_qs, urlparse
 
 from app.core.traffic_handlers import TrafficHandlers
+from contracts import decode_object
 from datahub.classifier import DataKind
 from infra.logging import LoggingMixin
 
@@ -515,14 +516,30 @@ class HttpRuntimeServer(LoggingMixin):
                 self._send_json(200, payload)
 
             def _read_json_body(self):
+                # 本地调查窗口也覆写并复用此无参入口。
+                ops_query = self.command == "POST" and urlparse(self.path).path == "/api/agent/query"
+                if ops_query:
+                    lengths = self.headers.get_all("Content-Length", [])
+                    if ("Transfer-Encoding" in self.headers or len(lengths) != 1
+                            or not lengths[0].isascii() or not lengths[0].isdigit() or len(lengths[0]) > 18):
+                        self.close_connection = True
+                        self._send_json(400, {"error": "Invalid query body length"})
+                        return
                 content_length = int(self.headers.get("Content-Length", 0))
                 if content_length == 0:
                     self._send_json(400, {"error": "Empty request body"})
                     return None
                 try:
-                    return json.loads(self.rfile.read(content_length).decode("utf-8"))
+                    text = self.rfile.read(content_length).decode("utf-8")
+                    # 交通接收、配置和协调接口沿用原报文契约。
+                    return decode_object(text) if ops_query else json.loads(text)
                 except json.JSONDecodeError as error:
                     self._send_json(400, {"error": f"Invalid JSON: {error}"})
+                    return None
+                except (ValueError, RecursionError):
+                    if not ops_query:
+                        raise
+                    self._send_json(400, {"error": "Invalid query JSON object or duplicate key"})
                     return None
 
             def _try_handle_config(self, method, body) -> bool:

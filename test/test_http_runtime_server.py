@@ -273,6 +273,31 @@ class HttpRuntimeServerTest(unittest.TestCase):
         self.assertEqual(result["data"]["status"], "clarify")
         self.assertFalse(self.qwen_tool_router_agent.calls)
 
+    def test_query_rejects_duplicate_keys_before_session_and_handler(self):
+        self.server._session_scope = Mock(return_value=None)
+        for body in (
+            br'{"cross_id":"private-road","\u0063ross_id":"1300068","intent":"query_latest_plan"}',
+            b'{"approval":{"action":"cancel","action":"confirm"}}',
+            b'{"memory":{"nested":[{"turn":1,"turn":2}]}}',
+            b'null', b'[]', b'{"bad":"\xff"}',
+        ):
+            status, reply = self._request("POST", "/api/agent/query?view=ops", body)
+            self.assertEqual(status, 400)
+            self.assertIn("error", reply)
+            self.assertNotIn("private-road", str(reply))
+        for values in (("-1",), ("2", "2"), ("xyz",)):
+            conn = http.client.HTTPConnection(*self.server.address, timeout=2)
+            try:
+                conn.putrequest("POST", "/api/agent/query")
+                for value in values:
+                    conn.putheader("Content-Length", value)
+                conn.endheaders(b"{}")
+                self.assertEqual(conn.getresponse().status, 400)
+            finally:
+                conn.close()
+        self.server._session_scope.assert_not_called()
+        self.assertFalse(self.ingestor.payloads)
+
     def test_post_agent_query_reads_warehouse_without_legacy_router(self):
         status, payload = self._request(
             "POST",
