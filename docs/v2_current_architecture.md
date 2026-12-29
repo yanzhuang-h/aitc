@@ -55,6 +55,7 @@ LangGraph 仍是 LangChain 的运行依赖。总控已移除轮次诊断中手�
 | 要查什么 | 实现位置 | 调用与限制 |
 | --- | --- | --- |
 | 配时、协调、发送 | `runtime/`、`control/`、`lib/`、`datahub/`、`safety/` | 保留原装配和业务目录。周期任务无需等待模型、Agent 或 MCP |
+| 整包旧版数据查询 | [六项查询与回包](../core/queries/store.py)、[工具装配](../agents/tools.py) | 宿主注入同一个查询层，按原顺序读取近期运行、历史运行、最新结果、配置、配置池和经验池。旧版只读工具按明确清单注册，单口试算单独绑定。独立单口入口不安装这六项 |
 | 数据与试算 | [毫秒字段校验](../core/datahub/validation.py)、[同型日预测窗口](../core/datahub/prediction_windows.py)、[时基摘要](../core/runtime/input_diagnostics.py)、[单口试算适配](../core/signal_timing.py) | 原 `datahub.validation`、`datahub.prediction_windows`、`runtime.input_diagnostics`、`app.core.tools.signal_timing` 指向同一实现。试算不发布、不给 MCP 增加工具 |
 | 单口入仓结果 | [查询与授权](../core/queries/diagnostics.py)、[快照投影](../core/queries/plans.py)、[受限工厂](../core/mcp/plan_server.py)、[回环桥](../core/mcp/bridge.py) | `runtime.plan_core` 在当前 Core 内绑定 `app.http_server.query_service`。整包的 `agents.mcp_server` 仍保留原目录和受限模式 |
 | 跨服务契约 | [观测字段](../contracts/observation.py)、[ReadScope](../contracts/read_scope.py)、[工具回包](../contracts/tool_response.py) | 旧导入复用同一类型。来源、修订和授权范围由 Core 生成，契约不提供凭据或授权 |

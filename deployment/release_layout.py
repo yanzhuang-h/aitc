@@ -102,6 +102,8 @@ CRITICAL_IMPORTS = [
     "core.mcp.bridge",
     "core.queries.plans",
     "core.queries.diagnostics",
+    "core.queries.store",
+    "agents.tools",
     "contracts.evidence_time",
     "infra.evidence_trace",
     "core.queries.observations",

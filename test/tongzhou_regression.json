@@ -1,5 +1,5 @@
 {"schema": 1, "seed_sha256": "8c5f081d392b32ad6eea1e8a264f1d7a804590166f925be49f487a1cf3e3f9c0",
- "review": {"ids": ["QA04", "CTL05"], "reason": "整包的在线监控与本机会话迁到 Agent 层。核对旧入口双向加载、报告授权、冷导入、原作用域下 SQLite 续接以及整包与独立安装边界。", "base": "60559dbc25a87c0fb39abd5cd960be386c0a6db9"},
+ "review": {"ids": ["CTL05"], "reason": "六项旧版数据查询归入 Core 纯读取层。验证注入同源、只读目录与试算隔离、字段和次序不变、冲突编号及分页和整包发布范围。", "base": "75394fb90562a571872d7b451d74a48e05d058eb"},
  "scenarios": {
 
   "QA04": {
@@ -471,6 +471,11 @@
       "CTL05.36": {"test": "test/test_http_runtime_server.py:HttpRuntimeServerTest.test_query_rejects_duplicate_keys_before_session_and_handler", "kind": "isolated_tcp"},
       "CTL05.37": {"test": "test/test_plan_service.py:PlanServiceTests.test_ambiguous_confirmation_does_not_claim_plan_or_consult_core", "kind": "isolated_tcp"},
       "CTL05.38": {"test": "test/test_read_scope_wire.py:ReadScopeWireTests.test_shared_decoder_rejects_duplicates_in_scope_evidence_and_model_actions", "kind": "synthetic"},
+      "CTL05.57": {"test": "test/test_store_queries.py:StoreQueryTests.test_only_full_installation_ships_the_legacy_queries", "kind": "synthetic"},
+      "CTL05.56": {"test": "test/test_store_queries.py:StoreQueryTests.test_conflicting_ids_and_invalid_limits_do_not_widen_results", "kind": "synthetic"},
+      "CTL05.55": {"test": "test/test_store_queries.py:StoreQueryTests.test_all_reads_share_the_injected_source", "kind": "synthetic"},
+      "CTL05.54": {"test": "test/test_store_queries.py:StoreQueryTests.test_legacy_order_schema_and_read_only_boundary", "kind": "synthetic"},
+      "CTL05.53": {"test": "test/test_store_queries.py:StoreQueryTests.test_core_reads_without_application_or_agent", "kind": "synthetic"},
       "CTL05.52": {"test": "test/test_ops_memory_local.py:LocalMemoryTests.test_report_owner_does_not_start_local_services", "kind": "synthetic"},
       "CTL05.51": {"test": "test/test_evidence_roads.py:EvidenceRoadTests.test_remote_plan_checks_span_without_local_archive", "kind": "synthetic"},
       "CTL05.50": {"test": "test/test_evidence_roads.py:EvidenceRoadTests.test_package_rejects_mixed_directory_and_cross_day_lookup", "kind": "synthetic"},
