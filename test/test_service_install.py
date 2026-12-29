@@ -57,6 +57,51 @@ class ServiceInstallTests(TestCase):
             with self.assertRaisesRegex(ValueError, "收据之外"):
                 install_agent._inventory(source, names, ".core-install.json")
 
+    def test_shared_tool_modules_are_complete_without_application_files(self):
+        from unittest.mock import patch
+
+        root = release.REPO
+        modules = ("contracts.tool_response", "infra.tool_registry", "infra.schema_types")
+        entries = [(name, name.replace(".", "/") + ".py") for name in modules]
+        self.assertTrue(set(modules) <= set(release.CRITICAL_IMPORTS))
+        if (root / "release-info.json").is_file() and not (root / "requirements.txt").exists():
+            for _, path in entries:
+                self.assertFalse((root / path).exists())
+            release._check_extensions(root, entries)
+            return
+        from requirements import install_agent
+
+        files = set((root / "requirements/agent-files.txt").read_text().splitlines())
+        common = {"infra/__init__.py", *(path for _, path in entries)}
+        self.assertTrue(common <= files)
+        self.assertFalse(any(name.startswith("app/") for name in files))
+        self.assertEqual({name for name in files if name.startswith("infra/")}, common - {"contracts/tool_response.py"})
+        old = (files - common) | install_agent._LEGACY_APP
+        with TemporaryDirectory() as directory, patch.object(install_agent, "_prepare") as prepare:
+            src = Path(directory)
+            (src / "agent").mkdir()
+            (src / "agent/ops_prompts.py").touch()
+            manifest = src / "requirements/agent-files.txt"
+            manifest.parent.mkdir()
+
+            def install(selection):
+                manifest.write_text("\n".join(sorted(selection)))
+                install_agent.install(src / "out", src, "a" * 40, None)
+
+            install(old)
+            install(old | {"app/core/traffic_handlers.py"})
+            for invalid in (old - {"app/core/tool_registry.py"}, old | {"app/config.py"}):
+                with self.assertRaisesRegex(ValueError, "独立清单"):
+                    install(invalid)
+            (src / "contracts").mkdir()
+            (src / "contracts/tool_response.py").touch()
+            install(files)
+            for invalid in (old, files | {"app/__init__.py"}, files | {"infra/logging.py"},
+                            files - common, *(files - {name} for name in common)):
+                with self.assertRaisesRegex(ValueError, "独立清单"):
+                    install(invalid)
+            self.assertEqual(prepare.call_count, 3)
+
     def test_agent_manifest_removes_store_and_retains_exact_legacy_pair(self):
         from unittest.mock import patch
 

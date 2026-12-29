@@ -12,8 +12,8 @@ from time import monotonic
 from types import MappingProxyType
 from typing import Awaitable, Callable, Mapping
 
-from app.core.models import ToolResponse
-from app.core.tool_registry import ToolRegistry
+from contracts.tool_response import ToolResponse
+from infra.tool_registry import ToolRegistry
 from agent.models import ModelGateway, ModelTimeoutError
 from agent.models.usage import model_label
 from .ops_answer import answer_facts

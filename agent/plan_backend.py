@@ -3,7 +3,7 @@ import asyncio
 import re
 from threading import BoundedSemaphore
 
-from app.core.models.tool_response import plan_reply
+from contracts.tool_response import plan_reply
 from contracts import decode_object
 from contracts.observation import GENERATED
 from contracts.read_scope import (

@@ -27,7 +27,7 @@ from agent.models.usage import capture_usage
 if TYPE_CHECKING:
     from .ops_routing import QueryTurn
 
-from app.core.models import ToolResponse
+from contracts.tool_response import ToolResponse
 
 from .registry import IntentRegistry
 

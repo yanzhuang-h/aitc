@@ -1,5 +1,5 @@
 {"schema": 1, "seed_sha256": "8c5f081d392b32ad6eea1e8a264f1d7a804590166f925be49f487a1cf3e3f9c0",
- "review": {"ids": ["OPS03"], "reason": "仅离线回放可选 --tongzhou，保留整仓和单口入口。复算与历史按同批次和启动段分栏，缺现场证据不补值。拒绝重复键、跨段和异口误配，未登记口的历史记录单列。复算不发方案。OPS03.04 等历史和现场缺项仍待真实日包与独立回执。", "base": "e3681ed7c1e0f6d48b4d2483e05508c2db9ce299"},
+ "review": {"ids": ["QA04", "CTL05"], "reason": "独立 Agent 移出 app 依赖，验证共享响应、注册表、校验类型的两种导入顺序和对象身份。单口登录与异目录加载排除 app。补旧清单回切、新旧混装和缺件拒绝，原回归继续核对整包及单口授权。", "base": "a9aaa7294e0889abc78cf4414c513211d513bd71"},
  "scenarios": {
 
   "QA04": {
@@ -23,7 +23,7 @@
       "QA04.06": {"test": "test/test_evaluation_cli.py:EvaluationCliTests.test_commands_without_running_cases", "kind": "synthetic", "count": 4, "subtests": {"ops_eval": 1, "eval_ops_agent": 1, "eval_ops_planning": 1, "ops_eval_ci": 1}},
       "QA04.07": {"test": "test/test_evaluation_cli.py:EvaluationCliTests.test_version_local_paths_and_old_bindings", "kind": "synthetic"},
       "QA04.05": {"test": "test/test_qwen_smoke.py:QwenSmokeTests.test_local_only_entries_and_import_orders", "kind": "synthetic", "count": 10, "subtests": {"old_script": 1, "old_module": 1, "new_module": 1, "old_first": 1, "new_first": 1, "new_script": 1, "current_script": 1, "current_module": 1, "current_first": 1, "bad_args": 1}},
-      "QA04.01": {"test": "test/test_module_name_compatibility.py:ModuleNameCompatibilityTests.test_both_import_orders_share_a_single_module", "kind": "synthetic", "count": 76, "subtests": {"old_first": 38, "new_first": 38}},
+      "QA04.01": {"test": "test/test_module_name_compatibility.py:ModuleNameCompatibilityTests.test_both_import_orders_share_a_single_module", "kind": "synthetic", "count": 82, "subtests": {"old_first": 41, "new_first": 41}},
       "QA04.02": {"test": "test/test_layout_compatibility.py:LayoutCompatibilityTests.test_public_module_commands", "kind": "synthetic", "count": 5, "subtests": {"plan_core": 1, "plan_cli": 1, "replay": 1, "capture": 1, "safety_audit": 1}},
       "QA04.03": {"test": "test/test_layout_compatibility.py:LayoutCompatibilityTests.test_core_paths_from_foreign_cwd", "kind": "synthetic", "count": 2, "subtests": {"baseline": 1, "shared": 1}},
       "QA04.04": {"test": "test/test_layout_compatibility.py:LayoutCompatibilityTests.test_agent_resources_without_control_or_inference", "kind": "synthetic"}
@@ -468,6 +468,7 @@
       "CTL05.36": {"test": "test/test_http_runtime_server.py:HttpRuntimeServerTest.test_query_rejects_duplicate_keys_before_session_and_handler", "kind": "isolated_tcp"},
       "CTL05.37": {"test": "test/test_plan_service.py:PlanServiceTests.test_ambiguous_confirmation_does_not_claim_plan_or_consult_core", "kind": "isolated_tcp"},
       "CTL05.38": {"test": "test/test_read_scope_wire.py:ReadScopeWireTests.test_shared_decoder_rejects_duplicates_in_scope_evidence_and_model_actions", "kind": "synthetic"},
+      "CTL05.40": {"test": "test/test_service_install.py:ServiceInstallTests.test_shared_tool_modules_are_complete_without_application_files", "kind": "synthetic"},
       "CTL05.39": {"test": "test/test_service_install.py:ServiceInstallTests.test_agent_manifest_removes_store_and_retains_exact_legacy_pair", "kind": "synthetic"},
       "CTL05.35": {"test": "test/test_service_chain.py:InstalledChainProofTests.test_dynamic_proof_requires_same_batch_flow_and_protected_shared_stage", "kind": "synthetic"},
       "CTL05.34": {"test": "test/test_service_chain.py:InstalledChainProofTests.test_revocation_requires_core_denial_and_no_disclosure", "kind": "synthetic"},

@@ -7,7 +7,7 @@ from datetime import date as Date, datetime
 import re
 from zoneinfo import ZoneInfo
 
-from app.core.models.tool_response import ToolResponse, _reply, plan_reply
+from contracts.tool_response import ToolResponse, _reply, plan_reply
 from contracts.observation import (
     DataKind, FIELDS, FLOW_ID, GENERATED, KINDS, LATEST, LEARNING, MEMBER, PASSAGES, RAW,
     RECORD, SENT, TOOLS, parameters,
