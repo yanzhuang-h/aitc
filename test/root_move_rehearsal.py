@@ -1,5 +1,5 @@
 """仅由 verify_root_move.sh 在私有根内执行。区分历史源码、编译候选与双原件，均使用合成数据。"""
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 import fcntl
 import http.client
 import json
@@ -50,6 +50,7 @@ BASE = HELPER.parent / "TLSserver"
 SOURCE = Path("/home/user/Server_AITC/TLSserver")
 ORIGINALS = Path("/root/originals")
 RELEASE_PAIR = EXPECTED_PAIR[1] == m.RELEASE
+ESSENTIAL = RELEASE_PAIR and MODE == "direct"
 assert ORIGINALS.exists() == RELEASE_PAIR and not (RELEASE_PAIR and Path("/root/build.tar").exists())
 UPGRADE = m.RELEASE if RELEASE_PAIR else m.FIX if Path("/root/build.tar").is_file() else m.NEXT
 OLD, FIRST, RESERVE, NEW = SOURCE / m.OLD, BASE / m.OLD, BASE / m.RESERVE, BASE / UPGRADE
@@ -188,10 +189,11 @@ def setup():
     assert not SOURCE.exists() and not BASE.exists()
     if MODE == "direct":
         assert UPGRADE in m.REPAIRED and not (MATERIAL / m.NEXT).exists() and not Path("/root/development").exists()
-    site = m.Site(SOURCE, BASE, MATERIAL, PYTHON, HTTP, TCP, UPGRADE)
+    site = m.Site(SOURCE, BASE, MATERIAL, PYTHON, HTTP, TCP, UPGRADE,
+                  history="essential-v1" if ESSENTIAL else "all")
     receipt = site.rehearsal_identity(*EXPECTED_PAIR)
     write(HELPER / "instance.json", dict(source=str(SOURCE), target=str(BASE), material=str(MATERIAL),
-                                         python=str(PYTHON), http=HTTP, tcp=TCP, upgrade=UPGRADE))
+                                         python=str(PYTHON), http=HTTP, tcp=TCP, upgrade=UPGRADE, history=site.history))
     if RELEASE_PAIR:
         original_pair(site)
     else:
@@ -570,7 +572,22 @@ def wait_phase(proc, expected):
 
 
 def migrate():
-    assert not cli("check")["may_stop"] and not BASE.exists()
+    since = None
+    if ESSENTIAL:
+        logs = SOURCE / "shared/logs_data"
+        archive = logs / "data-20261112.tar.gz"
+        with archive.open("xb") as out:
+            out.truncate(180027342)
+        original_archive = data._identity(archive.stat())
+        day = datetime.now(ZoneInfo("Asia/Shanghai")).date() - timedelta(days=3)
+        recent = Path("flow_pre") / f"{day}_flow_pre.txt"
+        retained = Path("EXP/9900981") / f"EXP_{day}-00-00.json"
+        write(logs / recent, {"synthetic": True})
+        write(logs / retained, {"EXP": []})
+    check = cli("check")
+    assert not check["may_stop"] and not BASE.exists()
+    if ESSENTIAL:
+        assert check["history"] == "essential-v1"
     first, removed, added = "9900981", "9900982", "9900983"
     edit(first, 25)
     edit(removed, 26)
@@ -583,7 +600,11 @@ def migrate():
         output = proc.communicate(timeout=460)[0]
         assert proc.returncode == 0 and json.loads(output)["may_stop"]
     else:
-        assert cli("prepare")["may_stop"]
+        prepared = cli("prepare")
+        assert prepared["may_stop"]
+        if ESSENTIAL:
+            assert prepared["history"] == "essential-v1"
+            since = date.fromisoformat(prepared["history_since"])
     assert writer(OLD) == pid and not SHARED.exists()
     audit("prepared")
     if MODE == "full":
@@ -599,7 +620,7 @@ def migrate():
     begin = time.monotonic()
     stop(OLD)
     stopped = time.monotonic()
-    frozen = data.inspect(OLD, FIRST)
+    frozen = data.inspect(OLD, FIRST, since=since)
     if MODE == "full":
         with socket.socket() as conflict:
             conflict.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
@@ -610,7 +631,7 @@ def migrate():
         wait_phase(proc, "syncing")
         proc.kill()  # 仅终止本验证器新建且尚未回收的 switch 子进程，不按外部 PID 操作。
         assert proc.wait(timeout=15) == -signal.SIGKILL
-        assert read(STATE)["phase"] in {"syncing", "staged"} and frozen == data.inspect(OLD, FIRST)
+        assert read(STATE)["phase"] in {"syncing", "staged"} and frozen == data.inspect(OLD, FIRST, since=since)
         writer(None)
     if MODE == "recovery":
         proc = cli("switch", background=True)
@@ -629,6 +650,12 @@ def migrate():
         retry = time.monotonic()
         assert cli("switch")["phase"] == "running"
         online(FIRST, latest)
+        if ESSENTIAL:
+            target = SHARED / "logs_data"
+            assert read(target / recent) == {"synthetic": True}
+            assert not (target / retained).exists() and not (target / archive.name).exists()
+            assert not os.path.samefile(target / recent, logs / recent)
+            log("essential", history_since=since.isoformat(), independent=True)
         end = time.monotonic()
         log("handoff", interrupted=MODE == "full", requested=end - begin, stopped=end - stopped, retry=end - retry)
         loopback(FIRST)
@@ -640,7 +667,9 @@ def migrate():
             upgrades(first)
         else:
             stop(FIRST)
-    assert frozen == data.inspect(OLD, FIRST)
+    assert frozen == data.inspect(OLD, FIRST, since=since)
+    if ESSENTIAL:
+        assert data._identity(archive.stat()) == original_archive and read(logs / retained) == {"EXP": []}
     log("source_unchanged", inventory=data._canonical(frozen))
 
 

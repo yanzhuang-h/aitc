@@ -103,6 +103,7 @@ class Site:
     http: int
     tcp: int
     upgrade: str = NEXT  # 旧实例省略此项只对应 1228.1，禁止从材料目录猜测或自动升级。
+    history: str = "all"
 
     @property
     def commits(self):
@@ -130,6 +131,8 @@ class Site:
 
     def __post_init__(self):
         require(self.upgrade in (NEXT, *REPAIRED), "未核准的目标版本")
+        require(self.history == "all" or (self.history == "essential-v1" and self.upgrade == RELEASE),
+                "未核准的迁移范围")
         _disjoint([self.source, self.target, self.material, self.python])
         require(self.http != self.tcp and all(type(port) is int and 1 <= port <= 65535
                                              for port in (self.http, self.tcp)), "端口冲突或无效")
@@ -140,8 +143,9 @@ class Site:
         path = folder / "instance.json"
         trusted(path, folder=False)
         args = json.loads(path.read_bytes())
-        require(isinstance(args, dict) and args.keys() in (cls.__annotations__.keys(),
-                cls.__annotations__.keys() - {"upgrade"}), "缺少已核定实例配置")
+        fields = cls.__annotations__.keys()
+        require(isinstance(args, dict) and fields - {"upgrade", "history"} <= args.keys() <= fields,
+                "缺少已核定实例配置")
         for name in ("source", "target", "material", "python"):
             args[name] = Path(args[name])
         site = cls(**args)
