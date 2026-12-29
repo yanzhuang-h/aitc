@@ -21,34 +21,22 @@ from lib.fine_turn_reference import uses_fine_turn
 from lib.intersection_strategy import get_platform_scope, platform_scope, program_id_override
 from lib.road_groups import TONGZHOU
 from test.fixtures.v2_acceptance import send_tcp_inputs
-from test.fixtures.v2_baseline_controller import FIXED_TIME, ROOT
+from test.fixtures.v2_baseline_controller import ROOT
+from test.fixtures.platform_flow import (
+    CAMERAS, DYNAMIC, HAIDIAN, LEGACY, NOW, REFERENCE, ROADS, STARTUP,
+    capacity_for, config_for, partial as _partial, passage as _flow, timetable_for,
+)
 from test.test_dynamic_admission import save_cross
 from test.test_road_migration import _id, _receipt, _unique
 from tools.phase5_probe import isolated_core
 
 
-LEGACY, STARTUP = "1700452", "1700233"
-DYNAMIC, REFERENCE, HAIDIAN = "9900851", "9900852", "1300271"
-ROADS = LEGACY, STARTUP, DYNAMIC, REFERENCE
-NOW = FIXED_TIME + 6 * 3600 + 12 * 60  # 14:42 北京时间，平峰
-CAMERAS = {r: {d: str(997100 + i * 10 + j) for j, d in enumerate("LRU")}
-           for i, r in enumerate(ROADS)}
-
-
 def _post(app, road, *, fixed=False):
-    cross = {"phase": {"3": "LR", "5": "U"}, "Cycle": [[3, 5]],
-             "jtll_ddbh": {k: d for d, k in CAMERAS[road].items()},
-             "LaneNo": {"L": {"1": "1B"}, "R": {"1": "1B"}, "U": {"1": "1B", "2": "1B"}}}
+    cross, programs = config_for(road, fixed=fixed)
     save_cross(app, road, cross)
-    config = {"phase": ["LR", "U"], "min_pass_time": [20, 20], "max_pass_time": [90, 90],
-              "platform_min_pass_time": [20, 20], "platform_max_pass_time": [90, 90],
-              "phase_weight": [0, 0]}
-    if fixed:
-        for key in ("min_pass_time", "max_pass_time", "platform_min_pass_time", "platform_max_pass_time"):
-            config[key] = [50, 35]
     with closing(HTTPConnection(*app.http_server.address, timeout=5)) as conn:
         conn.request("POST", "/road_info/update",
-                     json.dumps({"Cross_id": road, "road_info": {"4": config}}),
+                     json.dumps({"Cross_id": road, "road_info": programs}),
                      {"Content-Type": "application/json"})
         response = conn.getresponse()
         assert response.status == 200 and json.loads(response.read())["saved"]
@@ -56,29 +44,12 @@ def _post(app, road, *, fixed=False):
 
 def _sync(app):
     # 只替换远端响应。保留真实两次读一致性校验、阶段排序、编译、落盘和复检。
-    plan = [{"seqNo": 2, "stageNo": 5, "stageTime": 35},
-            {"seqNo": 1, "stageNo": 3, "stageTime": 50}]
-    plans = {"content": json.dumps({r: {"4": plan} for r in ROADS})}
-    schedules = {"content": json.dumps({r: {"1": {"00:00": "4_31"}} for r in ROADS})}
+    plan, schedule = timetable_for(ROADS)
+    plans = {"content": json.dumps(plan)}
+    schedules = {"content": json.dumps(schedule)}
     task = app.config_sync_manager.tasks["controller_timetable"]
     with patch.object(task, "_get_config", side_effect=[plans, schedules, plans]):
         assert task.sync_once()
-
-
-def _flow(road, direction, offset):
-    return {"jtll_ddbh": CAMERAS[road][direction], "ycsb_cdbh": "1",
-            "ycsb_xsfx": "1B", "ts": (NOW - offset) * 1000}
-
-
-def _partial():
-    # 一轮完整稳定灯态，首尾残段仅供识别边界。两条 FLOW 都在对应绿灯内，R 缺测。
-    rows = []
-    for road in ROADS:
-        for i, stage in enumerate([5] * 5 + [3] * 50 + [5] * 35 + [3] * 5):
-            rows.append({"CrossId": road, "time": (NOW - 95 + i) * 1000,
-                         "curStageNo": stage, "curStageRemainLen": 1})
-        rows.extend((_flow(road, "L", 70), _flow(road, "U", 20)))
-    return rows
 
 
 class DynamicTimingTests(TestCase):
@@ -98,8 +69,7 @@ class DynamicTimingTests(TestCase):
         self.enterContext(patch("lib.data_ANS.flow_time_allocator.ROAD_INFO_PATH", paths.ROAD_INFO_PATH))
         self.manifest = root / "manifest.json"
         table_path = root / "active.json"
-        table = {r: {"L": {"35": [0, 20]}, "R": {"35": [0, 20]},
-                     "U": {"49": [0, 20, 0]}} for r in ROADS}
+        table = capacity_for(ROADS)
         write_json_object(table_path, table)
         self.digest = _canonical_hash(table)
         self.enterContext(patch.dict(os.environ, {

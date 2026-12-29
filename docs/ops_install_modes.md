@@ -220,3 +220,20 @@ kill -TERM "$core_pid" && wait "$core_pid"
 当前独立 CLI 每次启动绑定一个登录及一套 Core 访问凭据。测试宿主可向 PlanService 传入多个登录，各自绑定后端。每个后端只允许当前获授权的一个路口和 query_latest_plan。Core 的 PlanBridge.grant 每次生成新授权版本，即使路口相同，旧确认也会失效。
 
 在测试机私有回环运行 `python -B -m unittest test.test_plan_subjects test.test_plan_service`。使用两套合成登录、两个路口、实际 HTTP/MCP、SQLite 和内存结果仓。测试在读出后、交付前分别撤销登录及 Core 授权，检查不交付旧证据。登录撤销调用宿主 PlanService.revoke，不会自动轮换 Core 凭据。Core 轮换需撤销旧授权、另发独立密钥并重新绑定。修改环境变量不能撤回已在进程内生效的凭据。真实登录来源和跨机传输尚待双方确定。
+
+## 已安装三服务的通州动态专项
+
+在受托测试机使用当前短分支的已核验 SHA、私有网络和离线依赖。沿用三服务隔离宿主的安装与清理，每次只运行以下单项。使用 --dynamic 选择本项，只装当前候选。原四种跨版本组合与故障测试继续使用原入口。
+
+~~~bash
+python -s -E -B -m test.fixtures.service_chain --dynamic "$SHA" "$WHEEL_DIR"
+~~~
+
+模型进程只提供规划协议替身。Core 和 Agent 各在独立安装中运行。合成配置用 1700452 的测试编号，方案 4 按阶段 3、5 放行 LR、U。每轮必须能对照 TCP 输入、同批 `flow_control` 与 `aitc.decision`、发送许可、在用结果仓和回环实收。输出中 `decision_trace_id` 标记决策，`query_trace_id` 标记查询，通过批次和路口关联。
+
+| 观测 | 核验条件 |
+|---|---|
+| L、U 有流，R 缺测 | `phase_service`。L 的需求降至 35 秒，LR 共放仍守 50 秒。U 从 35 增至 49 秒 |
+| 同一窗口补入 R | `observed_flow`。LR 调至 35 秒，U 保留 49 秒 |
+
+每批从自然语言入口规划、模拟确认、重复确认。结果仓业务读取增量依次为 0、1、0。Agent 只允许 `query_latest_plan` 读取授权路口。阶段号由本批 Core 许可和方向底数记录交叉核实，回答核对方案号与按序绿秒。不能从回环推断现场执行，也不能把合成证据计入实地效果或真实模型成绩。
