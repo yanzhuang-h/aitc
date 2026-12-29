@@ -1,5 +1,5 @@
 {"schema": 1, "seed_sha256": "8c5f081d392b32ad6eea1e8a264f1d7a804590166f925be49f487a1cf3e3f9c0",
- "review": {"ids": ["CTL05"], "reason": "仅总控查询拒绝歧义的请求长度、重复键、非法对象。独立入口保留原鉴权和限额，MCP 业务文本逐层校验。Core 兼容旧导入，独立 Agent 新清单移除 lib，旧清单仍按当版收据核验。无控制路由、配时和现场改动。", "base": "c1ea959369d544c3d61638b2d5208ebf2a76c083"},
+ "review": {"ids": ["OPS03"], "reason": "仅离线回放可选 --tongzhou，保留整仓和单口入口。复算与历史按同批次和启动段分栏，缺现场证据不补值。拒绝重复键、跨段和异口误配，未登记口的历史记录单列。复算不发方案。OPS03.04 等历史和现场缺项仍待真实日包与独立回执。", "base": "e3681ed7c1e0f6d48b4d2483e05508c2db9ce299"},
  "scenarios": {
 
   "QA04": {
@@ -702,6 +702,9 @@
     "counterexample": "缺前一日报告、历史材料少一段、跨零点、切池与重启。缺报告不得强制补包；无法复现段注明局限，不能借当日宿主配置或跨段预热。",
     "needs": {"OPS03.04": {"history": "完整日包的决策、权限和发送对照。"}},
     "required": {
+      "OPS03.10": {"test": "test/test_replay_brief.py:ReplayBriefTests.test_tongzhou_overview_preserves_history_and_whole_warehouse", "kind": "synthetic"},
+      "OPS03.11": {"test": "test/test_replay_brief.py:ReplayBriefTests.test_tongzhou_missing_registration_conflicts_and_repeated_send", "kind": "synthetic"},
+      "OPS03.12": {"test": "test/test_replay_brief.py:ReplayBriefTests.test_tongzhou_only_published_frames_and_unambiguous_history", "kind": "synthetic"},
       "OPS03.07": {"test": "test/test_exp_minute_log.py:ExpMinuteTests.test_disabled_skips_only_exp_and_rejects_invalid_setting", "kind": "synthetic"},
       "OPS03.08": {"test": "test/test_exp_minute_log.py:ExpMinuteTests.test_restart_same_minute_overwrite_then_preserve_and_resume_across_midnight", "kind": "synthetic"},
       "OPS03.09": {"test": "test/test_exp_minute_log.py:ExpMinuteTests.test_concurrent_roads_and_write_permission_error", "kind": "synthetic"},

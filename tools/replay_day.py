@@ -169,6 +169,10 @@ def _warmup_versions(timeline, activations, group, events=()):
 def _worker(task):
     _offline(Path(task["work"]))
     from runtime.replay import run_worker
+    if task["options"].get("tongzhou"):
+        from tools.replay_tongzhou import observe_flow
+        with observe_flow() as observe_batch:
+            return run_worker(task["options"], "replay", observe_batch=observe_batch)
     run_worker(task["options"], "replay")
 
 
@@ -222,7 +226,7 @@ def _run_segment(code, work, data, group, output, road, midnight):
         "AITC_GREEN_WAVE_SHADOW_ENABLED", "AITC_DECISION_INTERVAL_SECONDS"}}
     interval = float(flags.get("AITC_DECISION_INTERVAL_SECONDS", 50))
     opts = dict(day_index=str(work / "events.sqlite"), day_sources=data["inputs"]["sources"],
-                approved_context=context,
+                approved_context=context, tongzhou=data.get("tongzhou", False),
                 batch_ids=group["batch_ids"], decision_times=group["decision_times"],
                 warmup_versions=group.get("warmup_versions", []),
                 prediction_dir=str(root), start_at=start, interval=interval, output=str(output), road=road)
@@ -280,6 +284,11 @@ def _execute(args, work, output, observe_plan=None):
     info = dict(day=args.day, start=start, end=end, road=args.road, batch=args.batch, **data,
                 segments=[], servers_started=False, actual_send_attempted=False, field_verified=False,
                 method="仅回读输入", history_verified=False)
+    evidence = None
+    if getattr(args, "tongzhou", False):
+        from tools.replay_tongzhou import TongzhouEvidence
+        evidence = TongzhouEvidence()
+        data["tongzhou"] = True
     if groups:
         manifest = _read(root / "manifest.json")
         data["predictions"] = {k: v["sha256"] for k, v in manifest["files"].items()
@@ -304,13 +313,17 @@ def _execute(args, work, output, observe_plan=None):
             success = {item["index"] for item in info["segments"]}
             checked = [group if index in success else None for index, group in enumerate(groups, 1)]
             info["history"] = compare_history(root, checked, output, (info["inputs"]["send"] or {}).get("path"),
-                                              observe_plan=observe_plan)
+                                              observe_plan=observe_plan, tongzhou=evidence)
             if not info["history"]["rows"]:
                 info["gaps"].append("所选路口没有匹配的复算结果")
             elif info["history"]["conflicting_decisions"] or info["history"]["invalid_lines"]:
                 info["gaps"].append("存在冲突或无法解析的历史证据")
         if _read(root / "manifest.json") != manifest:
             raise ValueError("归档清单在复算时发生变化")
+    if evidence:
+        info["gaps"].extend(evidence.gaps())
+        info["tongzhou"] = "tongzhou_roads.json"
+        _write(output / info["tongzhou"], evidence.summary(info))
     info["program_sha256"] = _code_digest(code)
     return info
 
@@ -329,7 +342,9 @@ def main():
     parser.add_argument("--output", type=Path)
     parser.add_argument("--start", default="00:00")
     parser.add_argument("--end", default="24:00")
-    parser.add_argument("--road")
+    focus = parser.add_mutually_exclusive_group()
+    focus.add_argument("--road")
+    focus.add_argument("--tongzhou", action="store_true", help="额外输出通州逐口证据 tongzhou_roads.json")
     parser.add_argument("--batch")
     parser.add_argument("--compare", type=Path)
     parser.add_argument("--brief", action="store_true", help="终端显示批次摘要。配合 --road 查看单口，仍计算全仓")

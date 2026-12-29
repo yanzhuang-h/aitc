@@ -282,7 +282,7 @@ def _batch_evidence(app, result, traces, summary, historical_batch_id, focus):
 
 
 @patch.dict(os.environ, AITC_LLM_ENABLED='false', AITC_LLM_REQUIRED='false')
-def run_worker(options, mode):
+def run_worker(options, mode, *, observe_batch=None):
     """使用固定随机种子、虚拟接收时钟与私有输出目录回放。"""
     if options.get('model'):
         raise ReplayError('Periodic model replay has been retired')
@@ -459,6 +459,8 @@ def run_worker(options, mode):
                     item = _batch_evidence(app, result, traced, rounds[-1], options['batch_ids'][index], focus)
                     for road, row in item["roads"].items():
                         row["approved_lookup"] = selected.get(road, {"status": "not_queried"})
+                    if observe_batch:
+                        observe_batch(item, app.decision_pipeline.admission)
                     evidence.write(json.dumps(item, ensure_ascii=False, allow_nan=False) + '\n')
         report = {'mode': mode, 'model_enabled': False,
                   'seed': options['seed'], 'round_interval_seconds': options['interval'],
