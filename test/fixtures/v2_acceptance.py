@@ -42,12 +42,13 @@ def source_payloads(now):
 
 
 @contextmanager
-def acceptance_application(*, provider="disabled", green_wave_shadow_path=None):
+def acceptance_application(*, provider="disabled", green_wave_shadow_path=None, exp_minute_log_enabled=True):
     with tempfile.TemporaryDirectory(prefix="aitc-acceptance-") as directory:
         root = Path(directory)
         logger = Mock()
         app = create_application(logger=logger, settings=RuntimeSettings(
             llm_enabled=provider != "disabled", model_provider=provider,
+            exp_minute_log_enabled=exp_minute_log_enabled,
             green_wave_shadow_path=green_wave_shadow_path,
             llm_model="acceptance-model", llm_base_url="", llm_api_key="acceptance-test-key",
             runtime_data_dir=root / "history", runtime_output_dir=root / "output",

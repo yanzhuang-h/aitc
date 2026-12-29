@@ -264,6 +264,7 @@ def create_application(logger=None, settings: RuntimeSettings | None = None, *, 
         "python": sys.version.split()[0], "run_mode": str(settings.run_mode),
         "online_experience_path": str(runtime_experience_path()),
         "experience_manifest_path": str(settings.experience_release.active_manifest_path),
+        "exp_minute_log_enabled": settings.exp_minute_log_enabled,
         "experience_scheduler_enabled": settings.enable_experience_pool_scheduler,
         "config_sync_enabled": settings.enable_config_sync,
         "decision_interval_seconds": settings.decision_interval_seconds,
@@ -274,7 +275,7 @@ def create_application(logger=None, settings: RuntimeSettings | None = None, *, 
     cache = ShortTermMemory()
     # 兼容日志输出（logs_data/<类别>/<日期>_<类别>.txt，保留旧系统格式）
     writer = RuntimeDataWriter(
-        FileRuntimeOutputStore(settings.runtime_output_dir),
+        FileRuntimeOutputStore(settings.runtime_output_dir, exp_minute_log_enabled=settings.exp_minute_log_enabled),
         experience_manifest_path=settings.experience_release.active_manifest_path,
     )
     # 长期仓库（datahub/runtime/runtime/*.jsonl，供历史查询）
