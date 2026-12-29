@@ -1,12 +1,13 @@
 """验证一次性移交的清洁材料与目标，不执行夹具里的脚本。"""
 from dataclasses import replace
+import hashlib
 import json
 from pathlib import Path
 import tempfile
 from unittest import TestCase
 from unittest.mock import patch
 
-from deployment.root_move import materials as m
+from deployment.root_move import materials as m, runtime_audit
 
 
 class MaterialTests(TestCase):
@@ -29,6 +30,33 @@ class MaterialTests(TestCase):
             self.files[name] = m.inventory(tree)
         self.manifest = self.kit / "manifest.json"
         self.manifest.write_text(json.dumps(self.files))
+
+    def test_independent_runtime_pin_distinguishes_caches_from_modified_original(self):
+        root = self.site.target
+        stdlib = root / "runtime/python/lib/python3.11"
+        stdlib.mkdir(parents=True)
+        (root / "helper").mkdir()
+        source = stdlib / "abc.py"
+        source.write_bytes(b"verified-source")
+        entries = sorted([str(p.relative_to(root)), p.stat().st_mode, "-" if p.is_dir() else m.digest(p)]
+                         for p in root.rglob("*"))
+        pin = hashlib.sha256(json.dumps(entries).encode()).hexdigest()
+        self.assertEqual(runtime_audit.audit(root, pin)["state"], "clean")
+        cache = stdlib / "__pycache__/abc.cpython-311.pyc"
+        cache.parent.mkdir(mode=0o700)
+        cache.touch(mode=0o600)
+        cache.write_bytes(b"never load me")
+        self.assertEqual(runtime_audit.audit(root, pin),
+                         dict(state="cache_only", cache_entries=2, may_stop=False))
+        with self.assertRaisesRegex(ValueError, "混有"):
+            m.inventory(root)
+        source.write_bytes(b"changed")
+        with self.assertRaisesRegex(ValueError, "原件变化"):
+            runtime_audit.audit(root, pin)
+        self.assertEqual(cache.read_bytes(), b"never load me")
+        cache.chmod(0o664)
+        with self.assertRaisesRegex(ValueError, "权限"):
+            runtime_audit.audit(root, pin)
 
     def test_rehearsal_requires_explicit_candidate_and_exact_pair(self):
         helper = self.kit.parent / "helper"

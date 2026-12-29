@@ -70,6 +70,23 @@ class MoveDataTests(unittest.TestCase):
     def copy(self):
         return data.copy_snapshot(self.old, self.new, self.stage)
 
+    def test_online_capture_lists_both_edited_configs_and_preserves_copy(self):
+        verify = data._verify
+
+        def edit_after_copy(path, sha):
+            verify(path, sha)
+            if path.name == "road_info.json":
+                for name in ("cross_info", "road_info"):
+                    put(self.old / f"lib/{name}.json", {"new": "private-value"})
+
+        with patch.object(data, "_verify", edit_after_copy), self.assertRaisesRegex(
+                ValueError, r"修改 .*cross_info.json.*修改 .*road_info.json") as error:
+            data.copy_snapshot(self.old, self.new, self.stage, online=True)
+        self.assertNotIn("private-value", str(error.exception))
+        self.assertEqual((self.stage / "version/lib/road_info.json").read_text(), "{}")
+        self.assertIn("private-value", (self.old / "lib/road_info.json").read_text())
+        self.assertFalse((self.new.parent / "shared").exists())
+
     def test_snapshot_is_data_only_and_relocates_without_touching_old(self):
         self.shared.chmod(0o777)
         self.log.chmod(0o777)
@@ -147,7 +164,8 @@ class MoveDataTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             data.inspect(self.old, self.new)
         with patch.object(data, "_source_file", wraps=data._source_file) as opened:
-            data.copy_snapshot(self.old, self.new, self.stage, since=date(2026, 12, 19))
+            result = data.copy_snapshot(self.old, self.new, self.stage, since=date(2026, 12, 19))
+        self.assertEqual(result["retained_archives"], ["shared/logs_data/data-20261112.tar.gz"])
         self.assertNotIn(archive, [c.args[0] for c in opened.call_args_list])
         self.assertEqual(data._identity(archive.stat()), data._identity(stat))
         self.assertFalse((self.stage / "shared" / archive.relative_to(self.shared)).exists())

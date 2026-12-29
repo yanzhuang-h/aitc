@@ -68,6 +68,96 @@ class TransferTest(unittest.TestCase):
     def do(self, action):
         return cli.Transfer(self.site).execute(action)
 
+    def test_optional_checks_cannot_stop_or_replace_switch_checks(self):
+        with patch.object(cli.check, "probe_http", return_value=dict(outcome="timeout", at="headers")) as probe:
+            self.do("prepare")
+            probe.assert_not_called()
+            self.assertFalse(self.do("probe")["may_stop"])
+            probe.assert_called_once_with(self.site.http)
+        with patch.object(cli.check, "wait_exit", return_value=dict(outcome="still_present")):
+            self.assertFalse(self.do("wait-exit")["may_stop"])
+        with patch.object(cli.check, "wait_exit", return_value=dict(outcome="exited")):
+            with self.assertRaisesRegex(ValueError, "写入者"):
+                self.do("wait-exit")
+            self.online = None
+            self.assertEqual(self.do("wait-exit")["outcome"], "exited")
+        other = cli.Transfer(self.site)
+        other.host += ".different"
+        with self.assertRaisesRegex(ValueError, "主机"):
+            other.execute("switch")
+        self.assertEqual(self.do("status")["phase"], "prepared")
+        self.assertFalse((self.site.target / "shared").exists())
+        self.assertEqual(self.do("switch")["phase"], "running")
+
+    def test_missing_host_cannot_downgrade_to_legacy_record(self):
+        self.do("prepare")
+        transfer = cli.Transfer(self.site)
+        transfer.execute("status")
+        state = transfer.state
+        del state["host"]
+        cli._write(transfer.path, json.dumps(state).encode())
+        with self.assertRaisesRegex(ValueError, "主机"):
+            self.do("status")
+        state["identity"] = transfer.legacy_identity
+        cli._write(transfer.path, json.dumps(state).encode())
+        self.assertIsNone(self.do("status")["prepared_host"])
+        self.online = None
+        with self.assertRaisesRegex(ValueError, "主机"):
+            self.do("switch")
+
+    def disconnect_before_publish(self):
+        self.do("prepare")
+        self.online = None
+        with patch.object(Path, "rename", side_effect=InterruptedError), self.assertRaises(InterruptedError):
+            self.do("switch")
+        self.assertEqual(self.do("status")["phase"], "starting")
+        self.assertFalse((self.site.target / "shared").exists())
+
+    def test_prepublication_disconnect_blocks_changed_source_or_copy(self):
+        self.disconnect_before_publish()
+        copy = put(self.target / "lib/cross_info.json", {"changed": 1})
+        with self.assertRaisesRegex(ValueError, "安装副本变动.*cross_info"):
+            self.do("recover")
+        put(copy, {})
+        original = put(self.source / "lib/road_info.json", {"late": 2})
+        with self.assertRaisesRegex(ValueError, "原数据发生变动.*road_info"):
+            self.do("recover")
+        self.assertEqual(json.loads(original.read_bytes()), {"late": 2})
+        self.assertFalse((self.site.target / "shared").exists())
+        self.assertIsNone(self.online)
+
+    def test_prepublication_disconnect_keeps_original_window_across_midnight(self):
+        self.site = replace(self.site, upgrade=m.RELEASE, history="essential-v1")
+        put(self.site.material / m.RELEASE / ".env", (self.source / ".env").read_text())
+        log = "logs_data/flow/2026-12-20_flow.txt"
+        put(self.shared / log, "keep")
+        put(self.shared / "logs_data/flow/2026-12-19_flow.txt", "older")
+        with patch.object(cli, "_history_start", return_value=date(2026, 12, 20)):
+            self.disconnect_before_publish()
+        with patch.object(cli, "_history_start", return_value=date(2026, 12, 21)):
+            self.assertEqual(self.do("recover")["phase"], "recovered")
+        self.assertEqual((self.site.target / "shared" / log).read_text(), "keep")
+        self.assertEqual(sum(cmd == "tools/start.sh" for _, cmd in self.commands), 1)
+
+    def test_disconnect_after_launch_recovers_without_second_start(self):
+        self.do("prepare")
+        self.online = None
+        save = cli.Transfer._save
+
+        def disconnect(instance, phase, **fields):
+            if phase == "running":
+                raise InterruptedError
+            return save(instance, phase, **fields)
+
+        with patch.object(cli.Transfer, "_save", disconnect), self.assertRaises(InterruptedError):
+            self.do("switch")
+        self.assertEqual(self.online, self.target)
+        self.assertEqual(self.do("status")["phase"], "starting")
+        path = put(self.online / "lib/road_info.json", {"after": 10})
+        self.assertEqual(self.do("recover")["phase"], "running")
+        self.assertEqual(json.loads(path.read_bytes()), {"after": 10})
+        self.assertEqual(sum(cmd == "tools/start.sh" for _, cmd in self.commands), 1)
+
     def test_prepare_and_final_capture_then_independent_upgrade(self):
         put(self.source / "lib/code_config.json", {})
         self.assertFalse(self.do("check")["may_stop"])
