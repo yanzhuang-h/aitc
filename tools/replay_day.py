@@ -76,7 +76,8 @@ def _process(code, function, params, work, **env):
 def _index(task):
     _offline(Path(task["work"]))
     # 仅验包和读输入时，不能让包的 __init__ 预先装配在线应用和本机默认配置。
-    sys.path[:0] = [str(ROOT / "datahub"), str(ROOT / "runtime")]
+    # _process 已将隔离源码根放在首位，避免 datahub/contracts.py 遮蔽顶层 contracts。
+    sys.path[1:1] = [str(ROOT / "datahub"), str(ROOT / "runtime")]
     from daily_package import unpack, verify
     from day_inputs import build_index, iter_records
     from tools.day_batches import select_batches
