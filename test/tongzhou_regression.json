@@ -1,5 +1,5 @@
 {"schema": 1, "seed_sha256": "8c5f081d392b32ad6eea1e8a264f1d7a804590166f925be49f487a1cf3e3f9c0",
- "review": {"ids": ["OPS01"], "reason": "72 号。保留经开发版的 full，增加 direct 六参数独立路径。通过各版本原有发布器生成可区分的隔离经验，对照活动及回退快照、权限、独占监听、配置和启动段。增加损坏上一版快照拒绝及恢复回归。", "base": "8135b927c5653e4dfbd7c1a0bea5e45bf0e27ac3"},
+ "review": {"ids": ["CTL05", "REG02", "TIM02", "TIM03", "TIM06"], "reason": "72 号。复用通州既有合成输入，Core 实算并在私网回环，独立安装的 Agent 仅读同一结果仓。对齐同批许可、阶段顺序、绿时、共放保护、确认前后读取数，保留原四组合与故障入口。不推断现场效果。按用户补充要求同步记录完整功能的 PR 粒度与合并验收原则。 原动态用例抽取共用合成输入，同文件 TIM03.05 零车道覆盖、超容量与借时断言保持原样。CTL05.32 新增同批实读绿秒错序反例。", "base": "e18a3cc68fd94c6da901115451b4a0a2c3e6a0cf"},
  "scenarios": {
 
   "QA04": {
@@ -464,6 +464,7 @@
     "expected": "Agent、模型、MCP 故障不阻断控制。登记范围与账号查询权限独立，禁止空缓存冒充运行实况。",
     "counterexample": "新口热增叠加查询超时、在途撤权、切批和代理故障。健康控制帧与关闭 Agent 时一致，未授权用户看不到新增口。",
     "required": {
+      "CTL05.35": {"test": "test/test_service_chain.py:InstalledChainProofTests.test_dynamic_proof_requires_same_batch_flow_and_protected_shared_stage", "kind": "synthetic"},
       "CTL05.34": {"test": "test/test_service_chain.py:InstalledChainProofTests.test_revocation_requires_core_denial_and_no_disclosure", "kind": "synthetic"},
       "CTL05.33": {"test": "test/test_service_chain.py:InstalledChainProofTests.test_nearest_rank_latency_includes_every_measurement_once", "kind": "synthetic"},
       "CTL05.32": {"test": "test/test_service_chain.py:InstalledChainProofTests.test_separate_approval_batch_from_previous_read", "kind": "synthetic"},

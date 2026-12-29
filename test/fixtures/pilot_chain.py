@@ -51,18 +51,19 @@ def _supply_table(root):
     save(path, table)
 
 
-def _round(root, pid, client, i):
+def _round(root, pid, client, i, *, traffic=None):
     from test.fixtures.v2_acceptance import source_payloads
     from test.fixtures.v2_baseline_controller import FIXED_TIME
 
-    now = FIXED_TIME + 40 + i * 50
+    now = FIXED_TIME + 40 + i * 50 if traffic is None else traffic[0]
     save(root / f"clock{i}", now)
     assert wait(root / f"ready{i}") == pid
     flow, queue, radar = (p[2] for p in source_payloads(now))
     flow.update(jtll_ddbh="110149", ycsb_xsfx="1B", ycsb_cdbh="1")
     radar["speed"] += i
     started = stamp()
-    client.sendall((json.dumps([flow, queue]) + "\n").encode())
+    payloads = [flow, queue] if traffic is None else [*traffic[1], queue]
+    client.sendall((json.dumps(payloads) + "\n").encode())
     with closing(HTTPConnection("127.0.0.1", 18098, timeout=4)) as http:
         http.request("POST", "/", json.dumps(radar), {"Content-Type": "application/json"})
         response = http.getresponse()

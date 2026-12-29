@@ -46,6 +46,14 @@ class DecisionLog(logging.Handler):
                 self.rows.append(row)
 
 
+class FlowLog(DecisionLog):
+    def emit(self, record):
+        if record.msg == "flow_control %s":
+            row = json.loads(record.args[0])
+            if row["cross_id"] == self.road:
+                self.rows.append(row)
+
+
 def _gate(root, step, stop, observe):
     index = 0
 
@@ -75,6 +83,13 @@ def instrument(factory):
         pipeline.worker_count = 1
         log = DecisionLog(road)
         app.logger.addHandler(log)
+        flow_log = None
+        if (root / "observe-flow").is_file():
+            from datahub.classifier import DataKind
+            flow_log = FlowLog(road)
+            logger = logging.getLogger("FlowControl")
+            logger.setLevel(logging.INFO)
+            logger.addHandler(flow_log)
         cycle, broadcast, snapshot = pipeline.run_once, tcp.broadcast_once, query.result_snapshot
         warehouse.replace = Mock(wraps=warehouse.replace)
         withdraw = warehouse.withdraw_unobserved
@@ -92,10 +107,20 @@ def instrument(factory):
         writer.write_send_result = Mock(wraps=writer.write_send_result)
 
         def read(cross_id=None):
+            if flow_log:
+                # 调用前记尝试，异常或全仓调用不能被成功记录数掩盖。
+                with (root / "read-attempts").open("a") as stream:
+                    stream.write(json.dumps(dict(at=stamp(), scoped=cross_id == road)) + "\n")
             frames, batch_id = snapshot(cross_id)
             if cross_id is not None:
+                proof = {}
+                if flow_log:
+                    frame, = frames
+                    logic = frame["additional"]["tlLogic"]
+                    assert logic["id"] == cross_id == road
+                    proof = dict(program=str(logic["programID"]), greens=[p["duration"] for p in logic["phase"]])
                 with (root / "reads").open("a") as stream:
-                    stream.write(json.dumps(dict(at=stamp(), road=cross_id, batch=batch_id, count=len(frames))) + "\n")
+                    stream.write(json.dumps(dict(at=stamp(), road=cross_id, batch=batch_id, count=len(frames), **proof)) + "\n")
             return frames, batch_id
 
         def compute(i, now):
@@ -104,6 +129,9 @@ def instrument(factory):
             save(root / f"ready{i}", os.getpid())
             inputs = (("flow", "ts", now * 1000), ("queue", "start_time", now * 1000), ("radar", "speed", 32 + i))
             deadline = time.monotonic() + 6
+            if flow_log:
+                # 同一 TCP 包末尾放 QUEUE。确认本批 FLOW 和 EXTEND 都进了目标口的真实缓存。
+                inputs = inputs[1:]
             for kind, key, expected in inputs:
                 while True:
                     records = query.get_runtime_data(kind, 1)
@@ -112,6 +140,9 @@ def instrument(factory):
                     if time.monotonic() >= deadline:
                         raise TimeoutError(kind)
                     time.sleep(0.01)
+            if flow_log:
+                assert len(app.datahub.query(road, kind=DataKind.FLOW).events) == 2 + i
+                assert len(app.datahub.query(road, kind=DataKind.EXTEND).events) == 95
             received = stamp()
             random.seed(37 + i)
             results = cycle()
@@ -134,6 +165,29 @@ def instrument(factory):
                 plan = dict(program=str(logic["programID"]), greens=[p["duration"] for p in logic["phase"]])
             else:
                 assert target["status"] == "withheld" and not permit
+            if flow_log:
+                assert len(flow_log.rows) == i + 1 and len(matches) == 1
+                report = flow_log.rows[-1]
+                assert report["batch_id"] == batch and report["cross_id"] == road
+                assert not target["errors"] and target["formatted_plan"] == logic
+                assert target["final_legacy"][:2] == plan["greens"] == permit["checked_greens"]
+                assert report["adapted_phase_vector"][:2] == plan["greens"]
+                assert report["timing_source"] == "fine_turn", (dispatch["mode"], report.get("reference_reason"))
+                fine = report["fine_turn"]
+                assert fine["experience_revision"] and fine["experience_lane_masks_sha256"] and fine["source_signature"]
+                assert fine["missing_approaches"] == permit["missing_approaches"]
+                assert str(report["state"]) == plan["program"] == permit["program"]
+                stages = list(map(str, permit["platform_schedule"]["stage_numbers"]))
+                assert stages == list(map(str, fine["stage_numbers"]))
+                if dispatch["mode"] == "phase_service":
+                    assert dispatch["baseline_greens"] == fine["phase_reference"]
+                plan["traffic"] = dict(
+                    road=report["cross_id"], batch=report["batch_id"], stages=stages,
+                    phases=permit["phases"], accepted=target["flow_evidence"]["primary"]["accepted"],
+                    missing=fine["missing_approaches"], movement_flows=fine["movement_flows"],
+                    base={d: fine["direction_base"][d] for d in "LRU"}, targets=fine["matched_targets"],
+                    reference=fine["phase_reference"], candidate=fine["phase_candidate"],
+                )
             digest = sha256(b"".join((json.dumps(f) + "\n").encode() for f in frames)).hexdigest()
             save(root / f"published{i}", dict(
                 index=i, input_time=now, inputs_observed_ms=received, cycle_finished_ms=finished,

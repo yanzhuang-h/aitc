@@ -141,8 +141,59 @@ def _items(path):
     return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
 
 
+def _traffic_inputs(steps, config):
+    """只设置隔离进程的合成输入，保留正式接收、配时、校验、入仓和发送链路。"""
+    from lib.data_ANS.experience_release import _canonical_hash
+    from lib.platform_timetable import compile_timetable
+    from test.fixtures.cycle_observer import save
+    from test.fixtures.platform_flow import LEGACY, capacity_for, config_for, timetable_for
+
+    assert ROAD == LEGACY
+    cross, programs = config_for(ROAD)
+    for name, item in (("cross_info", cross), ("road_info", programs)):
+        file = config / f"lib/{name}.json"
+        save(file, {**json.loads(file.read_bytes()), ROAD: item})
+
+    shared = config.parent
+    timetable = shared / "datahub/runtime/controller_timetable.json"
+    timetable.parent.mkdir(parents=True, exist_ok=True)
+    save(timetable, compile_timetable(*timetable_for([ROAD])))
+    table = capacity_for([ROAD])
+    active = shared / "experience_pool/online_experience.json"
+    manifest = shared / "experience_versions/active_manifest.json"
+    active.parent.mkdir(exist_ok=True)
+    manifest.parent.mkdir(exist_ok=True)
+    save(active, table)
+    save(manifest, dict(active_sha256=_canonical_hash(table),
+                        seeded_point_lane_masks={f"{ROAD}/U/49": [1, 2]}))
+    (steps / "observe-flow").touch(exist_ok=False)
+    return dict(AITC_FLOW_ALLOCATOR_PILOT_MODE="new", AITC_FLOW_ALLOCATOR_SHADOW_ENABLED="1",
+                AITC_FLOW_ALLOCATOR_PILOT_ROADS=ROAD, AITC_FLOW_ALLOCATOR_SHADOW_ROADS=ROAD,
+                AITC_FLOW_ALLOCATOR_SHADOW_TABLE=str(active),
+                AITC_FLOW_ALLOCATOR_SHADOW_CROSS_INFO=str(config / "lib/cross_info.json"),
+                AITC_EXPERIENCE_MANIFEST=str(manifest))
+
+
+def verify_traffic(row, *, partial):
+    """阶段号来自同批 Core 许可与方向底数证据。原协议只投影按此顺序排列的秒数。"""
+    t = row["traffic"]
+    assert t["road"] == ROAD and t["batch"] == row["batch_id"]
+    assert row["status"] == "published" and row["program"] == "4"
+    assert row["mode"] == ("phase_service" if partial else "observed_flow")
+    assert t["stages"] == ["3", "5"] and t["phases"] == ["LR", "U"]
+    assert t["base"] == {"L": 50, "R": 50, "U": 35} and t["reference"] == [50, 35]
+    assert t["missing"] == (["R"] if partial else [])
+    assert all(type(s) is int for s in row["greens"])
+    assert t["accepted"] == (2 if partial else 3)
+    observed = {"L", "U"} if partial else {"L", "R", "U"}
+    assert {d for d in "LRU" if t["movement_flows"].get(d, 0) > 0} == observed
+    assert t["targets"] == {d: (49 if d == "U" else 35) for d in observed}
+    # R 尚未上报时，共放不能跟随 L 从 50 减到 35，而 U 仍按有效经验加至 49。
+    assert row["greens"] == t["candidate"] == ([50, 49] if partial else [35, 49])
+
+
 @contextmanager
-def _core(dst, state, *, observe_grants=False):
+def _core(dst, state, *, observe_grants=False, dynamic=False):
     import shutil
     from app.config_store import FILES, SCHEDULE, validate
     from tools.phase5_probe import TimedLock
@@ -157,8 +208,10 @@ def _core(dst, state, *, observe_grants=False):
             (config / name).parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(dst / name, config / name)
     shutil.copytree(dst / SCHEDULE, config / SCHEDULE)
+    extra = _traffic_inputs(steps, config) if dynamic else {}
     validate(config)
-    _supply_table(steps)
+    if not dynamic:
+        _supply_table(steps)
     if observe_grants:
         (steps / "observe-grants").touch(exist_ok=False)
     # 不改安装文件，不加 .pth。显式载入与 -m 相同的 CLI 主入口。
@@ -174,7 +227,7 @@ def _core(dst, state, *, observe_grants=False):
                AITC_TCP_PORT="18099", AITC_PLAN_BRIDGE_ROAD=ROAD, AITC_CORE_READ_KEY=key,
                AITC_DECISION_INTERVAL_SECONDS="0.2", AITC_RESULT_SEND_INTERVAL_SECONDS="0.2",
                AITC_EXPERIENCE_POOL_ENABLED="0", AITC_ENABLE_CONFIG_SYNC="0", AITC_LLM_ENABLED="0",
-               AITC_ENABLE_PREDICTION_SCHEDULER="0")
+               AITC_ENABLE_PREDICTION_SCHEDULER="0", **extra)
     cmd = [dst / ".venv/bin/python", "-P", "-s", "-B", runner, dst, "--port", "18095", "--road", ROAD]
     process = subprocess.Popen(cmd, cwd=state, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     rows = []
@@ -192,13 +245,20 @@ def _core(dst, state, *, observe_grants=False):
             def cycle():
                 assert ready()
                 i = len(rows)
-                row = _round(steps, process.pid, peer, i)
+                traffic = None
+                if dynamic:
+                    from test.fixtures.platform_flow import NOW, partial, passage
+                    traffic = (NOW + 1, partial([ROAD])) if i == 0 else (NOW + 3, [passage(ROAD, "R", 60)])
+                row = _round(steps, process.pid, peer, i, traffic=traffic)
                 row.update(wait(steps / f"measured{i}"))
                 assert row["index"] == i and row["waits"]
                 assert row["ingress_ms"] <= row["inputs_observed_ms"] <= row["cycle_finished_ms"] <= row["received_ms"]
                 assert row["writes"] == i + 1 and row["frames"] == row["sent"] == row["permission_checks"] > 0
-                assert row["program"] == (["1", "2", "2", None][i] if i < 4 else "1")
-                assert row["greens"] == ({"1": [42, 35], "2": [50, 35], None: None}[row["program"]])
+                if dynamic:
+                    verify_traffic(row, partial=i == 0)
+                else:
+                    assert row["program"] == (["1", "2", "2", None][i] if i < 4 else "1")
+                    assert row["greens"] == ({"1": [42, 35], "2": [50, 35], None: None}[row["program"]])
                 if i == 3:
                     assert row["withdrawn_batch"] == rows[2]["batch_id"]
                     assert row["reason"] == "no_matching_controller_reference"
@@ -216,7 +276,8 @@ def _core(dst, state, *, observe_grants=False):
                 process.kill()
                 process.wait(5)
                 raise
-        assert process.returncode == 0
+    # 首个异常原样上抛，正常退出时再核对返回码。
+    assert process.returncode == 0
     print(json.dumps(dict(process=process.pid, core=dst.name, stopped=True, received=sum(r["sent"] for r in rows),
                           cycles=[{k: v for k, v in r.items() if k != "waits"} for r in rows],
                           lock_ms=distribution(x for r in rows for x in r["waits"]),
@@ -253,6 +314,8 @@ def verify_answer(row, result, evidence, *, approved):
     assert evidence["count"] == 1 and evidence["road"] == ROAD
     assert evidence["batch"] == tool["batch_id"] == row["batch_id"]
     assert row["decision_trace_id"] and row["status"] == "published"
+    if "traffic" in row:
+        assert evidence["program"] == row["program"] and evidence["greens"] == row["greens"]
 
 
 def verify_denial(result, row, read, wire, revoked_at, end):
@@ -268,12 +331,16 @@ def verify_denial(result, row, read, wire, revoked_at, end):
 
 
 def _query(core, stub, token, kind, body, *, row=None, code=200, prediction=False):
-    paths = [core.steps / p for p in ("catalog", "tools", "reads")] + [stub.output]
+    paths = [core.steps / p for p in ("catalog", "tools", "reads", "read-attempts")] + [stub.output]
     before = [len(_items(p)) for p in paths]
     start = stamp()
     result = _post(token, body, code)
     end = stamp()
-    catalog, calls, reads, model = [_items(path)[i:] for path, i in zip(paths, before)]
+    catalog, calls, reads, attempts, model = [_items(path)[i:] for path, i in zip(paths, before)]
+    if (core.steps / "observe-flow").is_file():
+        assert len(attempts) == len(reads)
+        for attempt, read in zip(attempts, reads):
+            assert attempt["scoped"] and start <= attempt["at"] <= read["at"] <= end
     # 登录前拒绝没有查询 Trace。拒绝后不允许用旧仓证据填补缺口。
     if code == 401:
         assert result["data"] == {"status": "rejected"} and not catalog + calls + reads + model
@@ -346,6 +413,27 @@ def _confirm_pair(core, stub, token):
     assert repeat["meta"]["memory"]["state"] == "conflict"
     assert len(_items(core.steps / "reads")) == len(_items(core.steps / "tools")) == 2
     assert len(_items(stub.output)) == 2  # 端口就绪和唯一的规划回执
+
+
+def _confirm_traffic(core, stub, token):
+    for i in range(2):
+        row = core.cycle()
+        pending = _query(core, stub, token, "planning", ASK, prediction=True)
+        command = _approval(pending)
+        answer = _query(core, stub, token, "approval", command, row=row)
+        before, after = _trace(pending), _trace(answer)
+        assert before["query_trace_id"] != after["query_trace_id"]
+        assert not [s for s in before["steps"] if s["name"] == "tool"]
+        for field in ("login_ref", "authority_ref", "plan_ref", "plan_version", "session_ref"):
+            assert before[field] and before[field] == after[field]
+        repeat = _query(core, stub, token, "duplicate", command)
+        assert repeat["meta"]["memory"]["state"] == "conflict"
+        assert len(_items(core.steps / "read-attempts")) == i + 1
+        assert len(_items(core.steps / "reads")) == len(_items(core.steps / "tools")) == i + 1
+        assert len(_items(stub.output)) == i + 2
+        print(json.dumps(dict(mode=row["mode"], cross_id=ROAD, batch=row["batch_id"],
+                              decision=row["decision_trace_id"], query=after["query_trace_id"],
+                              result=answer["data"]["plan"], duplicate=repeat["meta"]["memory"]["state"])), flush=True)
 
 
 def _live_revoke(core, stub, token):
@@ -457,10 +545,11 @@ def _switch(lab, core_stack, model_stack, core, stub, agent, old_token, pending,
         _live_revoke(fresh, restored, token)
 
 
-def main(sha, wheels, previous, old_model_sha=None, old_model=None):
+def main(sha, wheels, previous=None, old_model_sha=None, old_model=None, *, dynamic=False):
     from requirements.install_service import BASE, activate, install
 
     assert sha != BASE and bool(old_model_sha) == bool(old_model) and old_model_sha != sha
+    assert dynamic == (previous is None) and not (dynamic and old_model_sha)
     with TemporaryDirectory() as private:
         lab = Path(private)
         roots = {name: lab / "srv" / path for name, path in
@@ -479,6 +568,14 @@ def main(sha, wheels, previous, old_model_sha=None, old_model=None):
             dst = (root / "current").resolve(strict=True)
             assert dst == root / "versions" / version
             return dst
+
+        if dynamic:
+            with (_core(select("core-mcp", sha), lab / "core", dynamic=True) as core,
+                  _stub(select("model", sha), lab / "stub", token_hex(32)) as stub,
+                  _login(select("agent", sha), lab, core, stub) as token):
+                _confirm_traffic(core, stub, token)
+            print(json.dumps(dict(sha=sha, dynamic=True, source_install=True, compiled=False, real_model=False)))
+            return
 
         reference = None
         for i, (core_sha, agent_sha) in enumerate(((BASE, BASE), (BASE, sha), (sha, BASE), (sha, sha))):
@@ -505,4 +602,7 @@ def main(sha, wheels, previous, old_model_sha=None, old_model=None):
 
 
 if __name__ == "__main__":
-    main(*sys.argv[1:])
+    if sys.argv[1:2] == ["--dynamic"]:
+        main(*sys.argv[2:], dynamic=True)
+    else:
+        main(*sys.argv[1:])
