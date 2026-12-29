@@ -29,6 +29,9 @@ MODULE_PAIRS = (
     ("agents.endpoint_breaker", "agent.endpoint_breaker"),
     ("agents.ops_trace", "agent.ops_trace"),
     ("agents.ops_projection", "agent.ops_projection"),
+    ("agents.ops_metrics", "agent.ops_metrics"),
+    ("agents.ops_reports", "agent.ops_reports"),
+    ("agents.ops_monitor", "agent.ops_monitor"),
     ("agents.ops_memory", "agent.ops_memory"),
     ("runtime.input_diagnostics", "core.runtime.input_diagnostics"),
     ("agents.ops_conversation", "agent.ops_conversation"),
@@ -83,6 +86,10 @@ for path in (old, new):
     package, _, name = path.rpartition('.')
     assert sys.modules[path] is b
     assert getattr(importlib.import_module(package), name) is b
+if old == "agents.ops_monitor":
+    from agents import ops_metrics, ops_reports
+    assert a.ops_metrics is ops_metrics and a.ops_reports is ops_reports
+    assert a.OpsMonitor.__module__ == new
 if old == "datahub.validation":
     assert sys.modules["datahub"].is_millisecond_timestamp is a.is_millisecond_timestamp
     assert a.is_millisecond_timestamp.__module__ == new

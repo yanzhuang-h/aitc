@@ -57,6 +57,22 @@ class ServiceInstallTests(TestCase):
             with self.assertRaisesRegex(ValueError, "收据之外"):
                 install_agent._inventory(source, names, ".core-install.json")
 
+    def test_host_monitor_and_local_session_stay_in_full_release(self):
+        root = release.REPO
+        modules = ("agent.ops_monitor", "agent.ops_metrics", "agent.ops_reports",
+                   "agent.local_session", "runtime.local_queries")
+        self.assertTrue(set(modules) <= set(release.CRITICAL_IMPORTS))
+        legacy = ("agents.ops_monitor", "agents.ops_metrics", "agents.ops_reports", "runtime.ops_session")
+        entries = [(name, name.replace(".", "/") + ".py") for name in modules + legacy]
+        if (root / "release-info.json").is_file() and not (root / "requirements.txt").exists():
+            release._check_extensions(root, entries)
+            return
+        for _, name in entries:
+            self.assertTrue((root / name).is_file(), name)
+        for manifest in ("agent-files", "core-files", "core-mcp-files"):
+            files = set((root / f"requirements/{manifest}.txt").read_text().splitlines())
+            self.assertFalse(files.intersection(name for _, name in entries), manifest)
+
     def test_shared_tool_modules_are_complete_without_application_files(self):
         from unittest.mock import patch
 

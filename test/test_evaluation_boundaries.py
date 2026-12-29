@@ -58,7 +58,11 @@ class EvaluationBoundaryTests(unittest.TestCase):
                             blocked.append(name)
                             raise ImportError(name)
                 sys.meta_path.insert(0, RuntimeOnly())
-                from agents.ops_monitor import OpsMonitor
+                from agent.ops_monitor import OpsMonitor
+                foreign = {'agents', 'models', 'app', 'runtime', 'core', 'datahub', 'control', 'safety'}
+                assert not foreign.intersection(sys.modules), foreign.intersection(sys.modules)
+                from agents.ops_monitor import OpsMonitor as legacy
+                assert legacy is OpsMonitor
                 monitor = OpsMonitor(Path.cwd())
                 assert not monitor.snapshot('other')['runs']
                 result = monitor.inspect('owner', {'run': 'sample', 'against': 'sample'})

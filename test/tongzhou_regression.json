@@ -1,5 +1,5 @@
 {"schema": 1, "seed_sha256": "8c5f081d392b32ad6eea1e8a264f1d7a804590166f925be49f487a1cf3e3f9c0",
- "review": {"ids": ["QA04", "CTL05"], "reason": "只读观测、轮次和回放归 Core。复用日包与问句对照，补核双向导入、完整与受限目录、远端不读本地、时刻边界和追踪隔离。", "base": "d7302f50e54de147ac0ebef1c174acf10e3f3708"},
+ "review": {"ids": ["QA04", "CTL05"], "reason": "整包的在线监控与本机会话迁到 Agent 层。核对旧入口双向加载、报告授权、冷导入、原作用域下 SQLite 续接以及整包与独立安装边界。", "base": "60559dbc25a87c0fb39abd5cd960be386c0a6db9"},
  "scenarios": {
 
   "QA04": {
@@ -7,6 +7,7 @@
     "expected": "旧命令可运行，别名在两种加载顺序下共享同一模块。配置与资源定位不依赖工作目录，Agent 纯时间与提示词读取不加载控制和推理服务。",
     "counterexample": "先加载新名再加载旧名造成状态分裂，或切换工作目录后误用当前目录的配置、经验或提示词。",
     "required": {
+      "QA04.21": {"test": "test/test_ops_session.py:DevSessionTests.test_local_binding_resumes_the_original_scope_and_store", "kind": "synthetic"},
       "QA04.20": {"test": "test/test_model_service.py:ServiceTests.test_ignored_termination_preserves_stub_receipt", "kind": "synthetic"},
       "QA04.17": {"test": "test/test_model_service.py:ServiceTests.test_profile_is_offline_and_scoped", "kind": "synthetic"},
       "QA04.18": {"test": "test/test_model_service.py:ServiceTests.test_reject_shared_ports_and_cloud_before_network", "kind": "synthetic"},
@@ -17,13 +18,13 @@
       "QA04.11": {"test": "test/test_plan_cli_model.py:HostConfigurationTests.test_valid_ports_reach_memory_in_implementation", "kind": "synthetic"},
       "QA04.12": {"test": "test/test_plan_cli_model.py:HostConfigurationTests.test_defaults_and_remaining_harness_budget", "kind": "synthetic"},
       "QA04.13": {"test": "test/test_plan_cli_model.py:HostConfigurationTests.test_reject_overlapping_service_ports_before_startup", "kind": "synthetic", "count": 4},
-      "QA04.10": {"test": "test/test_layout_compatibility.py:LayoutCompatibilityTests.test_cold_service_imports_from_foreign_cwd", "kind": "synthetic", "count": 6, "subtests": {"core": 1, "binding": 1, "agent": 1, "wire": 1, "bridge": 1, "backend": 1}},
+      "QA04.10": {"test": "test/test_layout_compatibility.py:LayoutCompatibilityTests.test_cold_service_imports_from_foreign_cwd", "kind": "synthetic", "count": 7, "subtests": {"core": 1, "binding": 1, "agent": 1, "wire": 1, "bridge": 1, "backend": 1, "session": 1}},
       "QA04.08": {"test": "test/test_evaluation_boundaries.py:EvaluationBoundaryTests.test_offline_summary_and_legacy_imports", "kind": "synthetic"},
       "QA04.09": {"test": "test/test_evaluation_boundaries.py:EvaluationBoundaryTests.test_authorized_monitor_needs_no_evaluation_or_fixtures", "kind": "synthetic"},
       "QA04.06": {"test": "test/test_evaluation_cli.py:EvaluationCliTests.test_commands_without_running_cases", "kind": "synthetic", "count": 4, "subtests": {"ops_eval": 1, "eval_ops_agent": 1, "eval_ops_planning": 1, "ops_eval_ci": 1}},
       "QA04.07": {"test": "test/test_evaluation_cli.py:EvaluationCliTests.test_version_local_paths_and_old_bindings", "kind": "synthetic"},
       "QA04.05": {"test": "test/test_qwen_smoke.py:QwenSmokeTests.test_local_only_entries_and_import_orders", "kind": "synthetic", "count": 10, "subtests": {"old_script": 1, "old_module": 1, "new_module": 1, "old_first": 1, "new_first": 1, "new_script": 1, "current_script": 1, "current_module": 1, "current_first": 1, "bad_args": 1}},
-      "QA04.01": {"test": "test/test_module_name_compatibility.py:ModuleNameCompatibilityTests.test_both_import_orders_share_a_single_module", "kind": "synthetic", "count": 90, "subtests": {"old_first": 45, "new_first": 45}},
+      "QA04.01": {"test": "test/test_module_name_compatibility.py:ModuleNameCompatibilityTests.test_both_import_orders_share_a_single_module", "kind": "synthetic", "count": 96, "subtests": {"old_first": 48, "new_first": 48}},
       "QA04.02": {"test": "test/test_layout_compatibility.py:LayoutCompatibilityTests.test_public_module_commands", "kind": "synthetic", "count": 5, "subtests": {"plan_core": 1, "plan_cli": 1, "replay": 1, "capture": 1, "safety_audit": 1}},
       "QA04.03": {"test": "test/test_layout_compatibility.py:LayoutCompatibilityTests.test_core_paths_from_foreign_cwd", "kind": "synthetic", "count": 2, "subtests": {"baseline": 1, "shared": 1}},
       "QA04.04": {"test": "test/test_layout_compatibility.py:LayoutCompatibilityTests.test_agent_resources_without_control_or_inference", "kind": "synthetic"}
@@ -468,6 +469,7 @@
       "CTL05.36": {"test": "test/test_http_runtime_server.py:HttpRuntimeServerTest.test_query_rejects_duplicate_keys_before_session_and_handler", "kind": "isolated_tcp"},
       "CTL05.37": {"test": "test/test_plan_service.py:PlanServiceTests.test_ambiguous_confirmation_does_not_claim_plan_or_consult_core", "kind": "isolated_tcp"},
       "CTL05.38": {"test": "test/test_read_scope_wire.py:ReadScopeWireTests.test_shared_decoder_rejects_duplicates_in_scope_evidence_and_model_actions", "kind": "synthetic"},
+      "CTL05.52": {"test": "test/test_ops_memory_local.py:LocalMemoryTests.test_report_owner_does_not_start_local_services", "kind": "synthetic"},
       "CTL05.51": {"test": "test/test_evidence_roads.py:EvidenceRoadTests.test_remote_plan_checks_span_without_local_archive", "kind": "synthetic"},
       "CTL05.50": {"test": "test/test_evidence_roads.py:EvidenceRoadTests.test_package_rejects_mixed_directory_and_cross_day_lookup", "kind": "synthetic"},
       "CTL05.49": {"test": "test/test_evidence_roads.py:EvidenceRoadTests.test_local_directory_precedence_and_public_errors", "kind": "synthetic"},
@@ -477,6 +479,7 @@
       "CTL05.45": {"test": "test/test_evidence_time.py:EvidenceTimeTests.test_online_check_script_from_another_directory", "kind": "synthetic"},
       "CTL05.44": {"test": "test/test_evidence_time.py:EvidenceTimeTests.test_business_time_without_local_sources", "kind": "synthetic"},
       "CTL05.43": {"test": "test/test_evidence_time.py:EvidenceTimeTests.test_legacy_names_and_time_semantics", "kind": "synthetic"},
+      "CTL05.42": {"test": "test/test_service_install.py:ServiceInstallTests.test_host_monitor_and_local_session_stay_in_full_release", "kind": "synthetic"},
       "CTL05.41": {"test": "test/test_observation_wire.py:ObservationWireTests.test_plan_binding_and_beijing_cutoff_do_not_need_local_sources", "kind": "synthetic"},
       "CTL05.40": {"test": "test/test_service_install.py:ServiceInstallTests.test_shared_tool_modules_are_complete_without_application_files", "kind": "synthetic"},
       "CTL05.39": {"test": "test/test_service_install.py:ServiceInstallTests.test_agent_manifest_removes_store_and_retains_exact_legacy_pair", "kind": "synthetic"},
