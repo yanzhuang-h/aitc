@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Callable
 
-from app.core.tool_registry import ToolRegistry as ToolRegistry, ToolSpec as ToolSpec
+from infra.tool_registry import ToolRegistry as ToolRegistry, ToolSpec as ToolSpec
 
 
 @dataclass(frozen=True, slots=True)

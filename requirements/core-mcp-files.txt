@@ -1,4 +1,5 @@
 app/core/tool_registry.py
+infra/tool_registry.py
 contracts/read_scope.py
 core/mcp/__init__.py
 core/mcp/plans.py

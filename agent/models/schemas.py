@@ -4,7 +4,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StrictInt
 
-from app.core.models.contract_types import CONTRACT_CONFIG, FiniteNumber, NonEmptyString
+from infra.schema_types import CONTRACT_CONFIG, FiniteNumber, NonEmptyString
 
 
 # 上游响应和请求可能含证据原文，日志仍需保留校验失败字段及类型。

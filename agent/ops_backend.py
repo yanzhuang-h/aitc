@@ -6,8 +6,8 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from typing import Any, Mapping, Protocol
 
-from app.core.models import ToolResponse
-from app.core.tool_registry import ToolRegistry
+from contracts.tool_response import ToolResponse
+from infra.tool_registry import ToolRegistry
 from contracts.read_scope import ReadScope
 
 

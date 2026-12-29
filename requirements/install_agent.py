@@ -63,6 +63,8 @@ if "agent/plan_cli.py" in files:
     from agent import plan_cli as cli
     assert agents.plan_cli.main is cli.main and agents.plan_cli.local_gateway is cli.local_gateway
     assert not {"core", "datahub", "runtime", "control", "safety"} & sys.modules.keys()
+if "contracts/tool_response.py" in files:
+    assert "app" not in sys.modules and not (root / "app").exists()
 if "lib/_local_json_store.py" not in files:
     assert "lib" not in sys.modules
 packages = {f.partition("/")[0] for f in files}
@@ -145,6 +147,14 @@ def _prepare(root, src, version, wheels, files, *, entry="agents/plan_cli.py",
     return dst
 
 
+# 独立 Agent 只带响应契约、注册表和类型校验。旧导出只接受曾发布的 app 文件组合。
+_TOOL_FILES = {"contracts/tool_response.py", "infra/__init__.py", "infra/schema_types.py",
+               "infra/tool_registry.py"}
+_LEGACY_APP = {"app/__init__.py", "app/core/__init__.py", "app/core/models/__init__.py",
+               "app/core/models/contract_types.py", "app/core/models/decision_result.py",
+               "app/core/models/tool_response.py", "app/core/tool_registry.py"}
+
+
 def install(root, src, version, wheels):
     files = (Path(src) / "requirements/agent-files.txt").read_text().splitlines()
     # 旧导出仍使用三个 DataHub 模块。新版本只带纯契约，不允许混装。
@@ -158,13 +168,22 @@ def install(root, src, version, wheels):
             raise ValueError("独立清单缺少只读观测契约")
     else:
         shared = {"datahub/archive_index.py", "datahub/classifier.py", "datahub/flow_index.py"}
+    app = {name for name in files if name.startswith("app/")}
+    if (Path(src) / "contracts/tool_response.py").is_file() or _TOOL_FILES.intersection(files):
+        if app or not _TOOL_FILES.issubset(files) or "contracts/read_scope.py" not in files:
+            raise ValueError("独立清单须包含完整的共享工具契约，不能混入旧 app")
+        shared.update(_TOOL_FILES)
+    elif app in (_LEGACY_APP, _LEGACY_APP | {"app/core/traffic_handlers.py"}):
+        shared.update(app)
+    else:
+        raise ValueError("独立清单缺少旧版工具类型")
     # 旧 Agent 清单只用过这对文件。兼容整对旧声明，不再按 lib/ 目录放行。
     legacy = {name for name in files if name.startswith("lib/")}
     if legacy and legacy != {"lib/__init__.py", "lib/_local_json_store.py"}:
         raise ValueError("独立清单只兼容旧版 JSON 模块")
     shared.update(legacy)
     for name in files:
-        if ((name not in shared and not name.startswith(("agent/", "agents/", "app/", "models/")))
+        if ((name not in shared and not name.startswith(("agent/", "agents/", "models/")))
                 or not name.endswith((".py", ".md"))):
             raise ValueError("独立清单只允许 Agent 源码和资源")
     # 只校验新安装清单的资源位置。已安装旧版本仍按自己的收据复核和回切。

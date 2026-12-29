@@ -20,7 +20,7 @@ from unittest.mock import Mock
 sys.path.insert(0, str(Path.cwd()))
 from agents.plan_cli import main
 from agent.plan_service import _Login
-from app.core.models.tool_response import plan_reply
+from contracts.tool_response import plan_reply
 from contracts.observation import GENERATED
 from contracts.read_scope import ReadScope
 scope = ReadScope("core", "v1", {"1900001": "甲"}, {GENERATED})
@@ -34,7 +34,7 @@ assert login.harness.traffic_handlers is None
 status, reply = login.query(dict(intent=GENERATED, cross_id="1900001"), None)
 assert status == 200 and reply["data"]["status"] == "no_match"
 backend.invoke_scoped.assert_called_once_with(GENERATED, {"cross_id": "1900001"}, expected_scope=scope.ref)
-blocked = {"app.core.traffic_handlers", "agents.tools", "agents.qwen_agent", "agents.observation_queries",
+blocked = {"app", "app.core.traffic_handlers", "agents.tools", "agents.qwen_agent", "agents.observation_queries",
            "core", "control", "datahub", "runtime", "safety"}
 assert not blocked & sys.modules.keys(), blocked & sys.modules.keys()
 """

@@ -88,8 +88,11 @@ agent_install=(python3.11 -I requirements/install_agent.py "$root")
 |---|---|
 | `agents/` | 原 CLI、报文注册和兼容导入。独立安装只用桥客户端，不包含 `core.mcp.bridge` |
 | `agent/` | 清单所列的 Harness、规划、确认、记忆、追踪、受限客户端、模型客户端和两份 Markdown 资源。 |
-| `app/`、`models/` | 按清单保留注册表、通用类型和模型兼容入口。不给处理器注入配时或协调实现。 |
-| `contracts/` | 共用 JSON 重复键校验、观测字段和 `ReadScope`。契约可描述多个工具，独立试点只注册一个。旧版本仍按原收据加载 |
+| `models/` | 模型客户端的兼容入口，实际实现位于 `agent/models/`。 |
+| `infra/` | 只安装包入口、工具注册表 `tool_registry.py` 和 Pydantic 校验类型 `schema_types.py`。注册表由使用方各自创建。 |
+| `contracts/` | 共用 JSON 重复键校验、观测字段、`ReadScope` 和 `tool_response.py` 的只读回包。契约可描述多个工具，独立试点只注册一个。旧版本仍按原收据加载 |
+
+独立 Agent 无须安装 `app/`。旧安装仍按版本清单读取原有的工具类型。新安装若混入旧 `app/` 或缺少共享模块，安装器会在切换前拒绝。整包仍可通过 `app.core` 旧路径导入同一个类，周期的 `DecisionResult` 留在原处。
 
 每个版本按自己的文件清单和安装收据逐项核验。不要从新目录向旧版本追加文件，或按目录整包复制。单口仓库读取和授权适配分别留在 Core 的 `core/queries/` 与 `core/mcp/`。
 

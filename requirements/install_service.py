@@ -51,7 +51,8 @@ def _files(service, src, version):
     files = manifest("core-files.txt")
     if version == BASE:
         # 旧 Core 的实现仍在旧路径。旧桥按其实际导入单列，不进入本版 Core。
-        files = [f for f in files if not f.startswith("core/")]
+        files = [f for f in files if not f.startswith("core/")
+                 and f not in {"contracts/tool_response.py", "infra/schema_types.py"}]
     if service == "core-mcp":
         bridge = "core-mcp-80883e3.txt" if version == BASE else "core-mcp-files.txt"
         files.extend(manifest(bridge))

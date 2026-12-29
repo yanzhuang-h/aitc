@@ -43,6 +43,9 @@ MODULE_PAIRS = (
     ("agents.ops_backend", "agent.ops_backend"),
     ("agents.plan_service", "agent.plan_service"),
     ("app.core.tools.signal_timing", "core.signal_timing"),
+    ("app.core.models.tool_response", "contracts.tool_response"),
+    ("app.core.models.contract_types", "infra.schema_types"),
+    ("app.core.tool_registry", "infra.tool_registry"),
     ("tools.ops_eval", "evaluation.ops_eval"),
     ("tools.ops_eval_catalog", "evaluation.ops_eval_catalog"),
     ("tools.ops_investigations", "evaluation.ops_investigations"),
@@ -60,6 +63,8 @@ old, new, legacy_first = sys.argv[1:]
 first, second = (old, new) if legacy_first == 'yes' else (new, old)
 from pathlib import Path
 a = importlib.import_module(first)
+if first in ("contracts.tool_response", "infra.schema_types", "infra.tool_registry"):
+    assert not {"app", "agent", "agents", "core", "runtime", "datahub"}.intersection(sys.modules)
 if first == "core.datahub.validation":
     assert "datahub" not in sys.modules
 if first == "core.runtime.input_diagnostics":
@@ -81,6 +86,15 @@ if old == "runtime.input_diagnostics":
     assert a.summarize_input_timebases.__module__ == new
     assert sys.modules["runtime.decision_pipeline"].summarize_input_timebases is a.summarize_input_timebases
     assert sys.modules["lib.intersection_strategy"].supports_online_experience_growth is a.supports_online_experience_growth
+if old == "app.core.models.tool_response":
+    assert sys.modules["app.core.models"].ToolResponse is a.ToolResponse
+    assert a.ToolResponse.__module__ == new
+if old == "app.core.tool_registry":
+    from agent import registry
+    assert registry.ToolSpec is a.ToolSpec and registry.ToolRegistry is a.ToolRegistry
+if old == "app.core.models.contract_types":
+    from agent.models import schemas as client
+    assert client.CONTRACT_CONFIG is a.CONTRACT_CONFIG
 if old == "app.core.tools.signal_timing":
     assert a.SingleIntersectionSignalTimingTool.__module__ == new
     assert sys.modules["app.core.tools"].SingleIntersectionSignalTimingTool is a.SingleIntersectionSignalTimingTool

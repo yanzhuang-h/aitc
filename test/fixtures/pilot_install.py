@@ -140,6 +140,9 @@ assert Path(sys.prefix) == root / ".venv" and sys.prefix != sys.base_prefix
 if (root / "agent/models/answer_json.py").is_file():
     for name in ("agents.tools", "agents.qwen_agent", "app.core.traffic_handlers"):
         assert name not in sys.modules and not (root / (name.replace(".", "/") + ".py")).exists(), name
+if (root / "contracts/tool_response.py").is_file():
+    assert not (root / "app").exists() and "app" not in sys.modules
+    assert {"infra.tool_registry", "contracts.tool_response"} <= sys.modules.keys()
 if (root / "contracts/observation.py").is_file():
     assert "contracts.observation" in sys.modules
     assert "datahub" not in sys.modules and not (root / "datahub").exists()
@@ -147,7 +150,7 @@ else:
     import datahub
     assert list(datahub.__path__) == [str(root / "datahub")]
 for name, module in tuple(sys.modules.items()):
-    if name.partition(".")[0] in {"agent", "agents", "contracts", "datahub", "models", "app", "lib"} and getattr(module, "__file__", None):
+    if name.partition(".")[0] in {"agent", "agents", "contracts", "datahub", "models", "app", "lib", "infra"} and getattr(module, "__file__", None):
         assert Path(module.__file__).resolve().is_relative_to(root / name.partition(".")[0]), name
 for name in ("phase_check", "Lambdas", "datahub.config", "agents.observation_queries", "app.paths"):
     assert name not in sys.modules, name

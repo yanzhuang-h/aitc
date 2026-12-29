@@ -6,8 +6,8 @@ import os
 import re
 from time import monotonic
 
-from app.core.models import ToolResponse
-from app.core.tool_registry import ToolRegistry
+from contracts.tool_response import ToolResponse
+from infra.tool_registry import ToolRegistry
 from contracts import unique_keys
 from agent.models import ModelDisabledError, ModelRequest, as_model_gateway
 from agents.observation_contract import FLOW_ID, LATEST, SENT, PASSAGES, LEARNING, _moment

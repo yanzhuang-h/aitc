@@ -57,7 +57,7 @@ LangGraph 仍是 LangChain 的运行依赖。总控已移除轮次诊断中手�
 | 配时、协调、发送 | `runtime/`、`control/`、`lib/`、`datahub/`、`safety/` | 保留原装配和业务目录。周期任务无需等待模型、Agent 或 MCP |
 | 数据与试算 | [毫秒字段校验](../core/datahub/validation.py)、[同型日预测窗口](../core/datahub/prediction_windows.py)、[时基摘要](../core/runtime/input_diagnostics.py)、[单口试算适配](../core/signal_timing.py) | 原 `datahub.validation`、`datahub.prediction_windows`、`runtime.input_diagnostics`、`app.core.tools.signal_timing` 指向同一实现。试算不发布、不给 MCP 增加工具 |
 | 单口入仓结果 | [查询与授权](../core/queries/diagnostics.py)、[快照投影](../core/queries/plans.py)、[受限工厂](../core/mcp/plan_server.py)、[回环桥](../core/mcp/bridge.py) | `runtime.plan_core` 在当前 Core 内绑定 `app.http_server.query_service`。整包的 `agents.mcp_server` 仍保留原目录和受限模式 |
-| 跨服务契约 | [观测字段](../contracts/observation.py)、[ReadScope](../contracts/read_scope.py) | 旧导入复用同一类型。来源、修订和授权范围由 Core 生成，契约不提供凭据或授权 |
+| 跨服务契约 | [观测字段](../contracts/observation.py)、[ReadScope](../contracts/read_scope.py)、[工具回包](../contracts/tool_response.py) | 旧导入复用同一类型。来源、修订和授权范围由 Core 生成，契约不提供凭据或授权 |
 | 调查计划、确认、查证与追踪 | [独立入口](../agent/plan_cli.py)、[登录与会话](../agent/plan_service.py)、[回环客户端](../agent/plan_backend.py)、[stdio 客户端](../agent/ops_mcp.py)、[模型客户端](../agent/models/) | `agents.plan_cli` 兼容转接。`agents.plan_bridge` 按需导出服务端和客户端。整包身份由 `runtime.ops_session` 管理，独立登录由 `PlanService` 绑定 |
 | 提示词与证据查证技能 | [提示词](../agent/ops_prompts.md)、[Skill](../agent/skills/aitc-timing-evidence/SKILL.md) | 每份资源只有一份正文。历史指纹沿用 `agents/` 开头的逻辑键，不能据此拼装磁盘路径 |
 | 推理侧 | [0.6B 冒烟实现](../model/qwen/main.py)、[8B 服务描述与探针](../model/service.py) | `qwen.main`、`infra.model.qwen.main` 兼容旧入口及权重位置。[Model 安装范围](ops_install_modes.md#独立安装与回切)不含推理引擎或权重 |
@@ -70,7 +70,7 @@ LangGraph 仍是 LangChain 的运行依赖。总控已移除轮次诊断中手�
 
 - `runtime.application._build_agents` 与 `runtime.http_server` 仍为整包装配原 Agent、查询和会话。只关闭 LLM 时保留显式查询。移除这些连接前须有等价 HTTP、登录及错误响应对照。
 - 整包的 `agent.ops_agent` 按需加载 `agents.tools` 和轮次诊断，`agent.ops_plan` 的本地分支仍读取归档。`core.queries.diagnostics.authorized_diagnostics` 在单口工具之外仍用旧注册表。独立试点由 `ops_plan_only=True` 与单口工厂隔离。须逐项核对工具、来源、范围和错误契约后再拆其余读取。
-- `agent/` 仍复用 `app.core` 的注册表和通用类型。重复键校验由 `contracts.unique_keys` 提供，旧配置模块保留同一函数。独立 Agent 无需安装 `lib/`。参见[两个只读入口](ops_install_modes.md#两个只读入口)。
+- 独立 Agent 只带[注册表](../infra/tool_registry.py)、[校验类型](../infra/schema_types.py)和只读契约，无需安装 `app/` 或 `lib/`。原 `app.core.tool_registry`、`app.core.models.contract_types` 和 `app.core.models.tool_response` 保留同一模块身份。整包按需导入交通处理器和本地配置，独立登录从 Core 授权中取得路口范围。参见[两个只读入口](ops_install_modes.md#两个只读入口)。
 
 ### B5 后续迁移条件
 

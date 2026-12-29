@@ -17,6 +17,7 @@ app/paths.py
 app/run_history.py
 contracts/__init__.py
 contracts/observation.py
+contracts/tool_response.py
 control/__init__.py
 control/adapters.py
 control/dispatch/__init__.py
@@ -70,6 +71,7 @@ datahub/validation.py
 datahub/writer.py
 infra/__init__.py
 infra/logging.py
+infra/schema_types.py
 infra/send_evidence.py
 intersection_result_config.json
 lib/AITC_tool.py

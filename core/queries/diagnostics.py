@@ -1,7 +1,7 @@
 """宿主绑定的只读注册表。单口读取只使用注入的查询层，不装配客户端或新业务仓。"""
 
-from app.core.models.tool_response import plan_reply
-from app.core.tool_registry import ToolRegistry
+from contracts.tool_response import plan_reply
+from infra.tool_registry import ToolRegistry
 from contracts.observation import GENERATED, TOOLS, parameters
 from contracts.read_scope import DIAGNOSTICS, ReadScope
 from . import plans
