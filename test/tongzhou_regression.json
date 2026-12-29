@@ -1,5 +1,5 @@
 {"schema": 1, "seed_sha256": "8c5f081d392b32ad6eea1e8a264f1d7a804590166f925be49f487a1cf3e3f9c0",
- "review": {"ids": ["CTL05", "REG02", "TIM02", "TIM03", "TIM06"], "reason": "72 号。复用通州既有合成输入，Core 实算并在私网回环，独立安装的 Agent 仅读同一结果仓。对齐同批许可、阶段顺序、绿时、共放保护、确认前后读取数，保留原四组合与故障入口。不推断现场效果。按用户补充要求同步记录完整功能的 PR 粒度与合并验收原则。 原动态用例抽取共用合成输入，同文件 TIM03.05 零车道覆盖、超容量与借时断言保持原样。CTL05.32 新增同批实读绿秒错序反例。", "base": "e18a3cc68fd94c6da901115451b4a0a2c3e6a0cf"},
+ "review": {"base": "0a68999530edb702b3594752649e2de5263706cd", "ids": ["OPS01"], "reason": "正式迁根 1221.0 与 1229.0 固定双原件。复用旧包导入、权限修复、回退和日志边界，新增审批自洽但任一原件不符、误用实验材料的拒绝及正确配对。仅扩展交付工具与隔离演练，不改配时。"},
  "scenarios": {
 
   "QA04": {
@@ -506,6 +506,8 @@
     "expected": "shared 与实例隔离，旧版升级保留接口写入、命名空间和已删除配置，异常恢复保持可回退。",
     "counterexample": "预检后平台继续更新、启动中断、迁移后回切、编译包启动。不能重新播种旧平台名单、覆盖用户配置或改运维原命令。",
     "required": {
+      "OPS01.167": {"test": "test/test_root_move_import.py:KitImport.test_real_release_pair_requires_both_pins", "kind": "synthetic"},
+      "OPS01.168": {"test": "test/test_root_move_import.py:KitImport.test_original_pair_never_falls_back_to_synthetic", "kind": "synthetic"},
       "OPS01.166": {"test": "test/test_config_upgrade.py:UpgradeTests.test_previous_experience_is_independent_and_blocked_rollback_is_recoverable", "kind": "synthetic"},
       "OPS01.165": {"test": "test/test_root_move_materials.py:MaterialTests.test_rehearsal_requires_explicit_candidate_and_exact_pair", "kind": "synthetic"},
       "OPS01.90": {"test": "test/test_daily_logs.py:DailyLogsTests.test_absent_send_requires_every_decision_to_be_withheld", "kind": "synthetic"},

@@ -174,14 +174,14 @@ class KitImport(TestCase):
         self.publish(m.NEXT, files)
         self.refused()
 
-    def use_repaired_profile(self):
+    def use_repaired_profile(self, target=m.FIX):
         # 只模拟构件字节，不执行上传脚本或导入这些占位扩展。真实编译另由映射 root 专项核验。
         from dataclasses import replace
-        self.site = replace(self.site, upgrade=m.FIX)
+        self.site = replace(self.site, upgrade=target)
         (self.helper / "instance.json").write_text(json.dumps(asdict(self.site), default=str))
         files = _files(m.NEXT)
         files["release-info.json"] = json.dumps(
-            {"version": m.FIX.removeprefix("AITC-V"), "commit": m.FIX_COMMIT}).encode()
+            {"version": target.removeprefix("AITC-V"), "commit": m.FIX_COMMIT}).encode()
         files["app/run_history.cpython-311-x86_64-linux-gnu.so"] = b"isolated-binary-placeholder"
         import hashlib
         self.enterContext(patch.object(m, "_FIX_FILES",
@@ -238,3 +238,29 @@ class KitImport(TestCase):
             check._runtime(proc, version, env, (8088, 65432))
         observed.write_bytes(b"AITC_CONFIG_ROOT=../shared/config\0")
         self.assertEqual(check._runtime(proc, version, env, (8088, 65432)), str(self.site.target / "shared"))
+
+    def test_real_release_pair_requires_both_pins(self):
+        files = self.use_repaired_profile(m.RELEASE)
+        self.publish(m.RELEASE, files)
+        self.refused()  # 名称、来源与旁附摘要自洽，仍非独立核准的双原件。
+        pins = {key: row["sha256"] for key, row in self.rows.items()}
+        self.assertEqual(set(m.RELEASE_SHA256), set(pins))
+        for key in pins:
+            with patch.object(m, "RELEASE_SHA256", {**pins, key: "0" * 64}):
+                self.refused()
+        with patch.object(m, "RELEASE_SHA256", pins):
+            kit.prepare(self.helper)
+            self.assertEqual(set(m.verify(self.site)), {m.OLD, m.RELEASE})
+
+    def test_original_pair_never_falls_back_to_synthetic(self):
+        self.use_repaired_profile(m.RELEASE)
+        args = m.COMMITS[m.OLD], m.RELEASE, m.FIX_COMMIT
+        identity = self.site.rehearsal_identity(*args, m.RELEASE_SHA256[m.RELEASE])
+        self.assertEqual(identity["profile"], "release_pair")
+        self.assertEqual(identity["zip_sha256"], m.RELEASE_SHA256)
+        self.assertIsNone(identity["build_sha256"])
+        for digest in ("-", "f" * 64):
+            with self.assertRaises(ValueError):
+                self.site.rehearsal_identity(*args, digest)
+        with self.assertRaises(ValueError):
+            self.site.rehearsal_identity(m.COMMITS[m.OLD], m.FIX, m.FIX_COMMIT, m.RELEASE_SHA256[m.RELEASE])

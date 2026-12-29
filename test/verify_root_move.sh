@@ -2,17 +2,21 @@
 # 仅供受托开发机在 verify_control 同 SHA 核验后手动发起。禁止在现场运行。
 # 参数依次为模式、测试机无特权账号、独立 Python 3.11 目录、经核定的离线 wheel 目录。
 set -euo pipefail
-# 四参数仅为 1228.1 历史对照。编译候选须六参数，目录内另需同次离线解析的 wheels.sha256。
-[[ $# == 4 || $# == 6 ]] || { echo 'usage: verify_root_move.sh clean|full|direct|blocked|retry|recovery LAB_USER PYTHON_DIR WHEEL_DIR [BUILD_TAR SHA256]' >&2; exit 2; }
+# 四参数为 1228.1 历史对照。五参数只接受受保护的双原件目录。编译候选须六参数，目录内另需同次离线解析的 wheels.sha256。
+[[ $# == 4 || $# == 5 || $# == 6 ]] || { echo 'usage: verify_root_move.sh clean|full|direct|blocked|retry|recovery LAB_USER PYTHON_DIR WHEEL_DIR [PAIR_DIR | BUILD_TAR SHA256]' >&2; exit 2; }
 case "$1" in full|direct|clean|blocked|retry|recovery) ;; *) exit 2 ;; esac
-[[ $1 != direct || $# == 6 ]] || { echo "direct 仅接受六参数的隔离编译候选" >&2; exit 2; }
+[[ $1 != direct || $# != 4 ]] || { echo "direct 仅接受双原件或隔离编译候选" >&2; exit 2; }
 [[ $2 =~ ^[a-z_][a-z0-9_-]*$ ]]
 for path in "$3" "$4"; do
   [[ $path =~ ^/(srv|opt)/[a-zA-Z0-9._/-]+$ && $path != *..* && $path != /srv/shared* ]]
 done
 fix=95a80f2437fff12f38555bb973714644193ff20d
-if [[ $# == 6 ]]; then
+if [[ $# == 5 ]]; then
+  [[ $5 =~ ^/srv/aitc-test/dev/release-pair\.[a-zA-Z0-9]{8}$ ]]
+elif [[ $# == 6 ]]; then
   [[ $5 =~ ^/srv/aitc-test/dev/permission-build\.[a-zA-Z0-9]{8}/build\.tar$ && $6 =~ ^[a-f0-9]{64}$ ]]
+fi
+if [[ $# != 4 ]]; then
   [[ $(git ls-remote origin refs/heads/fix/1228-root-only | cut -f1) == "$fix" ]]
 fi
 sha=$(git rev-parse HEAD)
@@ -55,6 +59,17 @@ target=$next label=AITC-V3.0.1228.1
 if [[ $compiled != - ]]; then
   target=$fix label=AITC-V3.0.9999.71
   [[ $(g rev-parse --verify "refs/aitc/verify/$fix") == "$fix" && $(g rev-parse "$fix^") == "$next" ]]
+fi
+if [[ $compiled != - && $digest == - ]]; then
+  label=AITC-V3.0.1229.0
+  dir=$compiled
+  [[ $(realpath -e "$dir") == "$dir" && $(stat -c %u:%g:%a "$dir") == 0:0:700 ]]
+  for p in "$dir/AITC-V3.0.1221.0.zip" "$dir/$label.zip"; do
+    [[ -f $p && ! -L $p && $(stat -c %u:%g:%a:%h "$p") == 0:0:600:1 ]]
+  done
+  # 上传件的实际摘要交给经审核的 helper 比对固定值，摘要不从上传区配置。
+  digest=$(sha256sum "$dir/$label.zip" | cut -d" " -f1)
+elif [[ $compiled != - ]]; then
   dir=$(dirname "$compiled")
   [[ $(realpath -e "$dir") == "$dir" && $(stat -c %u:%g:%a "$dir") == 0:0:700 ]]
   for p in "$compiled" "$dir/wheels.sha256"; do
@@ -85,11 +100,15 @@ version() {
   g archive --format=tar --prefix="$folder/" "$ref" -- "${files[@]}"
 }
 inputs() {
-  version "$old" AITC-V3.0.1221.0
-  if [[ $compiled == - ]]; then
-    version "$target" "$label"
+  if [[ $label == AITC-V3.0.1229.0 ]]; then
+    tar -cf - -C "$dir" AITC-V3.0.1221.0.zip "$label.zip"
   else
-    tar -cf - -C "$dir" build.tar wheels.sha256
+    version "$old" AITC-V3.0.1221.0
+    if [[ $compiled == - ]]; then
+      version "$target" "$label"
+    else
+      tar -cf - -C "$dir" build.tar wheels.sha256
+    fi
   fi
   if [[ $mode == full || ( $mode == retry && $digest == - ) ]]; then version "$sha" development; fi
   g archive --format=tar --prefix=fixture/ "$next" -- test/test_daily_{export,sources,logs}.py
@@ -111,7 +130,7 @@ uid=$1 gid=$2 mode=$3 sha=$4 digest=$5 old=$6 label=$7 target=$8
 [[ $(findmnt -n -o FSTYPE --mountpoint /tmp) == tmpfs ]]
 cd /tmp
 mkdir box
-mount -t tmpfs -o size=10G,nodev,nosuid,mode=0755 tmpfs box
+mount -t tmpfs -o size=16G,nodev,nosuid,mode=0755 tmpfs box
 cd box
 [[ $(stat -c %u .) == 0 && $(findmnt -n -o FSTYPE --mountpoint "$PWD") == tmpfs ]]
 mkdir -m0755 proc usr dev etc tmp srv var var/tmp run home opt root dev/shm
@@ -143,7 +162,11 @@ if [[ -r /etc/ld.so.cache ]]; then cp /etc/ld.so.cache etc/ld.so.cache; fi
 cp -R --no-preserve=ownership /opt/base-runtime opt/python
 [[ -x opt/python/bin/python3.11 && $(stat -c %u opt/python/bin/python3.11) == 0 ]]
 tar -xif - --no-same-owner --no-same-permissions -C srv/aitc/material
-if [[ $digest != - ]]; then
+if [[ $label == AITC-V3.0.1229.0 ]]; then
+  mkdir -m0700 root/originals
+  mv srv/aitc/material/{AITC-V3.0.1221.0.zip,"$label.zip"} root/originals/
+  [[ $(sha256sum "root/originals/$label.zip" | cut -d" " -f1) == "$digest" ]]
+elif [[ $digest != - ]]; then
   mv srv/aitc/material/{build.tar,wheels.sha256} root/
   [[ $(sha256sum root/build.tar | cut -d" " -f1) == "$digest" ]]
   dest=srv/aitc/material/$label
