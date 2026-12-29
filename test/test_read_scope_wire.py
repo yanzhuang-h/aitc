@@ -81,7 +81,8 @@ assert "datahub" not in sys.modules
         files = (root / "requirements/agent-files.txt").read_text().splitlines()
         self.assertIn(entry[1], files)
         # 旧版只有 observation，工具类型还从 app 导入。
-        old = [name for name in files if name not in install_agent._TOOL_FILES and name != entry[1]]
+        shared = install_agent._TOOL_FILES | install_agent._EVIDENCE_FILES
+        old = [name for name in files if name not in shared and name != entry[1]]
         old.extend(sorted(install_agent._LEGACY_APP | {"app/core/traffic_handlers.py"}))
         with TemporaryDirectory() as tmp, patch.object(install_agent, "_prepare") as prepare:
             src = Path(tmp)

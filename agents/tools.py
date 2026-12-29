@@ -8,8 +8,8 @@ from contracts.tool_response import ToolResponse
 from infra.tool_registry import ToolRegistry
 from contracts import read_scope
 from contracts.observation import FIELDS
-from agent.ops_backend import OpsReadBackend, read_handler
-from .observation_contract import register as register_observations
+from agent.ops_backend import register_diagnostics
+from core.queries import diagnostics
 
 if TYPE_CHECKING:
     from datahub import MemoryQueryLayer
@@ -170,33 +170,12 @@ class DataQueryTools:
         except (TypeError, ValueError, RuntimeError) as error:
             return self._error(str(error))
 
-    @classmethod
-    def register_diagnostics(cls, registry, service=None, *, backend: OpsReadBackend | ToolRegistry | None = None):
-        """HTTP 和只读 MCP 共用。远端查询只绑定诊断契约，不导入远端其他工具。"""
-        register_observations(registry, service, backend=backend)
-        for name, description in cls.ROUND_TOOLS.items():
-            handler = read_handler(name, cls.ROUND_PARAMS, getattr(cls, name), backend)
-            registry.register(name, description, cls.ROUND_PARAMS, handler)
-        return registry
-
-    @staticmethod
-    def query_round_send(cross_id, date, time, batch_id=None, platform_greens=None):
-        return DataQueryTools._round_result(cross_id, date, time, batch_id, platform_greens, "send")
-
-    @staticmethod
-    def query_round_green_wave(cross_id, date, time, batch_id=None, platform_greens=None):
-        return DataQueryTools._round_result(cross_id, date, time, batch_id, platform_greens, "green_wave")
-
-    @staticmethod
-    def diagnose_round(cross_id, date, time, batch_id=None, platform_greens=None):
-        return DataQueryTools._round_result(cross_id, date, time, batch_id, platform_greens, "why")
-
-    @staticmethod
-    def _round_result(cross_id, date, time, batch_id, platform_greens, question):
-        from .round_diagnosis import diagnose_round, operator_summary
-
-        data = diagnose_round(cross_id, date, time, batch_id, platform_greens, question)
-        return ToolResponse.ok(summary=operator_summary(data), data=data).to_dict()
+    # 旧 HTTP、stdio 与显式导入共用同一份只读实现。
+    register_diagnostics = staticmethod(register_diagnostics)
+    query_round_send = staticmethod(diagnostics.query_round_send)
+    query_round_green_wave = staticmethod(diagnostics.query_round_green_wave)
+    diagnose_round = staticmethod(diagnostics.diagnose_round)
+    _round_result = staticmethod(diagnostics._round_result)
 
     def query_recent_runtime_data(
         self,

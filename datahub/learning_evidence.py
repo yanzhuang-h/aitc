@@ -13,7 +13,8 @@ from datahub.archive import _full_scan, day_snapshot, day_traces, diagnostic_roo
 from datahub.archive_index import CONTROL_MARKER, DECISION_MARKER, evidence_lines
 from lib.data_ANS.experience_release import _canonical_hash
 from lib.data_ANS.phase_definitions import PHASE_DIRECTION_MAP
-from tools.check_online_learning import _daily_roads, _LEARNING_LABELS, _LOCAL_ZONE, _time, matched_experience_seconds
+from contracts.evidence_time import local_stamp as _stamp
+from tools.check_online_learning import _daily_roads, _LEARNING_LABELS, matched_experience_seconds
 
 
 _REVIEW = re.compile(r"[A-Za-z0-9_-][A-Za-z0-9_.-]{0,127}")
@@ -46,13 +47,6 @@ def _number(value):
 
 def _boolean(value):
     return value if type(value) is bool else None
-
-
-def _stamp(value):
-    try:
-        return _time(value).astimezone(_LOCAL_ZONE)
-    except (TypeError, ValueError, OverflowError, OSError):
-        return None
 
 
 def _safe(path):

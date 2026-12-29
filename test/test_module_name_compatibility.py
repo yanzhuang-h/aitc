@@ -9,6 +9,10 @@ from unittest.mock import patch
 
 
 MODULE_PAIRS = (
+    ("agents.observation_queries", "core.queries.observations"),
+    ("agents.round_diagnosis", "core.queries.round_diagnosis"),
+    ("agents.round_replay", "core.queries.round_replay"),
+    ("agents.green_wave_evidence", "core.queries.green_wave_evidence"),
     ("lib.cha", "lib.cycle_experience_timing"),
     ("lib.cha1", "lib.movement_experience_timing"),
     ("lib.lvbotest", "lib.green_wave_coordination"),

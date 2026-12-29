@@ -9,7 +9,7 @@ from typing import Any, Mapping, Protocol
 from contracts.observation import GENERATED, TOOLS, parameters
 from contracts.tool_response import ToolResponse
 from infra.tool_registry import ToolRegistry
-from contracts.read_scope import ReadScope
+from contracts.read_scope import ROUND_PARAMS, ROUND_TOOLS, ReadScope
 
 
 class OpsReadBackend(Protocol):
@@ -91,6 +91,18 @@ def register_observations(registry, *, backend, plan_only=False, local=None):
         schema = parameters(name)
         handler = local[name] if backend is None else None
         registry.register(name, TOOLS[name][0], schema, read_handler(name, schema, handler, backend))
+
+
+def register_diagnostics(registry, service=None, *, backend: OpsReadBackend | ToolRegistry | None = None):
+    """本地交给 Core。指定远端时仅按契约绑定，禁止读取本地证据。"""
+    if backend is None:
+        from core.queries.diagnostics import register_local_diagnostics
+
+        return register_local_diagnostics(registry, service)
+    register_observations(registry, backend=backend)
+    for name, description in ROUND_TOOLS.items():
+        registry.register(name, description, ROUND_PARAMS, read_handler(name, ROUND_PARAMS, None, backend))
+    return registry
 
 
 def __getattr__(name):

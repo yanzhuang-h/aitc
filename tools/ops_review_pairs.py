@@ -8,7 +8,7 @@ from tempfile import TemporaryDirectory
 from unittest.mock import Mock, patch
 
 from agents.harness import AgentHarness
-from agents.observation_queries import GENERATED
+from contracts.observation import GENERATED
 from agents.ops_answer import answer_facts
 from agents.ops_backend import ReadScope, ScopedDiagnostics, authorized_diagnostics
 from agents.ops_memory import OpsMemory

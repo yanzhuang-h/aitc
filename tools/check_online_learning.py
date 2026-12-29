@@ -16,7 +16,11 @@ import os
 from pathlib import Path
 import re
 import sys
-from zoneinfo import ZoneInfo
+
+if __name__ == "__main__" and not __package__:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from contracts.evidence_time import BJ as _LOCAL_ZONE, parse_time as _time
 
 
 def _load_shadow_summary(directory):
@@ -60,16 +64,6 @@ def _read_json(path):
         return {}
     with path.open(encoding="utf-8-sig") as stream:
         return json.load(stream)
-
-
-_LOCAL_ZONE = ZoneInfo("Asia/Shanghai")
-
-
-def _time(value):
-    if isinstance(value, (int, float)):
-        return dt.datetime.fromtimestamp(value, dt.timezone.utc)
-    parsed = dt.datetime.fromisoformat(value)
-    return parsed if parsed.tzinfo else parsed.replace(tzinfo=_LOCAL_ZONE)
 
 
 def _first_file(*paths):

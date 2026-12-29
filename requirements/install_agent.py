@@ -150,6 +150,7 @@ def _prepare(root, src, version, wheels, files, *, entry="agents/plan_cli.py",
 # 独立 Agent 只带响应契约、注册表和类型校验。旧导出只接受曾发布的 app 文件组合。
 _TOOL_FILES = {"contracts/tool_response.py", "infra/__init__.py", "infra/schema_types.py",
                "infra/tool_registry.py"}
+_EVIDENCE_FILES = {"contracts/evidence_time.py", "infra/evidence_trace.py"}
 _LEGACY_APP = {"app/__init__.py", "app/core/__init__.py", "app/core/models/__init__.py",
                "app/core/models/contract_types.py", "app/core/models/decision_result.py",
                "app/core/models/tool_response.py", "app/core/tool_registry.py"}
@@ -173,6 +174,10 @@ def install(root, src, version, wheels):
         if app or not _TOOL_FILES.issubset(files) or "contracts/read_scope.py" not in files:
             raise ValueError("独立清单须包含完整的共享工具契约，不能混入旧 app")
         shared.update(_TOOL_FILES)
+        if _EVIDENCE_FILES.intersection(files) or any((Path(src) / name).is_file() for name in _EVIDENCE_FILES):
+            if not _EVIDENCE_FILES.issubset(files):
+                raise ValueError("独立清单缺少取证时刻或追踪模块")
+            shared.update(_EVIDENCE_FILES)
     elif app in (_LEGACY_APP, _LEGACY_APP | {"app/core/traffic_handlers.py"}):
         shared.update(app)
     else:

@@ -69,9 +69,9 @@ LangGraph 仍是 LangChain 的运行依赖。总控已移除轮次诊断中手�
 ### 仍有交叉依赖的位置
 
 - `runtime.application._build_agents` 与 `runtime.http_server` 仍为整包装配原 Agent、查询和会话。只关闭 LLM 时保留显式查询。移除这些连接前须有等价 HTTP、登录及错误响应对照。
-- 独立登录通过 [register_observations](../agent/ops_backend.py) 绑定唯一的 `query_latest_plan`，注册时不读取授权或业务数据。[ops_time](../agent/ops_time.py) 统一解析观测时刻。旧的 `agents.observation_contract` 仍提供兼容入口，整包请求本地工具时才读取 [本地处理器](../agents/observation_queries.py)。
-- 整包的 `agent.ops_agent` 按需加载 `agents.tools` 和轮次诊断，`agent.ops_plan` 的本地分支仍读取归档。`core.queries.diagnostics.authorized_diagnostics` 在单口工具之外仍用旧注册表。独立试点由 `ops_plan_only=True` 与单口工厂隔离。须逐项核对工具、来源、范围和错误契约后再拆其余读取。
-- 独立 Agent 只带[注册表](../infra/tool_registry.py)、[校验类型](../infra/schema_types.py)和只读契约，无需安装 `app/` 或 `lib/`。原 `app.core.tool_registry`、`app.core.models.contract_types` 和 `app.core.models.tool_response` 保留同一模块身份。整包按需导入交通处理器和本地配置，独立登录从 Core 授权中取得路口范围。参见[两个只读入口](ops_install_modes.md#两个只读入口)。
+- 独立登录通过 [register_observations](../agent/ops_backend.py) 绑定唯一的 `query_latest_plan`。最小 Core 的单口注册不加载历史处理器。整包 Core 按授权绑定[六个观测工具](../core/queries/observations.py)和[三个轮次工具](../core/queries/diagnostics.py)。[轮次诊断](../core/queries/round_diagnosis.py)、[绿波证据](../core/queries/green_wave_evidence.py)和[隔离回放入口](../core/queries/round_replay.py)保留原 `agents.*` 导入兼容。查询不需要启动 Agent 或模型。
+- 使用远端授权时，目录来自当前授权，Agent 只检查[日期跨度](../contracts/evidence_time.py)，实际归档所属日期由提供证据的 Core 核实。读取本地归档时仍优先采用日包同期目录。同日存在不同配置时拒绝猜测。单次查询通过[上下文](../infra/evidence_trace.py)关联取证步骤，Core 单独运行时不加载追踪客户端。
+- 独立 Agent 只带[注册表](../infra/tool_registry.py)、[校验类型](../infra/schema_types.py)、追踪上下文和只读契约，无需安装 `app/` 或 `lib/`。原 `app.core.tool_registry`、`app.core.models.contract_types` 和 `app.core.models.tool_response` 保留同一模块身份。整包按需导入交通处理器和本地配置，独立登录从 Core 授权中取得路口范围。参见[两个只读入口](ops_install_modes.md#两个只读入口)。
 
 ### B5 后续迁移条件
 

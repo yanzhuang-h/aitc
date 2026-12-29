@@ -15,7 +15,7 @@ from unittest.mock import patch
 from urllib.request import Request, urlopen
 
 from agents.harness import AgentHarness
-from agents.observation_queries import LEARNING
+from contracts.observation import LEARNING
 from agents.ops_agent import OpsAgent, SEND, WAVE, WHY
 from models import ModelGateway
 from models.schemas import ModelResponse

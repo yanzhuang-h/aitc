@@ -1,9 +1,9 @@
 """宿主绑定的只读注册表。单口读取只使用注入的查询层，不装配客户端或新业务仓。"""
 
-from contracts.tool_response import plan_reply
+from contracts.tool_response import ToolResponse, plan_reply
 from infra.tool_registry import ToolRegistry
 from contracts.observation import GENERATED, TOOLS, parameters
-from contracts.read_scope import DIAGNOSTICS, ReadScope
+from contracts.read_scope import DIAGNOSTICS, ROUND_PARAMS, ROUND_TOOLS, SEND, WAVE, WHY, ReadScope
 from . import plans
 
 
@@ -61,11 +61,41 @@ def authorized_diagnostics(service, *, allowed_tools):
         registry.register(GENERATED, TOOLS[GENERATED][0], parameters(GENERATED), generated)
         return registry
 
-    # 保留原整包及历史 stdio 宿主按清单选择其他诊断的能力。
-    from agents.tools import DataQueryTools
+    return register_local_diagnostics(registry, service, allowed=allowed)
 
-    local = DataQueryTools.register_diagnostics(ToolRegistry(), service)
-    for spec in local.all_specs():
-        if spec.name in allowed:
-            registry.register(spec.name, spec.description, spec.parameters, spec.handler)
+
+def query_round_send(cross_id, date, time, batch_id=None, platform_greens=None):
+    return _round_result(cross_id, date, time, batch_id, platform_greens, "send")
+
+
+def query_round_green_wave(cross_id, date, time, batch_id=None, platform_greens=None):
+    return _round_result(cross_id, date, time, batch_id, platform_greens, "green_wave")
+
+
+def diagnose_round(cross_id, date, time, batch_id=None, platform_greens=None):
+    return _round_result(cross_id, date, time, batch_id, platform_greens, "why")
+
+
+def _round_result(cross_id, date, time, batch_id, platform_greens, question):
+    from .round_diagnosis import diagnose_round, operator_summary
+
+    data = diagnose_round(cross_id, date, time, batch_id, platform_greens, question)
+    return ToolResponse.ok(summary=operator_summary(data), data=data).to_dict()
+
+
+_ROUND_HANDLERS = {SEND: query_round_send, WAVE: query_round_green_wave, WHY: diagnose_round}
+
+
+def register_local_diagnostics(registry, service=None, *, allowed=DIAGNOSTICS):
+    """整包已有查询层提供本地证据。未授权的工具不绑定处理器。"""
+    if allowed & TOOLS.keys():
+        from .observations import _local_handlers
+
+        handlers = _local_handlers(service)
+        for name in TOOLS:
+            if name in allowed:
+                registry.register(name, TOOLS[name][0], parameters(name), handlers[name])
+    for name, description in ROUND_TOOLS.items():
+        if name in allowed:
+            registry.register(name, description, ROUND_PARAMS, _ROUND_HANDLERS[name])
     return registry

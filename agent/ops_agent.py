@@ -11,7 +11,7 @@ from infra.tool_registry import ToolRegistry
 from contracts import unique_keys
 from agent.models import ModelDisabledError, ModelRequest, as_model_gateway
 from contracts.observation import FLOW_ID, LATEST, SENT, PASSAGES, LEARNING
-from .ops_time import observation_moment as _moment
+from contracts.evidence_time import local_stamp, observation_moment as _moment
 from .ops_routing import (
     DIAGNOSTICS, MERGED_FIELDS, SEND, WHY, WAVE, QueryTurn, linked_send_batch, missing_fields, tool_arguments, validate_request,
     verified_round,
@@ -19,7 +19,7 @@ from .ops_routing import (
 from agent.models.usage import model_label, reported_usage, safe_response_id
 from .ops_prompts import TIMING_SKILL, prompt
 from . import ops_plan
-from .ops_backend import bind_scope, register_observations
+from .ops_backend import bind_scope, register_diagnostics, register_observations
 from .ops_projection import _args, bound_steps, result_facts
 from .ops_trace import query_trace, step
 from .endpoint_breaker import endpoint_id, shared_breakers
@@ -130,10 +130,8 @@ def _trace_batch(data):
 
 
 def _business_time(value):
-    from agents.round_diagnosis import _stamp
-
     # 后续关联会从 ISO 文本中取北京时间日期和秒，拒绝非本地偏移、时间戳及截断时刻。
-    stamp = _stamp(value) if isinstance(value, str) else None
+    stamp = local_stamp(value) if isinstance(value, str) else None
     return stamp if stamp and value[:19] == stamp.isoformat()[:19] else None
 
 
@@ -203,9 +201,7 @@ class OpsAgent:
             registry = ToolRegistry()
             register_observations(registry, backend=ops_backend, plan_only=True)
         elif registry is None:
-            from agents.tools import DataQueryTools
-
-            registry = DataQueryTools.register_diagnostics(ToolRegistry(), query_service, backend=ops_backend)
+            registry = register_diagnostics(ToolRegistry(), query_service, backend=ops_backend)
         self.registry = registry
         self.gateway = gateway
         self.backup = backup

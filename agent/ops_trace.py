@@ -10,6 +10,7 @@ from time import perf_counter
 
 from agent.models.usage import BEIJING, TOKEN_KEYS, model_stage, query_id, token_totals
 
+from infra.evidence_trace import observe_with
 from .endpoint_breaker import CircuitOpen
 
 _current = ContextVar("ops_trace", default=None)
@@ -95,7 +96,7 @@ def query_trace(case_id=None, *, include_nested=False):
         return
     value = {"query_trace_id": query_id(), "case_id": case_id, "steps": []}
     client = root = None
-    with _observations(value) as stack:
+    with _observations(value) as stack, observe_with(step):
         if os.getenv("LANGFUSE_PUBLIC_KEY") and os.getenv("LANGFUSE_SECRET_KEY"):
             try:
                 from langfuse import get_client
