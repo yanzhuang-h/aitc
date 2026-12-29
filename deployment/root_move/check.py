@@ -5,11 +5,13 @@
 
 from __future__ import annotations
 
+from http.client import HTTPConnection, HTTPException
 import json
 import os
 from pathlib import Path
 import stat
 import subprocess
+import time
 
 from . import materials
 
@@ -372,3 +374,63 @@ def inspect_instance(old: Path, new: Path, *, online: Path | None, expected_env:
     if before != _scan(roots, online, expected_env, ports):
         raise ValueError("跨根实例身份在核验期间变化")
     return before
+
+
+def probe_http(port, timeout=12):
+    """按需单次采样，不读取接口配置，不跟随重定向，不重试。"""
+    elapsed = {}
+    conn = HTTPConnection("127.0.0.1", port, timeout=timeout)
+    conn.auto_open = False
+    step = "connect"
+    started = time.monotonic()
+
+    def mark():
+        nonlocal started
+        now = time.monotonic()
+        elapsed[step] = round(now - started, 3)
+        started = now
+
+    try:
+        conn.connect()
+        mark()
+        step = "request"
+        conn.request("GET", "/health", headers={"Connection": "close"})
+        mark()
+        step = "headers"
+        with conn.getresponse() as response:
+            mark()
+            step = "body"
+            size = response.length
+            received = len(response.read(4097))
+            bounded = received <= 4096 and size in (None, received)
+            mark()
+            return dict(outcome="http_200" if response.status == 200 and bounded else "check_response",
+                        status=response.status, seconds=elapsed)
+    except (OSError, HTTPException) as exc:
+        mark()
+        return dict(outcome="timeout" if isinstance(exc, TimeoutError) else "failed",
+                    error=type(exc).__name__, at=step, seconds=elapsed)
+    finally:
+        conn.close()
+
+
+def wait_exit(writer, timeout=20):
+    """仅观察已交接的进程身份，不发信号。退出后还需独立核实无写入者。"""
+    pid, start = writer["pid"], writer["start_time"]
+    materials.require(type(pid) is int and pid > 0 and type(start) is int and start > 0, "进程身份无效")
+    began = time.monotonic()
+    while True:
+        try:
+            original = _identity(_PROC / str(pid))[0] == start
+        except FileNotFoundError:
+            outcome = "exited"
+            break
+        if not original:
+            outcome = "pid_reused"
+            break
+        remaining = timeout - (time.monotonic() - began)
+        if remaining <= 0:
+            outcome = "still_present"
+            break
+        time.sleep(min(0.25, remaining))
+    return dict(outcome=outcome, seconds=round(time.monotonic() - began, 3))

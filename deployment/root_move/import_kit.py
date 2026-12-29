@@ -28,17 +28,11 @@ _MAX_ZIP = 4 << 30
 _MAX_TREE = 8 << 30
 
 
-def _unique(items):
-    obj = dict(items)
-    m.require(len(items) == len(obj), "交付依据有重复字段")
-    return obj
-
-
 def _approval(helper, site):
     # approval.json 由可信交付系统根据发布记录生成，不接受上传目录中的 .sha256。
     path = helper / "approval.json"
     m.trusted(path, folder=False)
-    rows = json.loads(path.read_bytes(), object_pairs_hook=_unique)
+    rows = json.loads(path.read_bytes(), object_pairs_hook=m.unique_fields)
     m.require(isinstance(rows, dict) and rows.keys() == site.commits.keys(), "需要两份已批准发布包")
     for row in rows.values():
         m.require(isinstance(row, dict) and row.keys() == {"path", "sha256"} and
@@ -69,6 +63,9 @@ def _copy(row, dest):
         before = os.fstat(fd)
         m.require(stat.S_ISREG(before.st_mode) and before.st_nlink == 1
                   and 0 < before.st_size <= _MAX_ZIP, "上传件必须是单链接、有界的普通 ZIP")
+        m.require(not before.st_mode & 0o022,
+                  f"上传件 {str(source)!r} 权限 {stat.S_IMODE(before.st_mode):04o}，"
+                  "请上传账户核实文件后仅对该件执行 chmod 0600，再核验原件摘要")
         with open(f"/proc/self/fd/{fd}", "rb") as src, _private(dest) as out:
             m.require(os.path.samestat(before, os.fstat(src.fileno())), "上传件身份改变")
             left = before.st_size

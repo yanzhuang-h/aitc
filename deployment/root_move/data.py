@@ -9,6 +9,7 @@ from contextlib import contextmanager
 from datetime import date
 import fcntl
 import hashlib
+from itertools import chain
 import json
 import os
 from pathlib import Path
@@ -92,7 +93,7 @@ def _needed(rel, version, since):
     return date.fromisoformat(day) >= since
 
 
-def _walk(root, *, version, online=False, since: date | None = None):
+def _walk(root, *, version, online=False, since: date | None = None, retained=None):
     """旧版本只进入已知数据位置。shared 和数据子树默认拒绝未知内容。"""
     entries = {}
 
@@ -117,21 +118,25 @@ def _walk(root, *, version, online=False, since: date | None = None):
                     continue
                 child = os.open(name, _DIR, dir_fd=fd)
                 try:
-                    _require(_identity(os.fstat(child)) == _identity(meta), "扫描期间目录被替换")
+                    _require(_identity(os.fstat(child)) == _identity(meta), f"扫描期间目录被替换 {rel!r}")
                     visit(child, rel + "/")
                     end = _identity(os.fstat(child))
                     # 在线时 EXP 分钟桶和新日志会创建文件。文件级差异由前后清单单独核对。
                     variable = online and not version and rel.startswith("logs_data/")
                     _require(end == _identity(meta) or variable and end[:3] == _identity(meta)[:3],
-                             "扫描期间目录发生变化")
+                             f"扫描期间目录发生变化 {rel!r}")
                 finally:
                     os.close(child)
             else:
                 _require(stat.S_ISREG(meta.st_mode) and meta.st_nlink == 1, f"数据不是独立普通文件 {rel!r}")
                 if since is not None and not version and rel == "logs_data/data-20261112.tar.gz":
                     # 已确认的手工导出原位保留。禁止把其他未知压缩包视为可忽略。
-                    _require(meta.st_size == 180027342, "历史手工包大小已变化")
+                    _require(meta.st_size == 180027342, f"历史手工包大小已变化 {rel!r}，保留原件待核")
+                    if retained is not None:
+                        retained.append("shared/" + rel)
                     continue
+                if not version and rel.startswith("logs_data/") and rel.endswith((".tar.gz", ".zip", ".tgz")):
+                    raise ValueError(f"未知数据，疑似未核准手工包 {rel!r}，保留原件待核")
                 if _managed_file(rel, version) and (since is None or _needed(rel, version, since)):
                     entries[rel] = _identity(meta)
 
@@ -211,10 +216,11 @@ def version_files(version):
     return set(_walk(version, version=True))
 
 
-def _inventory(version, *, online=False, since=None):
+def _inventory(version, *, online=False, since=None, retained=None):
     return {f"{name}/{rel}": meta
             for name, root in (("version", version), ("shared", version.parent / "shared"))
-            for rel, meta in _walk(root, version=name == "version", online=online, since=since).items()}
+            for rel, meta in _walk(root, version=name == "version", online=online,
+                                   since=since, retained=retained).items()}
 
 
 @contextmanager
@@ -224,15 +230,18 @@ def _source_file(path, identity, *, append=False):
         return current == identity or append and current[:4] == identity[:4] and current[4] > identity[4]
 
     with _directory(path.parent) as parent:
-        _require(matches(os.stat(path.name, dir_fd=parent, follow_symlinks=False)),
-                 "源文件已被替换")
+        def current_matches():
+            try:
+                return matches(os.stat(path.name, dir_fd=parent, follow_symlinks=False))
+            except FileNotFoundError:
+                return False
+
+        _require(current_matches(), f"源文件已被替换或删除 {str(path)!r}")
         fd = os.open(path.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_NOCTTY, dir_fd=parent)
         with os.fdopen(fd, "rb") as stream:
-            _require(matches(os.fstat(fd)), "源文件已被替换")
+            _require(matches(os.fstat(fd)), f"源文件已被替换 {str(path)!r}")
             yield stream
-            _require(matches(os.fstat(fd)) and
-                     matches(os.stat(path.name, dir_fd=parent, follow_symlinks=False)),
-                     "读取过程中源文件已变化")
+            _require(matches(os.fstat(fd)) and current_matches(), f"读取过程中源文件已变化 {str(path)!r}")
 
 
 def _canonical(value):
@@ -371,6 +380,27 @@ def _prefix(stream, size, output=None):
     return digest.hexdigest()
 
 
+def require_unchanged(before, after, reason, *, online=False):
+    """仅列相对文件名，不输出配置内容。追加前缀由调用方逐个另验。"""
+    if before == after:
+        return
+    changes = []
+    for name in chain(before, (key for key in after if key not in before)):
+        if name in before and name in after and before[name] == after[name]:
+            continue
+        if online and name in after:
+            deferred = name not in before and name.startswith(
+                ("shared/logs_data/EXP/", "shared/logs_data/control_snapshots/"))
+            if deferred or _append_log(name):
+                continue
+        action = "新增" if name not in before else "删除" if name not in after else "修改"
+        changes.append(f"{action} {name!r}")
+        if len(changes) == 8:
+            break
+    if changes:
+        raise ValueError(f"{reason}（最多列 8 项）" + "，".join(changes))
+
+
 def _snapshot(source_version, target_version, stage, *, online, since):
     old = source_version.parent
     new = target_version.parent
@@ -386,7 +416,8 @@ def _snapshot(source_version, target_version, stage, *, online, since):
     # FileRuntimeOutputStore.write_experience 在同一分钟内用 w 覆写 EXP。
     # 在线准备不把该桶冒充稳定副本；只有停写后的严格全量结果可交接。
     minute = time.strftime("/EXP_%Y-%m-%d-%H-%M.json") if online else None
-    entries = _inventory(source_version, online=online, since=since)
+    retained = []
+    entries = _inventory(source_version, online=online, since=since, retained=retained)
     if online:
         entries = {name: meta for name, meta in entries.items()
                    if not (name.startswith("shared/logs_data/EXP/") and name.endswith(minute))}
@@ -453,20 +484,19 @@ def _snapshot(source_version, target_version, stage, *, online, since):
               "pool": pool, "active_sha256": manifests[pool + "/" + _MANIFEST]["active_sha256"]}
     if since is not None:
         result["history_since"] = since.isoformat()
+        result["retained_archives"] = retained
     if not online:
-        _require(entries == after, "源目录发生增删改，禁止接管")
+        require_unchanged(entries, after, "源目录发生增删改，禁止接管")
         return result
 
     deferred = after.keys() - entries.keys()
-    _require(all(_append_log(k) or k.startswith(("shared/logs_data/EXP/", "shared/logs_data/control_snapshots/"))
-                 for k in deferred), "在线准备期间出现新配置或非日志数据")
+    require_unchanged(entries, after, "在线准备期间发生非追加变更，暂停配置录入后重新准备", online=True)
     prefixes = 0
     for name, meta in entries.items():
         if after.get(name) == meta:
             continue
-        _require(name in after and _append_log(name), "在线准备期间发生删除或非追加变更")
         with _source_file(path(name), meta, append=True) as stream:
-            _require(_prefix(stream, meta[4]) == source[name], "追加日志的原始前缀发生改变")
+            _require(_prefix(stream, meta[4]) == source[name], f"追加日志的原始前缀发生改变 {name!r}")
         prefixes += 1
     return dict(result, online=True, deferred_files=len(deferred), appended_files=prefixes)
 

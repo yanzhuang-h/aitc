@@ -81,6 +81,49 @@ class RootMoveCheckTests(TestCase):
     def inspect(self, online=None):
         return check.inspect_instance(self.old, self.new, online=online, expected_env=self.env)
 
+    def test_optional_probe_is_single_attempt_and_separates_connect_headers_body(self):
+        with patch.object(check, "HTTPConnection") as factory, patch.object(check, "time") as clock:
+            clock.monotonic.side_effect = [0, 0.1, 0.2, 8.37, 8.38]
+            conn = factory.return_value
+            response = conn.getresponse.return_value.__enter__.return_value
+            response.status = 200
+            response.length = None
+            response.read.return_value = b"secret-not-exported"
+            healthy = check.probe_http(8088)
+            self.assertEqual(healthy["outcome"], "http_200")
+            self.assertEqual(healthy["seconds"]["headers"], 8.17)
+            self.assertNotIn("secret", str(healthy))
+            factory.assert_called_once_with("127.0.0.1", 8088, timeout=12)
+            conn.connect.assert_called_once()
+            conn.request.assert_called_once_with("GET", "/health", headers={"Connection": "close"})
+        with patch.object(check, "HTTPConnection") as factory:
+            conn = factory.return_value
+            conn.connect.side_effect = TimeoutError("private-address")
+            failed = check.probe_http(8088)
+            self.assertEqual((failed["at"], failed["outcome"]), ("connect", "timeout"))
+            self.assertNotIn("private-address", str(failed))
+            conn.request.assert_not_called()
+            conn.connect.side_effect = None
+            conn.getresponse.side_effect = TimeoutError()
+            self.assertEqual(check.probe_http(8088)["at"], "headers")
+            conn.getresponse.side_effect = None
+            conn.getresponse.return_value.__enter__.return_value.read.side_effect = TimeoutError()
+            self.assertEqual(check.probe_http(8088)["at"], "body")
+            self.assertEqual(conn.close.call_count, 3)
+
+    def test_slow_exit_is_passive_and_reused_pid_is_never_accepted(self):
+        proc = self.process(self.pid, self.version, b"python")
+        writer = dict(pid=self.pid, start_time=37)
+        with patch.object(os, "kill", side_effect=AssertionError("禁止发信号")), patch.object(
+                check, "time") as clock:
+            clock.monotonic.side_effect = [0, 0, 20.1, 20.1]
+            result = check.wait_exit(writer)
+            self.assertEqual(result, dict(outcome="still_present", seconds=20.1))
+            clock.sleep.assert_called_once_with(0.25)
+        self.assertEqual(check.wait_exit(dict(writer, start_time=88))["outcome"], "pid_reused")
+        (proc / "stat").unlink()
+        self.assertEqual(check.wait_exit(writer)["outcome"], "exited")
+
     def test_missing_target_is_not_created_and_stopped_does_not_use_old_version(self):
         self.assertIsNone(self.inspect())
         check.check_handoff(self.new)

@@ -40,6 +40,12 @@ def require(known, message):
         raise ValueError(message)
 
 
+def unique_fields(items):
+    obj = dict(items)
+    require(len(items) == len(obj), "交付依据有重复字段")
+    return obj
+
+
 def digest(path):
     with path.open("rb") as stream:
         return hashlib.file_digest(stream, "sha256").hexdigest()
@@ -50,6 +56,8 @@ def _node(path, folder):
     kind = stat.S_ISDIR(info.st_mode) if folder else stat.S_ISREG(info.st_mode) and info.st_nlink == 1
     desc = (f"{str(path)!r}，实际 {info.st_uid}:{info.st_gid} {stat.S_IMODE(info.st_mode):04o}，"
             f"要求属主 root 或部署账户 {os.geteuid()}，无组写、其他写及特殊授权")
+    if kind and not folder and path.name.endswith((".zip", ".tar.gz")) and stat.S_IMODE(info.st_mode) == 0o664:
+        desc += "。核实属主与来源后仅对该文件执行 chmod 0600，再核对原件"
     require(kind and info.st_uid in {0, os.geteuid()} and not info.st_mode & 0o6022,
             f"安装来源、属主、类型或可写权限不可信 {desc}")
     require(not set(os.listxattr(path, follow_symlinks=False)).intersection(
@@ -76,7 +84,7 @@ def inventory(root):
             _node(child, folder)
             require(child.name not in {".venv", "__pycache__", ".git", ".aitc-backfill",
                                       ".aitc-config-plan.json", ".aitc-deploy-attempt"},
-                    "材料混有安装或运行状态")
+                    f"材料混有安装或运行状态 {str(child.relative_to(root))!r}")
             if folder:
                 visit(child)
             else:
@@ -142,7 +150,10 @@ class Site:
         trusted(folder)
         path = folder / "instance.json"
         trusted(path, folder=False)
-        args = json.loads(path.read_bytes())
+        args = json.loads(path.read_bytes(), object_pairs_hook=unique_fields)
+        # 交付时可把核准主机写入受信实例文件。旧交付仍由值守方外层核对。
+        if isinstance(args, dict) and "expected_host" in args:
+            require(args.pop("expected_host") == os.uname().nodename, "与核准主机不一致，禁止导入或迁移")
         fields = cls.__annotations__.keys()
         require(isinstance(args, dict) and fields - {"upgrade", "history"} <= args.keys() <= fields,
                 "缺少已核定实例配置")
@@ -175,12 +186,16 @@ def verify(site):
     trusted(site.material)
     manifest = site.material / "manifest.json"
     trusted(manifest, folder=False)
-    expected = json.loads(manifest.read_bytes())
+    expected = json.loads(manifest.read_bytes(), object_pairs_hook=unique_fields)
     require(isinstance(expected, dict) and expected.keys() == site.commits.keys(), "材料清单不完整")
     for name, commit in site.commits.items():
         root = site.material / name
         files = inventory(root)
-        require(files == expected[name], "交付材料与可信清单不一致")
+        require(isinstance(expected[name], dict), "交付清单格式无效")
+        if files != expected[name]:
+            changed = sorted(k for k in files.keys() | expected[name].keys()
+                             if files.get(k) != expected[name].get(k) or k not in files)
+            raise ValueError(f"交付材料与可信清单不一致 {name}，前 8 项 {changed[:8]!r}")
         required = {"release-info.json", "Server_AITC.py", "tools/deploy.sh", "tools/start.sh",
                     "tools/update_env.sh", "tools/experience_review.py", ".env",
                     "offline_wheels/requirements.txt"}

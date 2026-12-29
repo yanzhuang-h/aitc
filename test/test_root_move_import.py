@@ -82,6 +82,7 @@ class KitImport(TestCase):
                 with warnings.catch_warnings():
                     warnings.simplefilter("ignore", UserWarning)
                     z.writestr(extra, b"extra", compress_type=zipfile.ZIP_DEFLATED)
+        src.chmod(0o600)
         self.rows[name] = {"path": str(src), "sha256": m.digest(src)}
         self.approval.write_text(json.dumps(self.rows))
 
@@ -91,6 +92,31 @@ class KitImport(TestCase):
         self.assertFalse(self.site.material.exists())
         self.assertFalse(self.site.target.exists())
         self.assertFalse(list(self.site.material.parent.glob(".import-*")))
+
+    def test_approved_host_is_checked_before_import(self):
+        path = self.helper / "instance.json"
+        args = json.loads(path.read_bytes())
+        path.write_text(json.dumps(dict(args, expected_host=os.uname().nodename + ".other")))
+        with self.assertRaisesRegex(ValueError, "核准主机"):
+            kit.prepare(self.helper)
+        self.assertFalse(self.site.material.exists())
+        path.write_text(json.dumps(dict(args, expected_host=os.uname().nodename)))
+        self.assertEqual(m.Site.load(self.helper), self.site)
+        path.write_text('{"expected_host":"other",' + path.read_text()[1:])
+        with self.assertRaisesRegex(ValueError, "重复字段"):
+            m.Site.load(self.helper)
+
+    def test_group_writable_upload_names_file_and_preserves_original(self):
+        src = Path(self.rows[m.OLD]["path"])
+        src.chmod(0o664)
+        initial = src.read_bytes()
+        with self.assertRaisesRegex(ValueError, m.OLD + r"[.]zip.*0664.*chmod 0600"):
+            kit.prepare(self.helper)
+        self.assertEqual(src.stat().st_mode & 0o777, 0o664)
+        self.assertEqual(src.read_bytes(), initial)
+        self.assertFalse(self.site.material.exists())
+        src.chmod(0o600)
+        self.assertEqual(kit.prepare(self.helper), self.site.material)
 
     def test_staged_only_no_execution_no_overwrite(self):
         with patch.object(m.subprocess, "run", side_effect=AssertionError("禁止执行上传内容")):

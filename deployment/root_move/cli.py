@@ -158,16 +158,20 @@ class Transfer:
         self.path = self.work / "state.json"
         self.state = {}
         self.since = None
+        self.host = os.uname().nodename
 
     def _save(self, phase, **fields):
         self.state.update(fields, phase=phase)
         _write(self.path, json.dumps(self.state, sort_keys=True).encode())
 
-    def _load(self, phases):
+    def _load(self, phases, *, status=False):
         m.trusted(self.path, folder=False)
-        self.state = json.loads(self.path.read_bytes())
+        self.state = json.loads(self.path.read_bytes(), object_pairs_hook=m.unique_fields)
         m.require(self.state["phase"] in phases, "当前交接阶段不允许该操作，请查 status")
-        m.require(self.state["identity"] == self.identity, "实例、解释器或可信清单已改变")
+        legacy = status and "host" not in self.state and self.state["identity"] == self.legacy_identity
+        if not legacy:
+            m.require(self.state.get("host") == self.host, "主机与准备阶段不符，保留现场")
+            m.require(self.state["identity"] == self.identity, "实例、解释器或可信清单已改变")
 
     def _observe(self, online):
         site = self.site
@@ -225,8 +229,10 @@ class Transfer:
         m.require(writer["experience_root"] == str(site.source / snap["pool"]), "在用经验来源不符")
         _space(self.files, site, snap)
         if readonly:
-            return dict(phase="checked", writer=writer, bytes=snap["bytes"], may_stop=False, **scope)
-        self.state.update(identity=self.identity, original=original, writer=writer, phase="preparing", **scope)
+            return dict(phase="checked", host=self.host, writer=writer, bytes=snap["bytes"], may_stop=False,
+                        retained_archives=snap.get("retained_archives", []), **scope)
+        self.state.update(identity=self.identity, host=self.host, original=original, writer=writer,
+                          phase="preparing", **scope)
         if exists:
             self._save("preparing")
         else:
@@ -253,7 +259,8 @@ class Transfer:
                   "准备期间实例或在用经验发生变化")
         self._save("prepared", prepared_ns=time.time_ns(), backup=stage.name,
                    backup_digest=m.digest(stage / "receipt.json"))
-        return dict(phase="prepared", writer=writer, bytes=snap["bytes"], may_stop=True, **scope)
+        return dict(phase="prepared", host=self.host, writer=writer, bytes=snap["bytes"], may_stop=True,
+                    retained_archives=snap.get("retained_archives", []), **scope)
 
     @contextmanager
     def _stopped(self):
@@ -294,10 +301,7 @@ class Transfer:
         self._save(phase, writer=self._observe(version))
         return dict(phase=phase, writer=self.state["writer"])
 
-    def _switch(self):
-        self._load({"prepared", "syncing", "staged"})
-        m.require(self._source() == self.state["original"], "原数据根已被替换")
-        m.require(not os.path.lexists(self.shared), "数据已启用，禁止重新从旧根复制")
+    def _verify_backup(self):
         backup = self.work / self.state["backup"] / "receipt.json"
         m.require(m.digest(backup) == self.state["backup_digest"], "预备备份凭据不符")
         if self.site.history == "essential-v1":
@@ -305,6 +309,17 @@ class Transfer:
             m.require(self.since <= _history_start() and
                       json.loads(backup.read_bytes())["history_since"] == self.since.isoformat(),
                       "历史范围与准备凭据不一致")
+
+    def _verify_source(self, snapshot):
+        m.require(self._source() == self.state["original"], "原数据根已被替换")
+        current = data.inspect(self.origin, self.first, since=self.since)
+        data.require_unchanged(snapshot["source"], current["source"], "原数据发生变动，保留现场并核对来源")
+
+    def _switch(self):
+        self._load({"prepared", "syncing", "staged"})
+        m.require(self._source() == self.state["original"], "原数据根已被替换")
+        m.require(not os.path.lexists(self.shared), "数据已启用，禁止重新从旧根复制")
+        self._verify_backup()
         with self._stopped() as confirm:
             for version in (self.first, self.reserve):
                 _fixed_files(version, self.files[m.OLD], self.site.python)
@@ -321,12 +336,11 @@ class Transfer:
             _durable(pending)
             _sync(stage)
             self._save("staged", final=stage.name, receipt=m.digest(stage / "receipt.json"))
+            self._verify_source(snap)
             confirm()
-            m.require(self._source() == self.state["original"] and
-                      data.inspect(self.origin, self.first, since=self.since)["source"] == snap["source"],
-                      "原数据发生变动，请保持停写后重试")
             # 先持久记录意图。此后绝不再从旧根同步，含 rename 失败或启动前断电。
             self._save("starting")
+            m.require(not os.path.lexists(self.shared), "目标在核验期间已被占用")
             pending.rename(self.shared)
             _sync(self.site.target)
             return self._launch(self.first, "running", confirm)
@@ -352,7 +366,17 @@ class Transfer:
             if not os.path.lexists(self.shared):
                 m.require(self.state["phase"] == "starting" and (final / "publish").is_dir(),
                           "缺少已启用的共享数据")
-                _check_publish(final, json.loads((final / "receipt.json").read_bytes()))
+                # 记录 starting 到首次发布之间断线。旧根可能短暂恢复过写入，不能接管过期副本。
+                self._verify_backup()
+                receipt = json.loads((final / "receipt.json").read_bytes())
+                _check_publish(final, receipt)
+                _fixed_files(self.first, self.files[m.OLD], self.site.python)
+                expected = {k: v for k, v in receipt["files"].items() if k.startswith("version/")}
+                actual = {"version/" + rel: m.digest(self.first / rel) for rel in data.version_files(self.first)}
+                data.require_unchanged(expected, actual, "启用前安装副本变动，保留现场")
+                self._verify_source(receipt)
+                confirm()
+                m.require(not os.path.lexists(self.shared), "目标在核验期间已被占用")
                 (final / "publish").rename(self.shared)
                 _sync(self.site.target)
             # 保留新根的最新配置与在用池，启动过的实例不得从旧根倒灌。
@@ -374,10 +398,11 @@ class Transfer:
             self.files = m.verify(site)
             binding = vars(site).copy()
             if site.history == "all":
-                binding.pop("history")  # 原工具已存在的全量交接仍可恢复。
+                binding.pop("history")  # 保留旧交接记录的状态查询。
             if site.upgrade == m.NEXT:
-                binding.pop("upgrade")  # 保留既有固定双版本的中断恢复指纹
-            self.identity = _fingerprint([binding, self.files])
+                binding.pop("upgrade")  # 保留旧双版本的查询指纹
+            self.legacy_identity = _fingerprint([binding, self.files])
+            self.identity = _fingerprint([self.legacy_identity, self.host])
             self.env = _settings(site.material / m.OLD / ".env")
             m.require(_settings(site.material / site.upgrade / ".env") == self.env, "两版环境或 Nacos 不一致")
             if action in ("prepare", "check"):
@@ -386,10 +411,25 @@ class Transfer:
                 return self._switch()
             if action == "recover":
                 return self._recover()
+            if action == "wait-exit":
+                self._load({"prepared"})
+                result = check.wait_exit(self.state["writer"])
+                if result["outcome"] == "exited":
+                    self._observe(None)
+                return dict(phase="prepared", host=self.host, may_stop=False, **result)
+            if action == "probe":
+                self._load({"prepared", "running", "recovered", "upgrade-ready"})
+                writer = self.state["writer"]
+                version = Path(writer["cwd"])
+                m.require(self._observe(version) == writer, "探测前写入者变化")
+                result = check.probe_http(site.http)
+                m.require(self._observe(version) == writer, "探测期间写入者变化")
+                return dict(phase=self.state["phase"], host=self.host, may_stop=False, **result)
             if action == "status":
                 self._load({"preparing", "prepared", "syncing", "staged", "starting", "running",
-                            "recovering", "reserve-starting", "recovered", "upgrading", "upgrade-ready"})
-                result = dict(phase=self.state["phase"], last_verified=self.state["writer"])
+                            "recovering", "reserve-starting", "recovered", "upgrading", "upgrade-ready"}, status=True)
+                result = dict(phase=self.state["phase"], host=self.host, prepared_host=self.state.get("host"),
+                              last_verified=self.state["writer"], may_stop=False)
                 if self.state["phase"] in ("running", "recovered"):
                     result["current_verified"] = self._observe(Path(self.state["writer"]["cwd"]))
                 return result
@@ -416,7 +456,10 @@ def main():
                   "请由 root 调用独立工具并指定一项操作")
         site = m.Site.load(Path(__file__).resolve().parents[1])
         m.require(Path(sys.executable).resolve() == site.python, "工具解释器与预定来源不一致")
-        print(json.dumps(Transfer(site).execute(sys.argv[1]), ensure_ascii=False))
+        result = Transfer(site).execute(sys.argv[1])
+        print(json.dumps(result, ensure_ascii=False))
+        if result.get("outcome") not in (None, "http_200", "exited"):
+            return 1
     except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as exc:
         reason = str(exc) if type(exc) is ValueError else type(exc).__name__
         print("迁根未通过，禁止停旧或强行启动。保留原件与交接记录。", reason, file=sys.stderr)
