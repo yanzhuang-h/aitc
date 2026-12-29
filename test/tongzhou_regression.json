@@ -1,5 +1,5 @@
 {"schema": 1, "seed_sha256": "8c5f081d392b32ad6eea1e8a264f1d7a804590166f925be49f487a1cf3e3f9c0",
- "review": {"base": "86f05e6eb33b32c5cb46c47b6550d7d9993101e5", "ids": ["OPS01"], "reason": "仅对 1221.0 到 1229.0 的独立迁根工具提供可选历史范围，验证数据筛选、配置与经验保留、跨日恢复、原位存档和拒绝异常路径。默认全量及业务包行为保持原样。"},
+ "review": {"ids": ["CTL03", "OPS03", "CTL01"], "reason": "仅在文件输出层跳过 EXP 分钟副本，默认维持写入、覆盖和失败传播。核验配置、重启、跨日、并发、权限和 235 口三轮协调、安全、许可、入仓及回环报文。外部消费者和现场整日另验。", "base": "87fbe8aac4eb2e799fe2080bf962f3fb5a08f39d"},
  "scenarios": {
 
   "QA04": {
@@ -437,6 +437,7 @@
     "counterexample": "慢客户端、日志盘故障、断连、同秒同方案不同批次。检查实际字节和连接关联，不能串批、双算或将写入当作设备执行。",
     "needs": {"CTL03.01": {"field": "同批平台接收与信号机执行反馈，独立于本机发送完成。"}},
     "required": {
+      "CTL03.07": {"test": "test/test_exp_minute_log.py:ExpMinuteTests.test_exp_switch_preserves_coordination_safety_permissions_and_wire_bytes", "kind": "synthetic"},
       "CTL03.01": {"test": "test/test_result_sender.py:ResultSenderTest.test_slow_broadcast_rechecks_each_client_and_holds_expired_frame", "kind": "synthetic"},
       "CTL03.02": {"test": "test/test_result_sender.py:ResultSenderTest.test_guard_io_error_skips_only_unverified_frame", "kind": "synthetic"},
       "CTL03.03": {"test": "test/test_tcp_runtime_server.py:TcpRuntimeServerTest.test_audit_disk_failure_keeps_live_subscription_and_subsequent_frames", "kind": "synthetic"},
@@ -686,6 +687,9 @@
     "counterexample": "缺前一日报告、历史材料少一段、跨零点、切池与重启。缺报告不得强制补包；无法复现段注明局限，不能借当日宿主配置或跨段预热。",
     "needs": {"OPS03.04": {"history": "完整日包的决策、权限和发送对照。"}},
     "required": {
+      "OPS03.07": {"test": "test/test_exp_minute_log.py:ExpMinuteTests.test_disabled_skips_only_exp_and_rejects_invalid_setting", "kind": "synthetic"},
+      "OPS03.08": {"test": "test/test_exp_minute_log.py:ExpMinuteTests.test_restart_same_minute_overwrite_then_preserve_and_resume_across_midnight", "kind": "synthetic"},
+      "OPS03.09": {"test": "test/test_exp_minute_log.py:ExpMinuteTests.test_concurrent_roads_and_write_permission_error", "kind": "synthetic"},
       "OPS03.01": {"test": "test/test_daily_export.py:DailyExport.test_one_command_retry_and_missing_core_log", "kind": "synthetic"},
       "OPS03.02": {"test": "test/test_daily_export.py:DailyExport.test_missing_previous_learning_is_advisory_only", "kind": "synthetic"},
       "OPS03.03": {"test": "test/test_daily_sources.py:DailySourcesTests.test_ignore_same_day_report_and_next_day_pool", "kind": "synthetic"},

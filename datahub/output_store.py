@@ -18,8 +18,9 @@ from zoneinfo import ZoneInfo
 class FileRuntimeOutputStore:
     """保持旧日志目录格式的本地文件输出实现。"""
 
-    def __init__(self, root: str | Path = LOGS_DIR) -> None:
+    def __init__(self, root: str | Path = LOGS_DIR, *, exp_minute_log_enabled: bool = True) -> None:
         # 占位默认：生产路径由装配层注入 settings.runtime_output_dir（AITC_RUNTIME_OUTPUT_DIR）
+        self.exp_minute_log_enabled = exp_minute_log_enabled
         self.root = Path(root)
         self.root.mkdir(parents=True, exist_ok=True)
         self._lock = threading.Lock()
@@ -51,7 +52,9 @@ class FileRuntimeOutputStore:
                 file.truncate(start)
                 raise OSError(f"发送日志短写 {written}/{len(line)}")
 
-    def write_experience(self, exp_list: dict[str, Any], intersection_id: str) -> Path:
+    def write_experience(self, exp_list: dict[str, Any], intersection_id: str) -> Path | None:
+        if not self.exp_minute_log_enabled:
+            return None
         directory = self.root / "EXP" / str(intersection_id)
         directory.mkdir(parents=True, exist_ok=True)
         path = directory / f"EXP_{datetime.now().strftime('%Y-%m-%d-%H-%M')}.json"

@@ -335,6 +335,9 @@ class RuntimeSettings:
     # ── 经验版本追溯 ──
     experience_release: ExperienceReleaseSettings = field(default_factory=ExperienceReleaseSettings)
 
+    # 仅控制兼容 EXP 分钟文件。经验池、日更、发送记录均独立。
+    exp_minute_log_enabled: bool = True
+
     @classmethod
     def from_environment(cls, *, optional_model: bool = False, core_only: bool = False) -> "RuntimeSettings":
         """从环境变量加载配置，未设置时沿用字段默认值。
@@ -392,6 +395,7 @@ class RuntimeSettings:
             runtime_data_dir=_read_path("AITC_RUNTIME_DATA_DIR", cls.runtime_data_dir),
             runtime_output_dir=_read_path("AITC_RUNTIME_OUTPUT_DIR", cls.runtime_output_dir),
             prediction_data_dir=_read_path("AITC_PREDICTION_DATA_DIR", cls.prediction_data_dir),
+            exp_minute_log_enabled=_read_bool("AITC_EXP_MINUTE_LOG_ENABLED", cls.exp_minute_log_enabled),
             persist_runtime_data=_read_bool("AITC_RUNTIME_PERSIST", cls.persist_runtime_data),
             enable_config_sync=_read_bool("AITC_ENABLE_CONFIG_SYNC", mode_defaults["enable_config_sync"]),
             enable_prediction_scheduler=_read_bool("AITC_ENABLE_PREDICTION_SCHEDULER", mode_defaults["enable_prediction_scheduler"]),
