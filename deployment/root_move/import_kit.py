@@ -47,6 +47,9 @@ def _approval(helper, site):
         src = Path(row["path"])
         m.require(src.anchor == "/" and str(src) == row["path"] and ".." not in src.parts
                   and src.suffix == ".zip", "上传位置须为绝对物理文件路径")
+    if site.upgrade == m.RELEASE:
+        m.require({name: row["sha256"] for name, row in rows.items()} == m.RELEASE_SHA256,
+                  "旧版或新版 ZIP 与正式配对的独立核准摘要不一致")
     return rows
 
 

@@ -1,4 +1,4 @@
-"""仅由 verify_root_move.sh 在私有根内执行。固定历史源码、合成数据及实际离线安装，非正式包验收。"""
+"""仅由 verify_root_move.sh 在私有根内执行。区分历史源码、编译候选与双原件，均使用合成数据。"""
 from datetime import datetime, timedelta
 import fcntl
 import http.client
@@ -48,7 +48,10 @@ HTTP, TCP = 27811, 27812
 MATERIAL = HELPER.parent / "material"
 BASE = HELPER.parent / "TLSserver"
 SOURCE = Path("/home/user/Server_AITC/TLSserver")
-UPGRADE = m.FIX if Path("/root/build.tar").is_file() else m.NEXT
+ORIGINALS = Path("/root/originals")
+RELEASE_PAIR = EXPECTED_PAIR[1] == m.RELEASE
+assert ORIGINALS.exists() == RELEASE_PAIR and not (RELEASE_PAIR and Path("/root/build.tar").exists())
+UPGRADE = m.RELEASE if RELEASE_PAIR else m.FIX if Path("/root/build.tar").is_file() else m.NEXT
 OLD, FIRST, RESERVE, NEW = SOURCE / m.OLD, BASE / m.OLD, BASE / m.RESERVE, BASE / UPGRADE
 # 仅限 tmpfs，版本号是合成标识，commit 使用本次实测 SHA。
 DEV = BASE / "AITC-V3.0.9999.1"
@@ -77,28 +80,8 @@ def experience(count):
     return {"1700344": {"U": {"50": [0, 0, count, 0, 0, 0, 0, 0, 0, 0]}}}
 
 
-def setup():
-    assert not SOURCE.exists() and not BASE.exists()
-    if MODE == "direct":
-        assert UPGRADE == m.FIX and not (MATERIAL / m.NEXT).exists() and not Path("/root/development").exists()
-    manifest = {}
-    site = m.Site(SOURCE, BASE, MATERIAL, PYTHON, HTTP, TCP, UPGRADE)
-    receipt = site.rehearsal_identity(*EXPECTED_PAIR)
-    assert {p.name for p in MATERIAL.glob("AITC-V*")} == site.commits.keys()
-    wheels = sorted(Path("/opt/wheels").glob("*.whl"))
-    if UPGRADE == m.FIX:
-        rows = Path("/root/wheels.sha256").read_text().splitlines()
-        wheels = []
-        for row in rows:
-            digest, name = row.split()
-            assert name == Path(name).name and name.endswith(".whl")
-            wheel = Path("/opt/wheels") / name
-            assert not wheel.is_symlink() and m.digest(wheel) == digest
-            wheels.append(wheel)
-        assert len(set(wheels)) == len(wheels) > 0
-    for name, commit in site.commits.items():
-        version = MATERIAL / name
-        (version / ".env").write_text(f"""AITC_TCP_HOST=127.0.0.1
+def synthetic_env(version):
+    (version / ".env").write_text(f"""AITC_TCP_HOST=127.0.0.1
 AITC_HTTP_HOST=127.0.0.1
 AITC_DATA_ROOT=../shared
 AITC_EXPERIENCE_VERSIONS_DIR=../shared/experience_versions
@@ -113,6 +96,61 @@ AITC_PLAN_BRIDGE_ENABLED=0
 AITC_DECISION_INTERVAL_SECONDS=10
 AITC_RESULT_SEND_INTERVAL_SECONDS=2
 """)
+
+
+def original_pair(site):
+    """导入时验证完整原件。原始环境仅作一致性核对，绝不交给业务进程。"""
+    from root_move.cli import _settings
+
+    assert m.RELEASE_SHA256.keys() == site.commits.keys()
+    approvals = {name: dict(path=str(ORIGINALS / (name + ".zip")), sha256=sha)
+                 for name, sha in m.RELEASE_SHA256.items()}
+    assert {p.name for p in ORIGINALS.iterdir()} == {name + ".zip" for name in approvals}
+    MATERIAL.rmdir()  # shell 只交付两份未解包 ZIP，拒绝混入任何预置材料。
+    write(HELPER / "approval.json", approvals)
+    invoke(HELPER, PYTHON, "-I", "-B", "-S", HELPER / "root_move/import_kit.py")
+    assert m.Site.load(HELPER) == site
+    original = m.verify(site)
+    assert _settings(MATERIAL / m.OLD / ".env") == _settings(MATERIAL / UPGRADE / ".env"), "原件环境不一致"
+
+    # 保留导入结果，单独构造运行副本，不复制原始 .env、不改版本标识或离线依赖。
+    approved = HELPER.parent / "approved"
+    MATERIAL.rename(approved)
+    shutil.copytree(approved, MATERIAL, ignore=shutil.ignore_patterns(".env"))
+    files = read(approved / "manifest.json")
+    assert files == original
+    for name in site.commits:
+        version = MATERIAL / name
+        synthetic_env(version)
+        files[name] = {**original[name], ".env": m.digest(version / ".env")}
+    write(MATERIAL / "manifest.json", files)
+    assert m.verify(site) == files
+    # 此处只移除临时私有根内的敏感副本，宿主原件从未挂入；启动前仅留下合成环境。
+    for name in site.commits:
+        (approved / name / ".env").unlink()
+        (ORIGINALS / (name + ".zip")).unlink()
+    ORIGINALS.rmdir()
+    log("import", files=sum(map(len, files.values())), synthetic_zip=False, original_env_equal=True,
+        isolated_changes=[".env"], original_manifest=m.digest(approved / "manifest.json"))
+
+
+def synthetic_pair(site):
+    manifest = {}
+    assert {p.name for p in MATERIAL.glob("AITC-V*")} == site.commits.keys()
+    wheels = sorted(Path("/opt/wheels").glob("*.whl"))
+    if UPGRADE == m.FIX:
+        rows = Path("/root/wheels.sha256").read_text().splitlines()
+        wheels = []
+        for row in rows:
+            digest, name = row.split()
+            assert name == Path(name).name and name.endswith(".whl")
+            wheel = Path("/opt/wheels") / name
+            assert not wheel.is_symlink() and m.digest(wheel) == digest
+            wheels.append(wheel)
+        assert len(set(wheels)) == len(wheels) > 0
+    for name, commit in site.commits.items():
+        version = MATERIAL / name
+        synthetic_env(version)
         identity = dict(version=name.removeprefix("AITC-V"), commit=commit)
         if name == m.FIX:
             assert read(version / "release-info.json") == identity
@@ -126,8 +164,6 @@ AITC_RESULT_SEND_INTERVAL_SECONDS=2
             shutil.copyfile(wheel, folder / wheel.name)
         manifest[name] = m.inventory(version)
     write(MATERIAL / "manifest.json", manifest)
-    write(HELPER / "instance.json", dict(source=str(SOURCE), target=str(BASE), material=str(MATERIAL),
-                                         python=str(PYTHON), http=HTTP, tcp=TCP, upgrade=UPGRADE))
     # 只在隔离根内拼装两个不可发布的合成输入，模拟不可信的上传暂存区。
     fixture = Path("/root/source-fixture")
     MATERIAL.rename(fixture)
@@ -145,8 +181,23 @@ AITC_RESULT_SEND_INTERVAL_SECONDS=2
     invoke(HELPER, PYTHON, "-I", "-B", "-S", HELPER / "root_move/import_kit.py")
     imported = m.Site.load(HELPER)
     assert imported == site and m.verify(imported) == manifest
-    log("version_verified", mode=MODE, helper_commit=HELPER_SHA, synthetic=True, **receipt)
     log("import", files=sum(map(len, manifest.values())), synthetic_zip=True)
+
+
+def setup():
+    assert not SOURCE.exists() and not BASE.exists()
+    if MODE == "direct":
+        assert UPGRADE in m.REPAIRED and not (MATERIAL / m.NEXT).exists() and not Path("/root/development").exists()
+    site = m.Site(SOURCE, BASE, MATERIAL, PYTHON, HTTP, TCP, UPGRADE)
+    receipt = site.rehearsal_identity(*EXPECTED_PAIR)
+    write(HELPER / "instance.json", dict(source=str(SOURCE), target=str(BASE), material=str(MATERIAL),
+                                         python=str(PYTHON), http=HTTP, tcp=TCP, upgrade=UPGRADE))
+    if RELEASE_PAIR:
+        original_pair(site)
+    else:
+        synthetic_pair(site)
+    log("version_verified", mode=MODE, helper_commit=HELPER_SHA, synthetic=True,
+        synthetic_zip=not RELEASE_PAIR, **receipt)
     # 旧目录混合属主由 verify_deploy_permissions 单独核验。这里仅构造 0777 源，不修改迁入后的任何权限。
     origin = FIRST if MODE in ("blocked", "retry") else OLD
     shutil.copytree(MATERIAL / m.OLD, origin)
@@ -180,6 +231,8 @@ def invoke(folder, *args, rc=0):
     p = subprocess.run(args, cwd=folder, env=ENV, stdin=subprocess.DEVNULL, timeout=480,
                        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
     if p.returncode != rc:
+        if RELEASE_PAIR:
+            raise RuntimeError((folder.name, Path(args[0]).name, p.returncode))
         raise RuntimeError((Path(args[0]).name, p.returncode, p.stdout[-600:]))
     return p.stdout
 
@@ -284,29 +337,46 @@ def edit(road, seconds):
 
 
 def compiled(version, pid):
-    if version == NEW and UPGRADE == m.FIX:
-        ext, = (version / "app").glob("run_history*.so")
-        assert not (version / "app/run_history.py").exists()
-        assert m.digest(ext) == m.digest(MATERIAL / UPGRADE / ext.relative_to(version))
-        maps = Path(f"/proc/{pid}/maps").read_text().splitlines()
-        assert any("r-x" in row and row.endswith(" " + str(ext)) for row in maps)
-        modules = {}
-        if MODE == "direct":
-            for line in maps:
-                if "r-x" not in line:
-                    continue
-                path = Path(line.split()[-1])
-                if not path.is_relative_to(version) or path.suffix != ".so":
-                    continue
-                rel = path.relative_to(version)
-                if rel.parts[0] == ".venv":
-                    continue
-                assert m.digest(path) == m.digest(MATERIAL / UPGRADE / rel)
-                assert not path.with_name(path.name.split(".")[0] + ".py").exists()
-                modules[str(rel)] = m.digest(path)
-            assert any(name.startswith("app/config.") for name in modules)
-        log("mapped", pid=pid, sha256=m.digest(ext), business=m.FIX_COMMIT,
-            extensions=len(modules), inventory=data._canonical(modules))
+    """核实本次运行进程实际映射的模块。同版迁根、恢复及兼容副本均对照旧原件。"""
+    if version == DEV or not (RELEASE_PAIR or version == NEW and UPGRADE == m.FIX):
+        return
+    name = UPGRADE if version == NEW else m.OLD
+    origin = MATERIAL / name
+    marker = "run_history" if version == NEW else "config"
+    ext, = (version / "app").glob(marker + ".*so")
+    assert not (version / "app" / (marker + ".py")).exists()
+    release = read(version / "release-info.json")
+    assert release == read(origin / "release-info.json")
+    assert m.digest(version / "Server_AITC.py") == m.digest(origin / "Server_AITC.py")
+    assert m.digest(ext) == m.digest(origin / ext.relative_to(version))
+    maps = Path(f"/proc/{pid}/maps").read_text().splitlines()
+    assert any("r-x" in row and row.endswith(" " + str(ext)) for row in maps)
+    modules = {}
+    if MODE == "direct" or RELEASE_PAIR:
+        for line in maps:
+            fields = line.split(maxsplit=5)
+            if len(fields) != 6 or "r-x" not in fields[1]:
+                continue
+            path = Path(fields[5])
+            if not path.is_relative_to(version):
+                continue
+            rel = path.relative_to(version)
+            if rel.parts[0] == ".venv":
+                continue
+            assert not fields[5].endswith(" (deleted)")
+            if path.suffix != ".so":
+                continue
+            info = path.stat()
+            device = tuple(int(part, 16) for part in fields[3].split(":"))
+            assert (os.major(info.st_dev), os.minor(info.st_dev)) == device and info.st_ino == int(fields[4])
+            digest = m.digest(path)
+            assert path.resolve(strict=True) == path and digest == m.digest(origin / rel)
+            assert not path.with_name(path.name.split(".")[0] + ".py").exists()
+            modules[str(rel)] = digest
+        assert any(key.startswith("app/config.") for key in modules)
+        assert str(ext.relative_to(version)) in modules
+    log("mapped", pid=pid, version=version.name, marker=marker, sha256=m.digest(ext),
+        business=release["commit"], extensions=len(modules), inventory=data._canonical(modules))
 
 
 def direct_identity(version, pid, current):
@@ -352,11 +422,11 @@ def online(version, expected=None, start=False, experience_version=None):
     current = pair(version)
     if expected:
         assert current == expected
+    compiled(version, pid)
     if version in (NEW, DEV):
-        if version == NEW and UPGRADE == m.FIX:
+        if version == NEW and UPGRADE in m.REPAIRED:
             from root_move import cli as migration
             migration.check._runtime(Path(f"/proc/{pid}"), version, migration._settings(version / ".env"), (HTTP, TCP))
-            compiled(version, pid)
         active = read(ACTIVE)
         assert active["pid"] == pid and active["service_uid"] == 0
         assert active["release"] == read(version / "release-info.json")
@@ -461,7 +531,7 @@ def install_candidate():
 
 
 def rejected():
-    if MODE == "retry" and UPGRADE != m.FIX:
+    if MODE == "retry" and UPGRADE == m.NEXT:
         install_candidate()
         target = DEV
     else:
@@ -730,7 +800,7 @@ def rollback(version, rc=0):
     writer(None)
     script = Path("tools/config_upgrade.py")
     if MODE == "direct":
-        assert version == NEW and m.digest(version / script) == m.digest(MATERIAL / m.FIX / script)
+        assert version == NEW and m.digest(version / script) == m.digest(MATERIAL / UPGRADE / script)
     return invoke(version, ".venv/bin/python", "-I", "-B", script, "prepare-rollback", "--legacy", FIRST, rc=rc)
 
 
@@ -862,7 +932,14 @@ def upgrades(road):
         day = str(datetime.now(ZoneInfo("Asia/Shanghai")).date() - timedelta(days=offset))
         root = Path("/root") / day
         prepare(root, day)
-        assert m.digest(root / "demo/tools/daily_export.py") == m.digest(MATERIAL / UPGRADE / "tools/daily_export.py")
+        demo = root / "demo"
+        assert m.digest(demo / "tools/daily_export.py") == m.digest(MATERIAL / UPGRADE / "tools/daily_export.py")
+        if RELEASE_PAIR:
+            assert m.digest(root / "shared/export_daily.sh") == launcher
+            for module in ("app/config_store", "infra/send_evidence"):
+                ext, = demo.glob(module + ".*so")
+                assert not (demo / (module + ".py")).exists()
+                assert m.digest(ext) == m.digest(MATERIAL / UPGRADE / ext.relative_to(demo))
         args = ["--date", day] if offset == 2 else []
         result = json.loads(invoke(root, "/bin/bash", "shared/export_daily.sh", *args).splitlines()[0])
         assert result["day"] == day and result["deliverable"] and m.digest(Path(result["path"])) == result["sha256"]

@@ -15,6 +15,13 @@ NEXT = "AITC-V3.0.1228.1"
 # 与 helper 的提交分离。此编号只用于隔离验收，正式版本必须独立核准后精确登记。
 FIX = "AITC-V3.0.9999.71"
 FIX_COMMIT = "95a80f2437fff12f38555bb973714644193ff20d"
+# 正式原件使用独立双包绑定。核准来源不能由上传区或现场环境指定。
+RELEASE = "AITC-V3.0.1229.0"
+RELEASE_SHA256 = {
+    OLD: "34e7d77cad76034c1a76007ebf7f6c9158054294eafd3226cae9595b231f0c2a",
+    RELEASE: "e7477cf64228082964b9bd61b4fcfe89f620c93777fab0ff62d45e4413c8ed24",
+}
+REPAIRED = (FIX, RELEASE)
 _FIX_FILES = {
     "tools/deploy.sh": "00ea4e05f33cbf7cf0355d89c02309f40a7d5bc6a07981aa8462bbd0f38ff7db",
     "tools/deployment_guard.py": "fa5a9d64a7ea637c4b4198e04f5908921d7eb28986c9e3cbd55eea80a4ba9b74",
@@ -99,12 +106,17 @@ class Site:
 
     @property
     def commits(self):
-        return {OLD: COMMITS[OLD], self.upgrade: FIX_COMMIT if self.upgrade == FIX else COMMITS[NEXT]}
+        return {OLD: COMMITS[OLD], self.upgrade: FIX_COMMIT if self.upgrade in REPAIRED else COMMITS[NEXT]}
 
     def rehearsal_identity(self, legacy_commit, target, business_commit, build_sha256):
         """仅供隔离演练核对调用方期望，不能替代 verify 的原件、版本及脚本校验。"""
         require(target == self.upgrade and self.commits == {OLD: legacy_commit, target: business_commit},
                 "演练目标或业务提交与核准配对不符")
+        if self.upgrade == RELEASE:
+            require(build_sha256 == RELEASE_SHA256[RELEASE], "正式原件与该版核准摘要不符")
+            return dict(profile="release_pair", target=RELEASE, legacy_commit=legacy_commit,
+                        business_commit=business_commit, source="zip", zip_sha256=RELEASE_SHA256,
+                        build_sha256=None)
         compiled = self.upgrade == FIX
         if compiled:
             require(len(build_sha256) == 64 and all(c in "0123456789abcdef" for c in build_sha256),
@@ -117,7 +129,7 @@ class Site:
                     build_sha256=build_sha256 if compiled else None)
 
     def __post_init__(self):
-        require(self.upgrade in (NEXT, FIX), "未核准的目标版本")
+        require(self.upgrade in (NEXT, *REPAIRED), "未核准的目标版本")
         _disjoint([self.source, self.target, self.material, self.python])
         require(self.http != self.tcp and all(type(port) is int and 1 <= port <= 65535
                                              for port in (self.http, self.tcp)), "端口冲突或无效")
@@ -170,7 +182,7 @@ def verify(site):
                     "offline_wheels/requirements.txt"}
         if name == site.upgrade:
             required.update({"tools/deployment_guard.py", "tools/config_upgrade.py", "tools/export_daily.sh"})
-        if name == FIX:
+        if name in REPAIRED:
             # 业务版本不能靠改名或替换单个脚本冒充。扩展的完整性依赖独立核准 ZIP 摘要。
             require(all(files.get(k) == sha for k, sha in _FIX_FILES.items()), "权限修复脚本与核准提交不符")
             required.update({"tools/daily_export.py", "tools/daily_sources.py", "tools/daily_logs.py"})
