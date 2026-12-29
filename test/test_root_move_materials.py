@@ -30,6 +30,41 @@ class MaterialTests(TestCase):
         self.manifest = self.kit / "manifest.json"
         self.manifest.write_text(json.dumps(self.files))
 
+    def test_rehearsal_requires_explicit_candidate_and_exact_pair(self):
+        helper = self.kit.parent / "helper"
+        helper.mkdir()
+        args = vars(self.site).copy()
+        args.pop("upgrade")
+        path = helper / "instance.json"
+        path.write_text(json.dumps(args, default=str))
+        historical = m.Site.load(helper)
+        old, new = m.COMMITS[m.OLD], m.COMMITS[m.NEXT]
+        record = historical.rehearsal_identity(old, m.NEXT, new, "-")
+        self.assertEqual(record, dict(profile="historical_control", source="git_archive",
+                                      legacy_commit=old, target=m.NEXT, business_commit=new, build_sha256=None))
+        sha = "a" * 64
+        with self.assertRaisesRegex(ValueError, "配对"):
+            historical.rehearsal_identity(old, m.FIX, m.FIX_COMMIT, sha)
+        with self.assertRaisesRegex(ValueError, "历史对照"):
+            historical.rehearsal_identity(old, m.NEXT, new, sha)
+        path.write_text(json.dumps(dict(args, upgrade=m.FIX), default=str))
+        candidate = m.Site.load(helper)
+        self.assertEqual(candidate.rehearsal_identity(old, m.FIX, m.FIX_COMMIT, sha),
+                         dict(profile="compiled_candidate", source="build.tar", legacy_commit=old,
+                              target=m.FIX, business_commit=m.FIX_COMMIT, build_sha256=sha))
+        with self.assertRaisesRegex(ValueError, "摘要"):
+            candidate.rehearsal_identity(old, m.FIX, m.FIX_COMMIT, "-")
+        with self.assertRaisesRegex(ValueError, "配对"):
+            candidate.rehearsal_identity(old, m.FIX, new, sha)
+        with self.assertRaisesRegex(ValueError, "配对"):
+            candidate.rehearsal_identity(new, m.FIX, m.FIX_COMMIT, sha)
+        with self.assertRaisesRegex(ValueError, "清单"):
+            m.verify(candidate)
+        path.write_text(json.dumps(dict(args, upgrade="future"), default=str))
+        with self.assertRaisesRegex(ValueError, "未核准"):
+            m.Site.load(helper)
+        self.assertFalse(self.site.target.exists())
+
     def test_preflight_is_read_only_and_rejects_unverified_input(self):
         self.assertEqual(m.verify(self.site), self.files)
         entry = self.kit / m.OLD / "tools/start.sh"

@@ -95,11 +95,26 @@ class Site:
     python: Path
     http: int
     tcp: int
-    upgrade: str = NEXT
+    upgrade: str = NEXT  # 旧实例省略此项只对应 1228.1，禁止从材料目录猜测或自动升级。
 
     @property
     def commits(self):
         return {OLD: COMMITS[OLD], self.upgrade: FIX_COMMIT if self.upgrade == FIX else COMMITS[NEXT]}
+
+    def rehearsal_identity(self, legacy_commit, target, business_commit, build_sha256):
+        """仅供隔离演练核对调用方期望，不能替代 verify 的原件、版本及脚本校验。"""
+        require(target == self.upgrade and self.commits == {OLD: legacy_commit, target: business_commit},
+                "演练目标或业务提交与核准配对不符")
+        compiled = self.upgrade == FIX
+        if compiled:
+            require(len(build_sha256) == 64 and all(c in "0123456789abcdef" for c in build_sha256),
+                    "编译候选缺少 build.tar 摘要")
+        else:
+            require(build_sha256 == "-", "历史对照不得使用编译候选")
+        return dict(profile="compiled_candidate" if compiled else "historical_control",
+                    target=self.upgrade, legacy_commit=legacy_commit, business_commit=business_commit,
+                    source="build.tar" if compiled else "git_archive",
+                    build_sha256=build_sha256 if compiled else None)
 
     def __post_init__(self):
         require(self.upgrade in (NEXT, FIX), "未核准的目标版本")

@@ -2,7 +2,7 @@
 # 仅供受托开发机在 verify_control 同 SHA 核验后手动发起。禁止在现场运行。
 # 参数依次为模式、测试机无特权账号、独立 Python 3.11 目录、经核定的离线 wheel 目录。
 set -euo pipefail
-# 可选的两项只用于独立编译候选。目录内另需同次离线解析的 wheels.sha256。
+# 四参数仅为 1228.1 历史对照。编译候选须六参数，目录内另需同次离线解析的 wheels.sha256。
 [[ $# == 4 || $# == 6 ]] || { echo 'usage: verify_root_move.sh clean|full|blocked|retry|recovery LAB_USER PYTHON_DIR WHEEL_DIR [BUILD_TAR SHA256]' >&2; exit 2; }
 case "$1" in full|clean|blocked|retry|recovery) ;; *) exit 2 ;; esac
 [[ $2 =~ ^[a-z_][a-z0-9_-]*$ ]]
@@ -50,9 +50,9 @@ next=88449a9746c1bd576bece1da62aa377cc2571fe4
 g merge-base --is-ancestor "$old" "$next"
 g merge-base --is-ancestor "$next" "$sha"
 fix=$7 compiled=$8 digest=$9
-target=$next
+target=$next label=AITC-V3.0.1228.1
 if [[ $compiled != - ]]; then
-  target=$fix
+  target=$fix label=AITC-V3.0.9999.71
   [[ $(g rev-parse --verify "refs/aitc/verify/$fix") == "$fix" && $(g rev-parse "$fix^") == "$next" ]]
   dir=$(dirname "$compiled")
   [[ $(realpath -e "$dir") == "$dir" && $(stat -c %u:%g:%a "$dir") == 0:0:700 ]]
@@ -62,7 +62,7 @@ if [[ $compiled != - ]]; then
   [[ $(sha256sum "$compiled" | cut -d" " -f1) == "$digest" ]]
   sha256sum "$compiled" "$dir/wheels.sha256"
 fi
-echo "mode=$mode helper=$sha legacy=$old upgrade=$target"
+echo "mode=$mode helper=$sha legacy=$old upgrade=$target expected_target=$label"
 version() {
   local ref=$1 folder=$2 item
   local files=(Server_AITC.py Flow_predict.py Queue_predict.py Lambdas.py phase_check.py
@@ -86,7 +86,7 @@ version() {
 inputs() {
   version "$old" AITC-V3.0.1221.0
   if [[ $compiled == - ]]; then
-    version "$next" AITC-V3.0.1228.1
+    version "$target" "$label"
   else
     tar -cf - -C "$dir" build.tar wheels.sha256
   fi
@@ -104,7 +104,7 @@ inputs | systemd-run --quiet --wait --pipe --collect --uid="$account" \
   /usr/bin/unshare -Urmpfn --mount-proc /bin/bash -ec '
 set -euo pipefail
 umask 077
-uid=$1 gid=$2 mode=$3 sha=$4 digest=$5
+uid=$1 gid=$2 mode=$3 sha=$4 digest=$5 old=$6 label=$7 target=$8
 [[ $BASHPID == 1 && $EUID == 0 && $(xargs </proc/self/uid_map) == "0 $uid 1" ]]
 [[ $(xargs </proc/self/gid_map) == "0 $gid 1" && ! -e /srv/shared ]]
 [[ $(findmnt -n -o FSTYPE --mountpoint /tmp) == tmpfs ]]
@@ -145,7 +145,7 @@ tar -xif - --no-same-owner --no-same-permissions -C srv/aitc/material
 if [[ $digest != - ]]; then
   mv srv/aitc/material/{build.tar,wheels.sha256} root/
   [[ $(sha256sum root/build.tar | cut -d" " -f1) == "$digest" ]]
-  dest=srv/aitc/material/AITC-V3.0.9999.71
+  dest=srv/aitc/material/$label
   mkdir "$dest"
   tar -xf root/build.tar --no-same-owner --no-same-permissions -C "$dest"
 fi
@@ -157,8 +157,8 @@ if [[ $mode == full || ( $mode == retry && $digest == - ) ]]; then mv srv/aitc/m
 touch root/fixture/test/__init__.py
 rmdir srv/aitc/material/{deployment,test}
 exec /usr/sbin/chroot "$PWD" /usr/bin/env -i HOME=/root PATH=/opt/python/bin:/usr/sbin:/usr/bin:/sbin:/bin \
-  TZ=Asia/Shanghai LANG=C.UTF-8 /opt/python/bin/python3.11 -I -B -S -u /root/root_move_rehearsal.py "$uid" "$mode" "$sha"
-' verify "$uid" "$gid" "$mode" "$sha" "$digest"
+  TZ=Asia/Shanghai LANG=C.UTF-8 /opt/python/bin/python3.11 -I -B -S -u /root/root_move_rehearsal.py "$uid" "$mode" "$old" "$label" "$target" "$digest" "$sha"
+' verify "$uid" "$gid" "$mode" "$sha" "$digest" "$old" "$label" "$target"
 [[ $(g rev-parse --verify "refs/aitc/verify/$sha") == "$sha" ]]
 REMOTE
 verify_refs
