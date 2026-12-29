@@ -109,6 +109,9 @@ class LayoutCompatibilityTests(unittest.TestCase):
             ("backend", "agent.plan_backend", "PlanBackend", ("app", "core", "datahub", "runtime", "control", "safety")),
             ("agent", "agents.plan_cli", "main", ("app", "core", "datahub", "runtime", "control", "Lambdas", "safety",
                                                   "agents.observation_contract", "agents.ops_backend")),
+            ("session", "agent.local_session", "local_session", ("app", "runtime", "agents", "sqlite3",
+                                                                  "models", "agent.models", "datahub", "control",
+                                                                  "core", "safety", "mcp")),
             ("wire", "contracts.observation", "parameters", ("agent", "agents", "app", "datahub", "runtime")),
         ):
             with self.subTest(guard=role):

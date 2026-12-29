@@ -109,6 +109,12 @@ Core 和整包保留完整 DataHub 初始化及原来的安全校验。旧接口
 | 数据范围 | 本地只读诊断工具可按各自契约核对历史与发送记录 | 仅 `query_latest_plan` 和授权单口。读确认时的当前入仓结果，拒绝历史、其他工具与跨口。不能据此推断发送或信号机执行 |
 | 错误与结果 | 参数错 400，查询繁忙 429，未捕获异常 500。HTTP 200 还需查看业务状态 | 非法字段 400、跨口直查 403。桥不可用返回 503，不能降级成本机查询或零匹配。200 可表示待确认、补问、`no_match` 或已入仓 |
 
+整包的 [runtime.ops_session](../runtime/ops_session.py) 负责回环地址、私有目录和环境变量检查。它与本机试用工具共用 [agent.local_session](../agent/local_session.py) 的令牌校验和 SQLite 会话库检查。沿用同一令牌、归档路径和会话库可接续有效会话，换令牌或归档路径后原会话不可见。缺少 SQLite 时常驻服务仍可执行无会话直查。
+
+本机试用命令的 `--report-owner` 只按令牌和归档路径生成报告索引指纹，不打开会话库或导入交通服务。实际启动试用时才使用[只读 HTTP 入口](../runtime/local_queries.py)。变更该入口时，在编译副本中执行 `test.test_ops_memory_local`，覆盖实际启动、授权续问、拒绝写入和停止。仅导入模块无法发现运行时创建请求处理器的错误。
+
+整包面板通过 [agent.ops_monitor](../agent/ops_monitor.py) 按绑定身份读取结构化步骤和报告，保留旧 `agents.ops_monitor` 导入。报告索引只允许读取当前身份获授权的项目。独立单口安装清单不包含整包面板和本机令牌绑定。
+
 两个入口都要求唯一的有效 Content-Length，不接收 Transfer-Encoding，并在查询前拒绝重复键，包括嵌套确认参数及转义后同名的键。MCP 客户端对授权目录和工具返回的 JSON 文本执行同一检查，外层传输仍由 SDK 解析。旧配置代码沿用 `lib._local_json_store.unique_keys`。仅旧版独立 Agent 清单需要 `lib/__init__.py` 与 `lib/_local_json_store.py`，安装器继续兼容这对文件及原有收据。
 
 ## 隔离启动与检查

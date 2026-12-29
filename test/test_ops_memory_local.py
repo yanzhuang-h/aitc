@@ -47,6 +47,32 @@ class LocalMemoryTests(unittest.TestCase):
         finally:
             client.close()
 
+    def test_report_owner_does_not_start_local_services(self):
+        from hashlib import sha256
+        import subprocess
+        import sys
+
+        script = """
+import sys
+sys.path.insert(0, sys.argv.pop(1))
+from tools.ops_memory_local import main
+main()
+blocked = {"sqlite3", "runtime", "core", "app", "datahub", "agent.models", "agents", "models"}
+assert not blocked & sys.modules.keys(), blocked & sys.modules.keys()
+"""
+        root = Path(__file__).resolve().parents[1]
+        result = subprocess.run(
+            [sys.executable, "-I", "-B", "-c", script, str(root), "--report-owner",
+             "--archive", ".", "--db", str(self.db), "--ttl-seconds", "600"],
+            cwd=self.archive, capture_output=True, text=True, timeout=30,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        credential = sha256(("Bearer " + self.token).encode()).digest()
+        scope = sha256(credential + os.fsencode(self.archive.resolve())).hexdigest()
+        self.assertEqual(result.stdout.strip(), sha256(scope.encode()).hexdigest())
+        self.assertFalse(self.db.parent.exists())
+        self.assertEqual(list(self.archive.iterdir()), [])
+
     def test_invalid_settings_fail_closed(self):
         for invalid in ({"ttl_seconds": 0}, {"db": self.archive / "ops.db"},
                         {"archive": self.archive / "unknown"}):

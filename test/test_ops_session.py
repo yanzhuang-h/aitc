@@ -47,6 +47,44 @@ class DevSessionTests(unittest.TestCase):
         (self.archive / "2026-11-25_send.txt").write_text(json.dumps(send) + "\n")
         (self.archive / "server.log").write_text(json.dumps(decision) + "\n")
 
+    def test_local_binding_resumes_the_original_scope_and_store(self):
+        from contextlib import closing
+        from email.message import Message
+        from hashlib import sha256
+
+        from agent import local_session as local
+        from runtime import ops_session as host
+
+        self.assertIs(host.OpsMemory, local.OpsMemory)
+        self.assertIs(host._binding, local._binding)
+        self.assertIs(host.local_session, local.local_session)
+        headers = Message()
+        headers["Authorization"] = "Bearer " + self.token
+        credential = sha256(headers["Authorization"].encode()).digest()
+        scope = sha256(credential + os.fsencode(self.archive.resolve())).hexdigest()
+
+        # 先按原有作用域写一轮，再经两个入口依次接续，防止两端同时改错而测试仍通过。
+        record = {"tool": "query_round_send", "cross_id": "1700035"}
+        with closing(host.OpsMemory(self.db, ttl_seconds=3600)) as original:
+            with original.query(scope) as turn:
+                cid = turn.append(record)["conversation_id"]
+        memory, authorize = local.local_session(
+            archive=self.archive, db=self.db, ttl_seconds=3600, token_env="AITC_OPS_MEMORY_TOKEN",
+        )
+        with closing(memory):
+            self.assertEqual(authorize(headers), scope)
+            self.assertEqual(authorize.legacy_owner, scope)
+            with memory.query(authorize(headers), cid, 1) as turn:
+                self.assertEqual(turn.previous, record)
+                self.assertEqual(turn.append(record)["turn"], 2)
+
+        memory, authorize = host.dev_session("127.0.0.1")
+        with closing(memory):
+            with memory.query(authorize(headers), cid, 2) as turn:
+                self.assertEqual(turn.previous, record)
+            headers["Authorization"] = "Bearer " + self.token
+            self.assertIsNone(authorize(headers))
+
     def test_missing_sqlite_disables_only_the_optional_session(self):
         with patch.dict(sys.modules, {"sqlite3": None}):
             self.assertEqual(dev_session("127.0.0.1"), (None, None))
