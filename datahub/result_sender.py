@@ -25,6 +25,7 @@ class ResultSender:
         self.writer = writer
         self.logger = logger
         self.frame_allowed = frame_allowed
+        self.dispatch_current: Callable[[str, float], bool] | None = None
         self.select_frame = select_frame
 
     @property
@@ -46,6 +47,7 @@ class ResultSender:
         for _ in range(2):
             if source is None:
                 break
+            started_at = time.time()
             prepared, failure = self._prepare(source.frames[road], source.batch_id)
             state, current, live = source.review(
                 road, refresh=source is dispatch, rejected=failure is not None,
@@ -56,6 +58,8 @@ class ResultSender:
                     return None, failure, current
                 if frame_road(prepared[1]) != road:
                     return None, "frame_mismatch", current
+                if self.dispatch_current is not None and not self.dispatch_current(road, started_at):
+                    return None, "grant_or_slot_changed", current
                 return prepared, reason, current
             reason, source = state, live
         return None, reason, current

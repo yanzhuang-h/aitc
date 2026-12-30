@@ -216,6 +216,12 @@ class RoadAdmission:
                 raise ValueError("历史调度复核范围无效")
             self._prepare(self._publication(**record), restored_strict=frozenset(inherited))
 
+    def dispatch_current(self, road, started_at):
+        """发送复核可能等待仓锁。写出前只读当前授权代次与时槽，不再等待锁或访问配置。"""
+        now = time.time()
+        slot = TIME_SLOT_MINUTES * 60
+        return started_at // slot == now // slot and self.permits(road, now)
+
     def before_send(self, payload, batch_id):
         """序列化结束后再次核对活动批次。被移除的纯参考也没有复发资格。"""
         plan = payload.get("additional", {}).get("tlLogic", {})
