@@ -91,6 +91,7 @@ with TemporaryDirectory() as root:
     assert answer["replay"]["status"] == "unavailable" and answer["replay"]["needed"]
     assert "runtime.replay" not in sys.modules
     from runtime.replay import load_capture
+    assert "runtime.application" not in sys.modules
     sample = Path(root, "capture.jsonl")
     sample.write_text(json.dumps({"AITC_SYS_TS": 1764000000}), encoding="utf-8")
     records, _ = load_capture(sample, "tcp")

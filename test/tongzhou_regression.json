@@ -1,5 +1,5 @@
 {"schema": 1, "seed_sha256": "8c5f081d392b32ad6eea1e8a264f1d7a804590166f925be49f487a1cf3e3f9c0",
- "review": {"ids": ["CTL05","OPS04"], "reason": "只读目录直接装配 Core 诊断与数据查询，隔离试算和运维脚本。沿用 CTL05.46–47 及 53–57 核对新旧范围，补独立目录、经验命中和旧记录懒读取反例。", "base": "4e25b19e5efabf04359ab67c95f06dc98c2cb6fe"},
+ "review": {"ids": ["CTL05","OPS04"], "reason": "只读目录直接装配 Core 诊断与数据查询，隔离试算和运维脚本。沿用 CTL05.23、46–47 及 53–57 核对新旧范围，补独立目录、经验命中和旧记录懒读取反例。", "base": "4e25b19e5efabf04359ab67c95f06dc98c2cb6fe"},
  "scenarios": {
 
   "QA04": {

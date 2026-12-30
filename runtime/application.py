@@ -20,6 +20,7 @@ from phase_check import PeriodDispatchGuard, get_intersection_result_config, pha
 
 from app.config import RuntimeSettings
 from app.paths import LOGS_DIR, PROJECT_ROOT
+from app.core.tools import SingleIntersectionSignalTimingTool
 from lib.data_ANS.experience_reader import runtime_experience_path
 from control.policies import BaselineController
 from safety.service import ControlSafetyEngine
@@ -257,9 +258,6 @@ def _build_agents(settings, datahub, query_service, model_gateway, green_wave_se
 
 def create_application(logger=None, settings: RuntimeSettings | None = None, *, platform_bootstrap=None) -> AITCApplication:
     """装配完整运行应用：数据底座 → 决策管线 → Agent → 协议服务与调度。"""
-    # 解析历史采集文件也会导入 runtime 包。仅创建应用时才需要试算工具。
-    from app.core.tools import SingleIntersectionSignalTimingTool
-
     settings = (settings or RuntimeSettings.from_environment(optional_model=True)).validate_core()
     logging.getLogger("aitc.runtime").info("runtime_context %s", json.dumps({
         "package_directory": str(PROJECT_ROOT), "working_directory": os.getcwd(),
