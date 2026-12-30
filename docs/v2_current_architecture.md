@@ -63,7 +63,7 @@ LangGraph 仍是 LangChain 的运行依赖。总控已移除轮次诊断中手�
 | 提示词与证据查证技能 | [提示词](../agent/ops_prompts.md)、[Skill](../agent/skills/aitc-timing-evidence/SKILL.md) | 每份资源只有一份正文。历史指纹沿用 `agents/` 开头的逻辑键，不能据此拼装磁盘路径 |
 | 推理侧 | [0.6B 冒烟实现](../model/qwen/main.py)、[8B 服务描述与探针](../model/service.py) | `qwen.main`、`infra.model.qwen.main` 兼容旧入口及权重位置。[Model 安装范围](ops_install_modes.md#独立安装与回切)不含推理引擎或权重 |
 | 整包总控的本机会话与在线监控 | [令牌与归档绑定](../agent/local_session.py)、[在线监控](../agent/ops_monitor.py)、[报告读取](../agent/ops_reports.py)、[在线统计](../agent/ops_metrics.py) | [宿主入口](../runtime/ops_session.py) 保留启动检查和原日志名。`agents.ops_monitor`、`agents.ops_reports` 和 `agents.ops_metrics` 与新入口共用模块。在线统计沿用报告索引的授权范围，独立单口安装不包含这些入口 |
-| 离线评测与版本对照 | [评测执行器](../evaluation/ops_eval.py)、[统计](../evaluation/ops_metrics.py)、[跨版比较](../evaluation/core/compare_release_replays.py) | `python -m tools.ops_eval`、`python tools/compare_release_replays.py` 继续可用。实际日回放沿用 `tools/replay_day.py`，在线监控独立读取脱敏报告 |
+| 离线评测与版本对照 | [评测执行器](../evaluation/ops_eval.py)、[冻结题](../evaluation/eval_ops_agent.py)、[规划对照](../evaluation/eval_ops_planning.py)、[专家配对](../evaluation/ops_review_pairs.py)、[发送事实](../evaluation/ops_send_fact.py)、[统计](../evaluation/ops_metrics.py)、[跨版比较](../evaluation/core/compare_release_replays.py) | `python -m tools.ops_eval`、`python tools/compare_release_replays.py` 继续可用。评测内部直接导入同目录实现，旧命令保留。实际日回放沿用 `tools/replay_day.py`，在线监控独立读取脱敏报告 |
 | 编译与交付清单 | [deployment/release_layout.py](../deployment/release_layout.py) | `tools/release.py` 保留命令和版本流程。`tools/deploy.sh`、`tools/start.sh` 和 `tools/export_daily.sh` 调用位置不变，保留 `shared/export_daily.sh` |
 
 三服务隔离试点另见[独立进程与调用图](ops_install_modes.md#独立进程如何连接)。新增同类实现优先改表中的归属模块。保留旧入口时，模块别名指向同一实现，避免拆成两份缓存、用量上下文或熔断状态。退出兼容前先核实整包、独立安装、回放、脚本、并行分支和外部调用者全部迁移，确认历史回退不再依赖该入口，再单独评审移除。运行配置、日志及经验继续由各实例分别管理。

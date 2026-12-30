@@ -1,5 +1,5 @@
 {"schema": 1, "seed_sha256": "8c5f081d392b32ad6eea1e8a264f1d7a804590166f925be49f487a1cf3e3f9c0",
- "review": {"ids": ["CTL05","OPS04"], "reason": "只读目录直接装配 Core 诊断与数据查询，隔离试算和运维脚本。沿用 CTL05.46–47 及 53–57 核对新旧范围，补独立目录、经验命中和旧记录懒读取反例。", "base": "3569254e3ee5a1221e341a25fcc0a8ab0ea89a95"},
+ "review": {"ids": ["CTL05","OPS04"], "reason": "只读目录直接装配 Core 诊断与数据查询，隔离试算和运维脚本。沿用 CTL05.46–47 及 53–57 核对新旧范围，补独立目录、经验命中和旧记录懒读取反例。", "base": "4e25b19e5efabf04359ab67c95f06dc98c2cb6fe"},
  "scenarios": {
 
   "QA04": {
@@ -7,6 +7,7 @@
     "expected": "旧命令可运行，别名在两种加载顺序下共享同一模块。配置与资源定位不依赖工作目录，Agent 纯时间与提示词读取不加载控制和推理服务。",
     "counterexample": "先加载新名再加载旧名造成状态分裂，或切换工作目录后误用当前目录的配置、经验或提示词。",
     "required": {
+      "QA04.24": {"test": "test/test_evaluation_boundaries.py:EvaluationBoundaryTests.test_offline_drivers_without_command_wrappers", "kind": "synthetic"},
       "QA04.23": {"test": "test/test_ops_memory_local.py:LocalMemoryTests.test_authorized_followup_and_shutdown", "kind": "synthetic"},
       "QA04.22": {"test": "test/test_ops_memory_local.py:LocalMemoryTests.test_no_ingress_no_write_methods_no_implicit_model", "kind": "synthetic"},
       "QA04.21": {"test": "test/test_ops_session.py:DevSessionTests.test_local_binding_resumes_the_original_scope_and_store", "kind": "synthetic"},
@@ -26,7 +27,7 @@
       "QA04.06": {"test": "test/test_evaluation_cli.py:EvaluationCliTests.test_commands_without_running_cases", "kind": "synthetic", "count": 4, "subtests": {"ops_eval": 1, "eval_ops_agent": 1, "eval_ops_planning": 1, "ops_eval_ci": 1}},
       "QA04.07": {"test": "test/test_evaluation_cli.py:EvaluationCliTests.test_version_local_paths_and_old_bindings", "kind": "synthetic"},
       "QA04.05": {"test": "test/test_qwen_smoke.py:QwenSmokeTests.test_local_only_entries_and_import_orders", "kind": "synthetic", "count": 10, "subtests": {"old_script": 1, "old_module": 1, "new_module": 1, "old_first": 1, "new_first": 1, "new_script": 1, "current_script": 1, "current_module": 1, "current_first": 1, "bad_args": 1}},
-      "QA04.01": {"test": "test/test_module_name_compatibility.py:ModuleNameCompatibilityTests.test_both_import_orders_share_a_single_module", "kind": "synthetic", "count": 96, "subtests": {"old_first": 48, "new_first": 48}},
+      "QA04.01": {"test": "test/test_module_name_compatibility.py:ModuleNameCompatibilityTests.test_both_import_orders_share_a_single_module", "kind": "synthetic", "count": 104, "subtests": {"old_first": 52, "new_first": 52}},
       "QA04.02": {"test": "test/test_layout_compatibility.py:LayoutCompatibilityTests.test_public_module_commands", "kind": "synthetic", "count": 5, "subtests": {"plan_core": 1, "plan_cli": 1, "replay": 1, "capture": 1, "safety_audit": 1}},
       "QA04.03": {"test": "test/test_layout_compatibility.py:LayoutCompatibilityTests.test_core_paths_from_foreign_cwd", "kind": "synthetic", "count": 2, "subtests": {"baseline": 1, "shared": 1}},
       "QA04.04": {"test": "test/test_layout_compatibility.py:LayoutCompatibilityTests.test_agent_resources_without_control_or_inference", "kind": "synthetic"}
