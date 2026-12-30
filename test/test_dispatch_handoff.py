@@ -2,7 +2,7 @@
 import json
 import logging
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from datahub.result_sender import ResultSender
 from datahub.result_warehouse import ResultWarehouse
@@ -207,3 +207,33 @@ class BroadcastTests(unittest.TestCase):
                 self.server.broadcast_once()
                 self.assertEqual(self.a.writes, [("1300001", 24)])
                 self.assertEqual(self.b.writes, self.a.writes)
+
+    def test_deadline_crossed_after_guard_requires_live_selected_frame(self):
+        # 序列化后复核仍通过，等到仓内最后一次检查恰好到期。另一口已选有效同批基准。
+        for r in ("1700125", "1700035"):
+            permit = self.store.flow_permission(r, "A")
+            permit.update(mode="phase_service", valid_until=11, baseline_valid_until=20, baseline_greens=[43])
+        self.sender.select_frame = lambda row, batch: (
+            frame("1700035", 43) if plan(row)["id"] == "1700035" else row
+        )
+        with patch("datahub.result_warehouse.time") as clock:
+            clock.time.return_value = 10
+
+            def final(row, batch):
+                if plan(row)["id"] == "1700125":
+                    clock.time.return_value = 11
+                return True
+
+            self.sender.frame_allowed = final
+            with self.assertLogs(self.log, level="INFO") as events:
+                self.server.broadcast_once()
+            self.assertEqual(self.a.writes, [("1300001", 24), ("1700035", 43)])
+            self.assertEqual(self.b.writes, self.a.writes)
+            self.assertEqual(sum("reason=expired" in e for e in events.output), 2)
+            self.assertEqual(self.writer.write_send_result.call_args.args[0]["AITC_TIMING_SOURCE"],
+                             "phase_service_expired_baseline")
+            self.sender.frame_allowed = lambda *_: True
+            clock.time.return_value = 20
+            self.server.broadcast_once()
+            self.assertEqual(self.a.writes[2:], [("1300001", 24)])
+            self.assertEqual(self.b.writes, self.a.writes)

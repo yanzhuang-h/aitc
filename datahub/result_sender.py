@@ -47,7 +47,10 @@ class ResultSender:
             if source is None:
                 break
             prepared, failure = self._prepare(source.frames[road], source.batch_id)
-            state, current, live = source.review(road, refresh=source is dispatch, rejected=failure is not None)
+            state, current, live = source.review(
+                road, refresh=source is dispatch, rejected=failure is not None,
+                selected=prepared[1] if prepared else None,
+            )
             if live is source:
                 if failure:
                     return None, failure, current

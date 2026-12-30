@@ -8,7 +8,7 @@ from threading import Lock
 from typing import Any, Mapping, Sequence
 
 from app.core.models import DecisionResult
-from lib.platform_flow_coverage import missing_flow
+from lib.platform_flow_coverage import missing_flow, within_expiry
 from lib.platform_timetable import observed_phases_for_withdrawal
 
 
@@ -129,7 +129,7 @@ class BroadcastSnapshot:
                 self.frames[road] = None if road in self.frames else row
         self._next = None
 
-    def review(self, road, *, refresh, rejected=False):
+    def review(self, road, *, refresh, rejected=False, selected=None):
         """原子地区分原批撤权、换批和缺项。只给重验线索，不签发发送许可。"""
         store = self._store
         with store._lock:
@@ -142,7 +142,14 @@ class BroadcastSnapshot:
             if not isinstance(permit, dict) or not permit or permit.get("mode") == "withheld":
                 return "permission_missing", active, None
             if self._live is store._flow_permissions:
-                if rejected:
+                # 上一次准入检查后仍可能等待仓锁。此处只重算最终帧的期限，不执行外部 I/O。
+                if selected is not None:
+                    try:
+                        if not within_expiry(selected["additional"]["tlLogic"], permit, time.time()):
+                            return "expired", active, None
+                    except (KeyError, TypeError, ValueError):
+                        return "unknown_expiry", active, None
+                elif rejected:
                     until = permit.get("valid_until")
                     if isinstance(until, (float, int)) and time.time() >= until:
                         return "expired", active, None

@@ -164,3 +164,15 @@ def flow_dispatch_permission(program, config, observed_until, now, *, schedule=N
     if schedule:
         deadline = min(deadline, controller_period_end(schedule, now))
     return {**permission, "mode": "reference", "period": period, "valid_until": deadline}
+
+
+def within_expiry(plan, permission, now):
+    expiry = permission.get("valid_until")
+    if expiry is None or now < expiry:
+        return True
+    # select_flow_frame 已复核并可能换成同批原参考，微调到期不等于参考到期。
+    if permission.get("mode") not in ("phase_service", "configured"):
+        return False
+    greens = [p["duration"] for p in plan["phase"]]
+    limit = permission["baseline_valid_until"]
+    return greens == permission["baseline_greens"] and (limit is None or now < limit)

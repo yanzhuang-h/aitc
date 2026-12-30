@@ -440,6 +440,7 @@
     "counterexample": "慢客户端、日志盘故障、断连、同秒同方案不同批次。检查实际字节和连接关联，不能串批、双算或将写入当作设备执行。",
     "needs": {"CTL03.01": {"field": "同批平台接收与信号机执行反馈，独立于本机发送完成。"}},
     "required": {
+      "CTL03.15": {"test": "test/test_dispatch_handoff.py:BroadcastTests.test_deadline_crossed_after_guard_requires_live_selected_frame", "kind": "synthetic"},
       "CTL03.08": {"test": "test/test_dispatch_handoff.py:BroadcastTests.test_switch_before_first_or_second_connection", "kind": "synthetic", "subtests": {"first": 1, "second": 1}},
       "CTL03.09": {"test": "test/test_dispatch_handoff.py:BroadcastTests.test_same_batch_revocation_does_not_retry", "kind": "synthetic"},
       "CTL03.10": {"test": "test/test_dispatch_handoff.py:BroadcastTests.test_second_switch_exhausts_one_shared_refresh", "kind": "synthetic"},
