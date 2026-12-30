@@ -377,7 +377,10 @@ def create_application(logger=None, settings: RuntimeSettings | None = None, *, 
             task.registration_changed = admission.recheck
             if key == "controller_timetable":
                 task.platform_scope = admission.compilation_scope
-    prediction_scheduler = PredictionScheduler(flow_job=flow_predictor.daily_prediction_job, queue_job=queue_predictor.daily_queue_prediction, hour=settings.prediction_hour, minute=settings.prediction_minute, logger=logger)
+    prediction_scheduler = PredictionScheduler(
+        repository=prediction_repository, hour=settings.prediction_hour,
+        minute=settings.prediction_minute, logger=logger,
+    )
     experience_pool_scheduler = (
         ExperiencePoolScheduler(
             logger=logger, release_settings=settings.experience_release,
