@@ -40,7 +40,7 @@ flowchart TB
 ```
 
 - **总控编排**　[HTTP 宿主](../runtime/http_server.py)通过 [Harness](../agent/harness.py) 接收请求。自然语言先规划，在可信会话中确认后由 [OpsAgent](../agent/ops_agent.py) 按授权范围查证。显式只读请求和 [MCP 入口](../agents/mcp_server.py)沿用确定性调用。每次调查最多四项目标，模型出错时保留已取证结果。
-- **查证范围**　[轮次诊断](../core/queries/round_diagnosis.py)和学习记录共用[方向命中与逐口统计](../core/queries/learning.py)。查询只读取传入的证据，缺项保留未知。运维脚本仅对有采集记录且缺单口明细的旧报告按需补读候选文件。只问发送就查发送记录，查原因时按批次对照候选、入仓和发送。[学习证据](../datahub/learning_evidence.py)分开核对日任务、经验版本和单批使用情况。[会话追问](../agent/ops_conversation.py)可沿用查证条件，每次重新读取证据。
+- **查证范围**　[轮次诊断](../core/queries/round_diagnosis.py)和学习记录共用[方向命中与逐口统计](../core/queries/learning.py)。查询只读取传入的证据，缺项保留未知。运维脚本仅对有采集记录且缺单口明细的旧报告按需补读候选文件。已记录零样本时保留零。缺单口明细且无候选目录时保持未知，有完整候选目录但无该口时才按原统计记零。只问发送就查发送记录，查原因时按批次对照候选、入仓和发送。[学习证据](../datahub/learning_evidence.py)分开核对日任务、经验版本和单批使用情况。[会话追问](../agent/ops_conversation.py)可沿用查证条件，每次重新读取证据。
 - **正式配时**　[周期管线](../runtime/decision_pipeline.py)调用[固定策略](../control/policies/baseline.py)生成候选并协调，经[安全门](../safety/service.py)校验、格式化后入仓。[发送器](../datahub/result_sender.py)按发送许可选择报文。入仓、发送端写入和信号机执行需要分别取证。
 - **协调旁路**　[绿波旁路](../runtime/green_wave_shadow.py)在入仓后异步调用[策略调度](../control/dispatch/scheduler.py)。区域建议器需单独注入，默认未注册。[逐口复核](../safety/coordination.py)与[整组仲裁](../control/dispatch/coordination_shadow.py)只产出对照记录，不改写结果仓或发送许可。
 
@@ -55,7 +55,7 @@ LangGraph 仍是 LangChain 的运行依赖。总控已移除轮次诊断中手�
 | 要查什么 | 实现位置 | 调用与限制 |
 | --- | --- | --- |
 | 配时、协调、发送 | `runtime/`、`control/`、`lib/`、`datahub/`、`safety/` | 保留原装配和业务目录。周期任务无需等待模型、Agent 或 MCP |
-| 整包旧版数据查询 | [六项查询与回包](../core/queries/store.py)、[工具装配](../agents/tools.py) | 宿主注入同一个查询层，按原顺序读取近期运行、历史运行、最新结果、配置、配置池和经验池。整包 MCP 与旧版 Agent 共用 `register_local_reads`，按原顺序绑定 9 项诊断和 6 项查询。`--diagnostics-only` 限 9 项。试算仅在旧版 Agent 的非只读模式另行绑定，MCP 无需加载 `agents.tools`。独立单口入口不安装这六项 |
+| 整包旧版数据查询 | [六项查询与回包](../core/queries/store.py)、[工具装配](../agents/tools.py) | 宿主注入同一个查询层，按原顺序读取近期运行、历史运行、最新结果、配置、配置池和经验池。读取历史决策时先核实复算材料，缺项时保留历史证据。仅创建运行应用时加载试算工具。整包 MCP 与旧版 Agent 共用 `register_local_reads`，按原顺序绑定 9 项诊断和 6 项查询。`--diagnostics-only` 限 9 项。试算仅在旧版 Agent 的非只读模式另行绑定，MCP 无需加载 `agents.tools`。独立单口入口不安装这六项 |
 | 数据与试算 | [毫秒字段校验](../core/datahub/validation.py)、[同型日预测窗口](../core/datahub/prediction_windows.py)、[时基摘要](../core/runtime/input_diagnostics.py)、[单口试算适配](../core/signal_timing.py) | 原 `datahub.validation`、`datahub.prediction_windows`、`runtime.input_diagnostics`、`app.core.tools.signal_timing` 指向同一实现。试算不发布、不给 MCP 增加工具 |
 | 单口入仓结果 | [查询与授权](../core/queries/diagnostics.py)、[快照投影](../core/queries/plans.py)、[受限工厂](../core/mcp/plan_server.py)、[回环桥](../core/mcp/bridge.py) | `runtime.plan_core` 在当前 Core 内绑定 `app.http_server.query_service`。整包的 `agents.mcp_server` 仍保留原目录和受限模式 |
 | 跨服务契约 | [观测字段](../contracts/observation.py)、[ReadScope](../contracts/read_scope.py)、[工具回包](../contracts/tool_response.py) | 旧导入复用同一类型。来源、修订和授权范围由 Core 生成，契约不提供凭据或授权 |

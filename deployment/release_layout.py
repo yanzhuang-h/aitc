@@ -109,6 +109,7 @@ CRITICAL_IMPORTS = [
     "core.queries.observations",
     "core.queries.round_diagnosis",
     "core.queries.learning",
+    "datahub.learning_evidence",
     "core.queries.round_replay",
     "core.queries.green_wave_evidence",
     "agent.ops_backend",
