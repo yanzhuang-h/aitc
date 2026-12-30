@@ -16,7 +16,7 @@ from infra.logging import plan_fingerprint
 from infra.send_evidence import SendEvidence, sent_timestamp, socket_timestamp
 from . import green_wave_evidence
 from infra.evidence_trace import step
-from tools.check_online_learning import matched_experience_seconds
+from .learning import matched_experience_seconds
 
 EMPTY_TABLE = sha256(b"{}").hexdigest()
 

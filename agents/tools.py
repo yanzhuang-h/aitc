@@ -10,7 +10,7 @@ from contracts import read_scope
 from contracts.observation import FIELDS as FIELDS
 from agent.ops_backend import register_diagnostics
 from core.queries import diagnostics
-from core.queries.store import StoreQueries
+from core.queries.store import StoreQueries, register_local_reads
 
 if TYPE_CHECKING:
     from datahub import MemoryQueryLayer
@@ -21,47 +21,38 @@ class DataQueryTools(StoreQueries):
 
     ROUND_PARAMS = read_scope.ROUND_PARAMS
     ROUND_TOOLS = read_scope.ROUND_TOOLS
-    _TOOL_SCHEMAS = [
-        *StoreQueries.READ_SCHEMAS,
-        {
-            "name": "generate_single_intersection_signal_timing",
-            "action": "signal.timing.single",
-            "description": "调用既有 DQN_Select 算法生成单个路口的放行时间。",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "cross_id": {"type": "string", "description": "路口编号。"},
-                    "traffic_vector": {"type": "array", "description": "路口交通流向量。"},
-                    "queue_vector": {"type": "object", "description": "路口排队长度数据。"},
-                    "traffic_vector_duration2": {"type": "array", "description": "指定时间窗内的交通流向量。"},
-                    "flow_map": {"type": "object", "description": "路口流量时序数据。"},
-                    "queue_map": {"type": "object", "description": "路口排队时序数据。"},
-                    "stage_map": {"type": "object", "description": "路口相位阶段数据。"},
-                    "extend_map": {"type": "object", "description": "路口扩展数据。"},
-                    "overflow_map": {"type": "object", "description": "路口溢出预警数据。"},
-                    "radar_map": {"type": "object", "description": "路口雷达事件数据。"},
-                    "boyan_map": {"type": "object", "description": "路口博研数据。"},
-                    "flow_prediction": {"type": "object", "description": "当前流量预测数据。"},
-                    "queue_prediction": {"type": "object", "description": "当前排队预测数据。"},
-                },
-                "required": ["cross_id"],
+    _TIMING_SCHEMA = {
+        "name": "generate_single_intersection_signal_timing",
+        "action": "signal.timing.single",
+        "description": "调用既有 DQN_Select 算法生成单个路口的放行时间。",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "cross_id": {"type": "string", "description": "路口编号。"},
+                "traffic_vector": {"type": "array", "description": "路口交通流向量。"},
+                "queue_vector": {"type": "object", "description": "路口排队长度数据。"},
+                "traffic_vector_duration2": {"type": "array", "description": "指定时间窗内的交通流向量。"},
+                "flow_map": {"type": "object", "description": "路口流量时序数据。"},
+                "queue_map": {"type": "object", "description": "路口排队时序数据。"},
+                "stage_map": {"type": "object", "description": "路口相位阶段数据。"},
+                "extend_map": {"type": "object", "description": "路口扩展数据。"},
+                "overflow_map": {"type": "object", "description": "路口溢出预警数据。"},
+                "radar_map": {"type": "object", "description": "路口雷达事件数据。"},
+                "boyan_map": {"type": "object", "description": "路口博研数据。"},
+                "flow_prediction": {"type": "object", "description": "当前流量预测数据。"},
+                "queue_prediction": {"type": "object", "description": "当前排队预测数据。"},
             },
+            "required": ["cross_id"],
         },
-    ]
+    }
 
     def __init__(self, query_service: MemoryQueryLayer, signal_timing_tool: Any | None = None,
                  *, read_only: bool = False) -> None:
         super().__init__(query_service)
         self.signal_timing_tool = signal_timing_tool
-        self.registry = ToolRegistry()
-        self._register_tools(read_only)
-
-    def _register_tools(self, read_only: bool) -> None:
-        """只读实例使用正向清单，新增计算工具不能自动对模型开放。"""
-        self.register_diagnostics(self.registry, self.query_service)
-        for spec in self._TOOL_SCHEMAS:
-            if not read_only or spec["name"] in self.READ_QUERIES:
-                self.registry.register(**spec, handler=getattr(self, spec["name"]))
+        self.registry = register_local_reads(ToolRegistry(), self)
+        if not read_only:
+            self.registry.register(**self._TIMING_SCHEMA, handler=self.generate_single_intersection_signal_timing)
 
     def actions(self) -> dict[str, str]:
         """返回符号路由动作名到工具名的映射。"""

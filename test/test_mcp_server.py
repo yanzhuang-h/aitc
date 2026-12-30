@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import subprocess
 import sys
 import unittest
 from unittest.mock import patch
@@ -37,6 +38,41 @@ NOT_EXPOSED = [
 
 class TestBuildUnifiedRegistry(unittest.TestCase):
     """统一注册中心装配测试。"""
+
+    def test_stdio_catalogs_without_trial_assembly(self):
+        """新进程屏蔽试算装配，走两个真实 stdio 入口，仅替换阻塞读写循环。"""
+        probe = """
+import asyncio
+import sys
+from unittest.mock import patch
+sys.path.insert(0, sys.argv[1])
+sys.modules["agents.tools"] = None
+sys.modules["tools.check_online_learning"] = None
+from agents.mcp_server import build_unified_registry, main
+from contracts.read_scope import DIAGNOSTICS
+from mcp.server.mcpserver import MCPServer
+
+registry = build_unified_registry()
+assert len(registry) == 15 and len(DIAGNOSTICS) == 9
+servers = []
+with patch.object(MCPServer, "run", lambda server: servers.append(server)):
+    sys.argv = ["agents/mcp_server.py"]
+    main()
+    sys.argv.append("--diagnostics-only")
+    main()
+full, restricted = servers
+for server, allowed in ((full, set(registry.names())), (restricted, DIAGNOSTICS)):
+    tools = asyncio.run(server.list_tools())
+    expected = [s for s in registry.all_specs() if s.name in allowed]
+    assert [(t.name, t.description, t.input_schema) for t in tools] == [
+        (s.name, s.description, s.parameters) for s in expected
+    ]
+assert "generate_single_intersection_signal_timing" not in registry
+assert registry.invoke("query_latest_results", {"limit": 1})["status"] == "ok"
+"""
+        result = subprocess.run([PYTHON, "-I", "-B", "-c", probe, str(ROOT)],
+                                capture_output=True, text=True, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_registry_contains_all_tools(self) -> None:
         registry = build_unified_registry()

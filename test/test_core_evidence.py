@@ -24,7 +24,11 @@ if sys.argv[2] == 'server':
     from core.queries.diagnostics import authorized_diagnostics
     registry = authorized_diagnostics(object(), allowed_tools=DIAGNOSTICS)
     from core.queries import round_diagnosis, round_replay, green_wave_evidence
-    blocked = {'agent', 'agents', 'model', 'models', 'evaluation', 'mcp'}
+    from datahub import learning_evidence
+    from core.queries import learning
+    assert learning_evidence.matched_experience_seconds is round_diagnosis.matched_experience_seconds
+    assert learning_evidence.matched_experience_seconds is learning.matched_experience_seconds
+    blocked = {'agent', 'agents', 'model', 'models', 'evaluation', 'mcp', 'tools.check_online_learning'}
 else:
     from agent.ops_backend import register_diagnostics
     from infra.tool_registry import ToolRegistry
