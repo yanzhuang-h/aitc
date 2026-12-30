@@ -1,0 +1,97 @@
+"""逐口逐连接的广播换批反例。内存写出不代表平台收到。"""
+import json
+import logging
+import unittest
+from unittest.mock import Mock
+
+from datahub.result_sender import ResultSender
+from datahub.result_warehouse import ResultWarehouse
+from runtime.tcp_server import TcpRuntimeServer
+
+
+def frame(road, seconds):
+    return {"additional": {"tlLogic": {"id": road, "programID": "1", "phase": [{"duration": seconds}]}}}
+
+
+def plan(row):
+    return row["additional"]["tlLogic"]
+
+
+class Connection:
+    closed = False
+
+    def __init__(self):
+        self.writes = []
+
+    def sendall(self, data):
+        row = plan(json.loads(data))
+        self.writes.append((row["id"], row["phase"][0]["duration"]))
+
+    def close(self):
+        self.closed = True
+
+
+class BroadcastTests(unittest.TestCase):
+    def setUp(self):
+        self.store = ResultWarehouse()
+        self.a, self.b = Connection(), Connection()
+        self.writer = Mock()
+        self.log = logging.getLogger("test.broadcast")
+        self.sender = ResultSender(self.writer, self.log, select_frame=self.select, frame_allowed=self.allowed)
+        self.server = TcpRuntimeServer(host="", port=0, buffer_size=1, ingestor=None, result_warehouse=self.store,
+                                       result_sender=self.sender, send_interval=1)
+        self.server._clients = [self.a, self.b]
+        self.server._connection_ids = {self.a: "one", self.b: "two"}
+        self.publish("A", 30)
+        self.before = lambda road, batch: None
+
+    def publish(self, batch, seconds, *, permits=True):
+        self.store.replace([frame("1300001", 24), frame("1700125", seconds), frame("1700035", seconds)],
+                           batch_id=batch, flow_permissions={
+                               r: {"mode": "observed_flow", "checked_greens": [seconds], "valid_until": None}
+                               for r in ("1700125", "1700035")} if permits else {})
+
+    def select(self, row, batch):
+        self.before(plan(row)["id"], batch)
+        return row if self.allowed(row, batch) else None
+
+    def allowed(self, row, batch):
+        road = plan(row)["id"]
+        if road == "1300001":
+            return True
+        permit = self.store.flow_permission(road, batch)
+        return bool(permit and permit["checked_greens"] == [plan(row)["phase"][0]["duration"]])
+
+    def test_switch_before_first_or_second_connection(self):
+        for first in (True, False):
+            with self.subTest(guard="first" if first else "second"):
+                self.publish("A", 30)
+                self.a.writes.clear()
+                self.b.writes.clear()
+                self.writer.reset_mock()
+
+                def rotate(road, batch):
+                    if road == "1700125" and (first or len(self.a.writes) == 3):
+                        self.before = lambda *_: None
+                        self.publish("B", 52)
+
+                self.before = rotate
+                self.server.broadcast_once()
+                expected = [("1300001", 24), ("1700125", 52), ("1700035", 52)]
+                self.assertEqual(self.b.writes, expected)
+                self.assertEqual(self.a.writes, expected if first else [
+                    ("1300001", 24), ("1700125", 30), ("1700035", 30)])
+                records = [c.args[0] for c in self.writer.write_send_result.call_args_list]
+                self.assertEqual(len(records), 6)
+                self.assertEqual(len({r["AITC_BROADCAST_ID"] for r in records}), 1)
+                for row in records:
+                    value = plan(row)["phase"][0]["duration"]
+                    self.assertEqual(row["AITC_DECISION_BATCH_ID"], "B" if value == 52 else "A")
+                    self.assertNotIn("AITC_TIMING_SOURCE", row)
+
+    def test_same_batch_revocation_does_not_retry(self):
+        self.before = lambda *_: self.store.withdraw_platform({"1700125", "1700035"})
+        self.server.broadcast_once()
+        self.assertEqual(self.a.writes, [("1300001", 24)])
+        self.assertEqual(self.b.writes, self.a.writes)
+        self.assertEqual(self.writer.write_send_result.call_count, 2)
