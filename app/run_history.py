@@ -24,6 +24,11 @@ _run = None
 _experience = None
 
 
+def boot_id():
+    run = _run
+    return run["boot_id"] if run else None
+
+
 def _run_dir():
     return paths.DATA_ROOT / "server_logs" / _run["boot_id"]
 

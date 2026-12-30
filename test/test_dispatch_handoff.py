@@ -95,3 +95,115 @@ class BroadcastTests(unittest.TestCase):
         self.assertEqual(self.a.writes, [("1300001", 24)])
         self.assertEqual(self.b.writes, self.a.writes)
         self.assertEqual(self.writer.write_send_result.call_count, 2)
+
+    def test_second_switch_exhausts_one_shared_refresh(self):
+        calls = []
+
+        def rotate(road, batch):
+            if road == "1700125":
+                calls.append(batch)
+                self.publish({"A": "B", "B": "C"}[batch], 41)
+
+        self.before = rotate
+        with self.assertLogs(self.log, level="INFO") as events:
+            self.server.broadcast_once()
+        self.assertEqual(calls, ["A", "B"])
+        self.assertEqual(self.a.writes, [("1300001", 24)])
+        self.assertEqual(self.b.writes, self.a.writes)
+        self.assertEqual(sum("reason=refresh_limit" in e for e in events.output), 4)
+        self.before = lambda *_: None
+        self.server.broadcast_once()
+        self.assertEqual(self.b.writes[-2:], [("1700125", 41), ("1700035", 41)])
+
+    def test_ambiguous_missing_revoked_and_expired_fail_closed(self):
+        def rotate(road, batch):
+            if road != "1700125":
+                return
+            self.before = lambda *_: None
+            if mode == "withdrawn":
+                self.store.withdraw_platform({"1700125", "1700035"})
+            self.publish("A" if mode == "ambiguous_generation" else "B", 60,
+                         permits=mode != "replacement_unavailable")
+            if mode == "expired":
+                for r in ("1700125", "1700035"):
+                    self.store.flow_permission(r, "B")["valid_until"] = 1
+
+        self.sender.frame_allowed = lambda row, batch: batch != "B"
+        for mode in ("withdrawn", "ambiguous_generation", "replacement_unavailable", "expired"):
+            with self.subTest(guard=mode):
+                self.publish("A", 31)
+                self.before = rotate
+                self.a.writes.clear()
+                self.b.writes.clear()
+                with self.assertLogs(self.log, level="INFO") as events:
+                    self.server.broadcast_once()
+                self.assertEqual(self.a.writes, [("1300001", 24)])
+                self.assertEqual(self.b.writes, self.a.writes)
+                self.assertTrue(any("reason=" + mode in e for e in events.output))
+
+    def test_new_period_rejected_and_after_final_check_rotation(self):
+        checks = []
+
+        def at_write(row, batch):
+            road = plan(row)["id"]
+            checks.append((batch, road))
+            if road == "1700125" and batch == "A":
+                self.publish("B", 45)
+            return road != "1700035"
+
+        self.sender.frame_allowed = at_write
+        with self.assertLogs(self.log, level="INFO") as events:
+            self.server.broadcast_once()
+        self.assertEqual(self.a.writes, [("1300001", 24), ("1700125", 45)])
+        self.assertEqual(self.b.writes, self.a.writes)
+        self.assertEqual(checks.count(("B", "1700125")), 2)
+        self.assertEqual(checks.count(("B", "1700035")), 2)
+        lines = [e for e in events.output if "reason=batch_replaced" in e]
+        self.assertEqual(len(lines), 2)
+        for label in ("boot_id=", "batch_id=A", "broadcast_id=", "current_batch_id=B",
+                      "connection_id=one", "cross_id=1700125", "at_ms=", "status=socket_sent"):
+            self.assertIn(label, lines[0])
+
+    def test_slow_write_does_not_lock_or_splice_partial_frame(self):
+        import threading
+        attempts = []
+        initial = self.a.sendall
+
+        def slow(data):
+            attempts.append(data)
+            if len(attempts) == 1:
+                initial(data)
+                return
+            commit = threading.Thread(target=self.publish, args=("B", 55), daemon=True)
+            commit.start()
+            commit.join(2)
+            self.assertFalse(commit.is_alive())
+            raise BrokenPipeError("partial")
+
+        self.a.sendall = slow
+        with self.assertLogs(self.log, level="INFO") as events:
+            self.server.broadcast_once()
+        self.assertEqual(len(attempts), 2)
+        self.assertTrue(self.a.closed)
+        self.assertEqual(self.server._clients, [self.b])
+        self.assertEqual(self.b.writes, [("1300001", 24), ("1700125", 55), ("1700035", 55)])
+        self.assertEqual(self.writer.write_send_result.call_count, 4)
+        self.assertTrue(any("unknown_partial_write" in line for line in events.output))
+
+    def test_fresh_duplicate_or_unknown_batch_never_uses_old_approval(self):
+        for kind in ("duplicate", "unknown"):
+            with self.subTest(guard=kind):
+                def change(road, batch):
+                    if road == "1700125":
+                        self.before = lambda *_: None
+                        self.store.replace([frame(road, 44)] * (2 if kind == "duplicate" else 1),
+                                           batch_id="B" if kind == "duplicate" else None,
+                                           flow_permissions={road: {"mode": "observed_flow", "checked_greens": [44]}})
+
+                self.publish("A", 30)
+                self.before = change
+                self.a.writes.clear()
+                self.b.writes.clear()
+                self.server.broadcast_once()
+                self.assertEqual(self.a.writes, [("1300001", 24)])
+                self.assertEqual(self.b.writes, self.a.writes)

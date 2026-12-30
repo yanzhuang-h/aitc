@@ -1,5 +1,5 @@
 {"schema": 1, "seed_sha256": "8c5f081d392b32ad6eea1e8a264f1d7a804590166f925be49f487a1cf3e3f9c0",
- "review": {"ids": ["CTL05"], "reason": "六项旧版数据查询归入 Core 纯读取层。验证注入同源、只读目录与试算隔离、字段和次序不变、冲突编号及分页和整包发布范围。", "base": "75394fb90562a571872d7b451d74a48e05d058eb"},
+ "review": {"ids": ["CTL03"], "reason": "原批与换批双连接，验证仅重选完整新帧、许可失效与写出失败关闭，保留原回环与真实撤权。", "base": "2a1bcef11126107484a6b2e181e7d5babff2a5da"},
  "scenarios": {
 
   "QA04": {
@@ -440,6 +440,13 @@
     "counterexample": "慢客户端、日志盘故障、断连、同秒同方案不同批次。检查实际字节和连接关联，不能串批、双算或将写入当作设备执行。",
     "needs": {"CTL03.01": {"field": "同批平台接收与信号机执行反馈，独立于本机发送完成。"}},
     "required": {
+      "CTL03.08": {"test": "test/test_dispatch_handoff.py:BroadcastTests.test_switch_before_first_or_second_connection", "kind": "synthetic", "subtests": {"first": 1, "second": 1}},
+      "CTL03.09": {"test": "test/test_dispatch_handoff.py:BroadcastTests.test_same_batch_revocation_does_not_retry", "kind": "synthetic"},
+      "CTL03.10": {"test": "test/test_dispatch_handoff.py:BroadcastTests.test_second_switch_exhausts_one_shared_refresh", "kind": "synthetic"},
+      "CTL03.11": {"test": "test/test_dispatch_handoff.py:BroadcastTests.test_ambiguous_missing_revoked_and_expired_fail_closed", "kind": "synthetic", "subtests": {"withdrawn": 1, "ambiguous_generation": 1, "replacement_unavailable": 1, "expired": 1}},
+      "CTL03.12": {"test": "test/test_dispatch_handoff.py:BroadcastTests.test_new_period_rejected_and_after_final_check_rotation", "kind": "synthetic"},
+      "CTL03.13": {"test": "test/test_dispatch_handoff.py:BroadcastTests.test_slow_write_does_not_lock_or_splice_partial_frame", "kind": "synthetic"},
+      "CTL03.14": {"test": "test/test_dispatch_handoff.py:BroadcastTests.test_fresh_duplicate_or_unknown_batch_never_uses_old_approval", "kind": "synthetic", "subtests": {"duplicate": 1, "unknown": 1}},
       "CTL03.07": {"test": "test/test_exp_minute_log.py:ExpMinuteTests.test_exp_switch_preserves_coordination_safety_permissions_and_wire_bytes", "kind": "synthetic"},
       "CTL03.01": {"test": "test/test_result_sender.py:ResultSenderTest.test_slow_broadcast_rechecks_each_client_and_holds_expired_frame", "kind": "synthetic"},
       "CTL03.02": {"test": "test/test_result_sender.py:ResultSenderTest.test_guard_io_error_skips_only_unverified_frame", "kind": "synthetic"},

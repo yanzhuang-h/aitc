@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import time
 from threading import Lock
 from typing import Any, Mapping, Sequence
 
@@ -96,3 +97,64 @@ class ResultWarehouse:
                 if isinstance(logic, dict) and str(logic.get("id")) == road:
                     return [copy.deepcopy(row)], self._batch_id
             return [], self._batch_id
+
+    def broadcast_snapshot(self):
+        """只供本轮发送。撤权会从原许可字典删除，换批则换一个新字典。"""
+        with self._lock:
+            return BroadcastSnapshot(self)
+
+
+def frame_road(row):
+    additional = row.get("additional")
+    logic = additional.get("tlLogic") if isinstance(additional, Mapping) else None
+    if isinstance(logic, Mapping) and logic.get("id") is not None:
+        return str(logic["id"])
+    return None
+
+
+class BroadcastSnapshot:
+    """仓锁内取得一代帧及其许可归属。全广播至多合并一次后继快照。"""
+
+    def __init__(self, store):
+        self._store = store
+        self._live = store._flow_permissions
+        self.controlled = frozenset(self._live)
+        self.batch_id = store._batch_id
+        self.results = copy.deepcopy(store._results)
+        self.frames = {}
+        for row in self.results:
+            road = frame_road(row)
+            if road in self.controlled:
+                # 同一批同一口不得出现两份不同来源的帧，不能任取其一。
+                self.frames[road] = None if road in self.frames else row
+        self._next = None
+
+    def review(self, road, *, refresh, rejected=False):
+        """原子地区分原批撤权、换批和缺项。只给重验线索，不签发发送许可。"""
+        store = self._store
+        with store._lock:
+            active = store._batch_id
+            if not self.batch_id or not active or self.frames.get(road) is None:
+                return "unknown_snapshot", active, None
+            if road not in self._live:
+                return "withdrawn", active, None
+            permit = self._live[road]
+            if not isinstance(permit, dict) or not permit or permit.get("mode") == "withheld":
+                return "permission_missing", active, None
+            if self._live is store._flow_permissions:
+                if rejected:
+                    until = permit.get("valid_until")
+                    if isinstance(until, (float, int)) and time.time() >= until:
+                        return "expired", active, None
+                return "current", active, self
+            if self.batch_id == active:
+                return "ambiguous_generation", active, None
+            if not refresh:
+                return "refresh_limit", active, None
+            if self._next is None:
+                self._next = BroadcastSnapshot(store)
+            if self._next._live is not store._flow_permissions:
+                return "refresh_limit", active, None
+            if road not in self._next._live or self._next.frames.get(road) is None:
+                return "replacement_unavailable", active, None
+            return "batch_replaced", active, self._next

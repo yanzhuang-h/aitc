@@ -99,14 +99,20 @@ class TcpRuntimeServer(LoggingMixin):
         with self._clients_lock:
             clients = list(self._clients)   # 加锁快照名单，发送期间名单变化不影响本轮
             connection_ids = dict(self._connection_ids)
-        results, batch_id = self.result_warehouse.snapshot_with_batch()
+        options = {}
+        if (clients and getattr(self.result_sender, "supports_dispatch_snapshot", False) is True
+                and hasattr(type(self.result_warehouse), "broadcast_snapshot")):
+            dispatch = self.result_warehouse.broadcast_snapshot()
+            options["dispatch"] = dispatch
+            results, batch_id = dispatch.results, dispatch.batch_id
+        else:
+            results, batch_id = self.result_warehouse.snapshot_with_batch()
         if not results:
             return
 
         # ponytail: 逐个阻塞发送，单个慢客户端会拖住整轮广播；
         # 当前客户端为少量局域网信控平台，暂不设发送超时。
         # 旧发送器不支持连接元数据。不能在 TypeError 后重试，否则可能重复写入。
-        options = {}
         if getattr(self.result_sender, "supports_connection_ids", False) is True:
             options["connection_ids"] = connection_ids
         disconnected = self.result_sender.send_batch(clients, results, batch_id=batch_id, **options)
