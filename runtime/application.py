@@ -367,6 +367,7 @@ def create_application(logger=None, settings: RuntimeSettings | None = None, *, 
         if admission.active is not None:
             pipeline._current_cross_info()
     sender.frame_allowed = admission.before_send
+    sender.dispatch_current = admission.dispatch_current
     config_service.registration_changed = admission.recheck
     sender.select_frame = admission.select_with(sender.select_frame)
     sync = ConfigSyncManager()

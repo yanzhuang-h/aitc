@@ -16,6 +16,7 @@ from lib.data_ANS.experience_reader import load_json_cached
 from lib.fine_turn_reference import reference_signature
 from lib.floating_value import TIME_SLOT_MINUTES
 from lib.intersection_strategy import PLATFORM_PHASE_ROAD_IDS, platform_scope
+from lib.platform_flow_coverage import within_expiry
 from lib.platform_registration import build_registry, platform_detectors, RoadRegistry
 from lib.platform_timetable import match_timetable_slot, _road_periods
 from phase_check import get_intersection_result_config, verify_floating_frame
@@ -215,6 +216,12 @@ class RoadAdmission:
                 raise ValueError("历史调度复核范围无效")
             self._prepare(self._publication(**record), restored_strict=frozenset(inherited))
 
+    def dispatch_current(self, road, started_at):
+        """发送复核可能等待仓锁。写出前只读当前授权代次与时槽，不再等待锁或访问配置。"""
+        now = time.time()
+        slot = TIME_SLOT_MINUTES * 60
+        return started_at // slot == now // slot and self.permits(road, now)
+
     def before_send(self, payload, batch_id):
         """序列化结束后再次核对活动批次。被移除的纯参考也没有复发资格。"""
         plan = payload.get("additional", {}).get("tlLogic", {})
@@ -250,17 +257,7 @@ class RoadAdmission:
                 "平台浮动复核拒发 road=%s batch=%s reason=%s", road, batch_id, error)
             return False
 
-    @staticmethod
-    def _within_expiry(plan, permission, now):
-        expiry = permission.get("valid_until")
-        if expiry is None or now < expiry:
-            return True
-        # select_flow_frame 已复核并可能换成同批原参考，微调到期不等于参考到期。
-        if permission.get("mode") not in ("phase_service", "configured"):
-            return False
-        greens = [p["duration"] for p in plan["phase"]]
-        limit = permission["baseline_valid_until"]
-        return greens == permission["baseline_greens"] and (limit is None or now < limit)
+    _within_expiry = staticmethod(within_expiry)
 
     def commit_batch(self, results, permissions, batch_id, traces):
         # 锁顺序固定为授权提交 → 仓库；不在锁内请求远端或等待网络。

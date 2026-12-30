@@ -185,6 +185,35 @@ class PlatformFloatingGuardTests(TestCase):
                     raise AssertionError("scope activation failed")
         return manager
 
+    def test_grant_deadline_or_slot_crossed_while_waiting_for_snapshot(self):
+        for case, delay in (("expiry", 1), ("slot", 2), ("same", 0)):
+            with self.subTest(guard=case), patch("time.time", return_value=NOW) as clock:
+                plan, permit = self.decide()
+                store = ResultWarehouse()
+                manager = self.admission(store, False)
+                self.assertTrue(manager.publish(1, {ROAD}, expires_at=NOW + (1 if case == "expiry" else 60)))
+                with manager.activate():
+                    self.assertTrue(manager.permits(ROAD, NOW))
+                store.replace([{"additional": {"tlLogic": plan}}], batch_id="A", flow_permissions={ROAD: permit})
+                guard = manager.select_with(PeriodDispatchGuard(store.flow_permission).select_frame)
+                dispatch = store.broadcast_snapshot()
+                original = dispatch.review
+                sender = ResultSender(select_frame=guard, frame_allowed=manager.before_send)
+                sender.dispatch_current = manager.dispatch_current
+                sock = Mock()
+
+                def review(*args, **kwargs):
+                    result = original(*args, **kwargs)
+                    if kwargs.get("selected") is not None:
+                        self.assertEqual(result[0], "current")
+                        clock.return_value = NOW + delay
+                    return result
+
+                with patch.object(dispatch, "review", side_effect=review):
+                    sender.send_batch([sock], dispatch.results, batch_id="A", dispatch=dispatch)
+                self.assertEqual(clock.return_value, NOW + delay)
+                self.assertEqual(sock.sendall.call_count, int(case == "same"))
+
     def test_final_check_after_serialization_and_old_frame_retry(self):
         # 真实 ResultSender，仅替换 socket。改动发生在选帧后、网络发送之前。
         for published in (False, True):
