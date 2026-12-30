@@ -22,8 +22,8 @@ from models import ModelGateway
 from models.providers import MockProvider
 from models.schemas import ModelResponse
 from models.usage import model_label
-from tools import eval_ops_agent as frozen
-from tools import eval_ops_planning as planning
+from evaluation import eval_ops_agent as frozen
+from evaluation import eval_ops_planning as planning
 from evaluation import ops_investigations as extra
 from evaluation.ops_metrics import LABELS, METRICS, _markdown, compare, summarize
 from evaluation.ops_eval_catalog import LEGACY, SUITES, catalog, fingerprint

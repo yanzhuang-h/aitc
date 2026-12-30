@@ -70,7 +70,7 @@ export AITC_OPS_QWEN_TOKEN
 
 ~~~bash
 .venv/bin/python -m unittest test.test_ops_approval test.test_ops_planning test.test_ops_backend test.test_ops_membership_scope test.test_ops_session
-# 真实模型题组，用上述隧道与令牌。旧版复现见 tools/eval_ops_planning.py 开头。
+# 真实模型题组，用上述隧道与令牌。旧版复现见 evaluation/eval_ops_planning.py 开头。
 out=$(mktemp -d)
 for split in dev holdout transfer; do
   AITC_MODEL_API_KEY="$AITC_OPS_QWEN_TOKEN" .venv/bin/python -m tools.eval_ops_planning \

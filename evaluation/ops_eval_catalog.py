@@ -149,17 +149,17 @@ def fingerprint(suite):
     """覆盖实际输入、评分、稳定映射及归档生成逻辑，不掺入运行时间和当前提交。"""
     if suite not in SUITES:
         raise ValueError(f"未知评测套件 {suite}")
-    from tools.eval_ops_agent import install_inputs
+    from evaluation.eval_ops_agent import install_inputs
 
     rows = [row for (name, _), row in catalog().items() if name == suite]
     material = dict(cases=rows, fixtures=_read("fixtures.json"), install=getsource(install_inputs))
     if suite in LEGACY:
-        from tools.eval_ops_agent import STEPS, ScriptedProvider, make_agent
+        from evaluation.eval_ops_agent import STEPS, ScriptedProvider, make_agent
 
         material.update(history=_read("history.json"), scripts=STEPS, provider=getsource(ScriptedProvider),
                         setup=getsource(make_agent))
     else:
-        from tools.eval_ops_planning import prepare
+        from evaluation.eval_ops_planning import prepare
 
         material["prepare"] = getsource(prepare)
     return sha256(json.dumps(material, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
