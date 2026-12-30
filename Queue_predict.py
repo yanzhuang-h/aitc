@@ -1,7 +1,7 @@
 from datetime import datetime, timedelta
 import logging
 import Lambdas
-from datahub.prediction_repository import FilePredictionRepository
+from datahub.prediction_repository import FilePredictionRepository, daily_samples
 from datahub.prediction_windows import generate_target_windows, is_workday
 
 
@@ -32,36 +32,26 @@ def calculate_direction_averages(positions_list):
     return [round(sum(col)/len(col), 2) if col else 0.0 
             for col in zip(*positions_list)]
 
+
+def _append_queue(result, sample):
+    # 旧算法对 7 个位置做 zip 后逐记录取平均。保留每条的顺序，不按位置跨记录求均值。
+    for direction in result:
+        values = sample.get(direction, ())
+        result[direction].append(round(sum(values) / 7, 2) if len(values) == 7 else 0.0)
+
+
 def process_intersection_queue(filtered_data, iid):
-    """处理单个路口的排队数据"""
-    direction_data = {
-        'L': [[] for _ in range(7)],
-        'R': [[] for _ in range(7)],
-        'U': [[] for _ in range(7)],
-        'D': [[] for _ in range(7)]
-    }
-
+    result = {direction: [] for direction in "LRUD"}
     for entry in filtered_data:
-        queue_data = entry.get('queue_data', {}).get(iid)
-        if not queue_data:
-            continue
+        sample = entry.get("queue_data", {}).get(iid)
+        if sample:
+            _append_queue(result, sample)
+    return result
 
-        for direction in ['L', 'R', 'U', 'D']:
-            values = queue_data.get(direction, [0]*7)
-            if len(values) != 7:
-                values = [0]*7
 
-            for i in range(7):
-                direction_data[direction][i].append(values[i])
-
-    return {
-        dir: calculate_direction_averages(pos_list)
-        for dir, pos_list in direction_data.items()
-    }
-
-def generate_time_windows():
+def generate_time_windows(current_time=None):
     """生成当天预测时间窗口"""
-    now = datetime.now()
+    now = current_time or datetime.now()
     start = now.replace(hour=5, minute=0, second=0, microsecond=0)
     end = now.replace(hour=23, minute=50, second=0, microsecond=0)
     
@@ -77,29 +67,21 @@ def generate_time_windows():
     
     return windows
 
-def daily_queue_prediction(repository, current_time=None):
-    """每日预测任务（repository 由 PredictionStore 实现注入）。"""
+
+def daily_queue_prediction(repository, current_time=None, *, intersection_ids=None):
+    """以最终输出的大小为界，不缓存跨日原始排队记录。"""
     now = current_time or datetime.now()
     logger.info("开始生成排队预测文件")
-    
-    time_windows = generate_time_windows()
-    predictions = {}
-
-    for window_start, window_end in time_windows:
-        window_str = window_start.strftime("%Y-%m-%d-%H:%M")
-        is_workday_mode = is_workday(window_start)
-        required_days = 10 if is_workday_mode else 3
-        
-        # 获取历史数据
-        historical_windows = generate_target_windows(window_str, required_days, is_workday_mode)
-        filtered_data = read_queue_data(historical_windows, repository)
-        
-        # 计算所有路口数据
-        result = {}
-        for iid in INTERSECTION_IDS:
-            result[iid] = process_intersection_queue(filtered_data, iid)
-        
-        predictions[window_str] = result
+    roads = tuple(INTERSECTION_IDS if intersection_ids is None else intersection_ids)
+    predictions = {
+        start.strftime("%Y-%m-%d-%H:%M"): {road: {d: [] for d in "LRUD"} for road in roads}
+        for start, _ in generate_time_windows(now)
+    }
+    for key, record in daily_samples(repository, "queue_pre", predictions):
+        bucket = predictions[key]
+        for road, sample in record.get("queue_data", {}).items():
+            if road in bucket and sample:
+                _append_queue(bucket[road], sample)
 
     filepath = repository.save_daily_predictions("queue", now, predictions)
     logger.info("排队预测文件已生成: %s", filepath)

@@ -1,7 +1,7 @@
 from datetime import datetime, timedelta
 import logging
 import Lambdas
-from datahub.prediction_repository import FilePredictionRepository
+from datahub.prediction_repository import FilePredictionRepository, daily_samples
 from datahub.prediction_windows import generate_target_windows, is_workday
 
 
@@ -37,35 +37,42 @@ def calculate_positional_averages(durations_list):
         averages.append(round(avg, 2))
     return averages
 
-def calculate_intersection_data(filtered_data, intersection_id):
-    """提取并计算指定路口数据"""
-    durations1 = [[] for _ in range(4)]
-    durations2 = [[] for _ in range(4)]
-    
-    for entry in filtered_data:
-        flow_data = entry.get("flow_data", {})
-        intersection_data = flow_data.get(intersection_id)
-        if intersection_data:
-            # 处理flow_dur1
-            fd1 = intersection_data.get("flow_dur1", [0]*4)
-            fd1 = fd1 if len(fd1) == 4 else [0]*4
-            for i in range(4):
-                durations1[i].append(fd1[i])
-            
-            # 处理flow_dur2
-            fd2 = intersection_data.get("flow_dur2", [0]*4)
-            fd2 = fd2 if len(fd2) == 4 else [0]*4
-            for i in range(4):
-                durations2[i].append(fd2[i])
-    
-    return (
-        calculate_positional_averages(durations1),
-        calculate_positional_averages(durations2)
-    )
 
-def generate_time_windows(start_time_str, end_time_str):
+class _FlowAverage:
+    """只保留八个位置的和及该口有效记录数，按原记录顺序累计。"""
+
+    __slots__ = ("count", "first", "second")
+
+    def __init__(self):
+        self.count = 0
+        self.first = [0] * 4
+        self.second = [0] * 4
+
+    def add(self, sample):
+        self.count += 1
+        for name, totals in (("flow_dur1", self.first), ("flow_dur2", self.second)):
+            values = sample.get(name, ())
+            if len(values) == 4:
+                for i in range(4):
+                    totals[i] += values[i]
+
+    def result(self):
+        return tuple([round(total / self.count, 2) if self.count else 0.0 for total in totals]
+                     for totals in (self.first, self.second))
+
+
+def calculate_intersection_data(filtered_data, intersection_id):
+    average = _FlowAverage()
+    for record in filtered_data:
+        sample = record.get("flow_data", {}).get(intersection_id)
+        if sample:
+            average.add(sample)
+    return average.result()
+
+
+def generate_time_windows(start_time_str, end_time_str, current_time=None):
     """生成当天的所有时间窗口（含23:50特殊处理）"""
-    now = datetime.now()
+    now = current_time or datetime.now()
     try:
         start_time = datetime.strptime(f"{now:%Y-%m-%d}-{start_time_str}", "%Y-%m-%d-%H:%M")
         end_time = datetime.strptime(f"{now:%Y-%m-%d}-{end_time_str}", "%Y-%m-%d-%H:%M")
@@ -118,20 +125,32 @@ def get_intersection_pre_map_for_window(target_window, repository):
         "data": flow_pre_map
     }
 
-def daily_prediction_job(repository, current_time=None):
-    """每日预测任务入口（repository 由 PredictionStore 实现注入）。"""
+
+def daily_prediction_job(repository, current_time=None, *, intersection_ids=None):
+    """每日预测只扫描每个同型日一次，空窗仍输出全部注册路口的零值。"""
     now = current_time or datetime.now()
     logger.info("开始生成流量预测文件")
-    # 生成当天所有时间窗口
-    time_windows = generate_time_windows("05:00", "23:50")
-    # 存储所有预测结果
+    roads = tuple(Lambdas.intersection_list if intersection_ids is None else intersection_ids)
+    registered = set(roads)
+    windows = generate_time_windows("05:00", "23:50", now)
+    averages = {start.strftime("%Y-%m-%d-%H:%M"): {} for start, _ in windows}
+    for key, record in daily_samples(repository, "flow_pre", averages):
+        bucket = averages[key]
+        for road, sample in record.get("flow_data", {}).items():
+            if road in registered and sample:
+                if road not in bucket:
+                    bucket[road] = _FlowAverage()
+                bucket[road].add(sample)
+
     daily_predictions = {}
-    
-    # 遍历每个时间窗口
-    for window in time_windows:
-        result = get_intersection_pre_map_for_window(window, repository)
-        daily_predictions[result["timestamp"]] = result["data"]
-    
+    empty = _FlowAverage()
+    for key in list(averages):
+        bucket = averages.pop(key)
+        result = daily_predictions[key] = {}
+        for road in roads:
+            first, second = bucket.get(road, empty).result()
+            result[road] = {"avg_dur1": first, "avg_dur2": second}
+
     filepath = repository.save_daily_predictions("flow", now, daily_predictions)
     logger.info("流量预测文件已生成: %s", filepath)
 

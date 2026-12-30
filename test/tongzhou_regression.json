@@ -1,5 +1,5 @@
 {"schema": 1, "seed_sha256": "8c5f081d392b32ad6eea1e8a264f1d7a804590166f925be49f487a1cf3e3f9c0",
- "review": {"ids": ["CTL03", "CFG06"], "reason": "原批与换批双连接，验证仅重选完整新帧、许可失效与写出失败关闭，保留原回环与真实撤权。", "base": "2a1bcef11126107484a6b2e181e7d5babff2a5da"},
+ "review": {"ids": ["OPS05", "IN01"], "reason": "保留日历分窗、高峰样本及预测结构，新增流式扫描、原子发布和调度进程隔离验证。", "base": "26090fb6ccb19da99d63cde2fe11dc7b3cc89b4f"},
  "scenarios": {
 
   "QA04": {
@@ -744,6 +744,22 @@
       "OPS03.04": {"test": "test/test_day_batches.py:DayBatchTests.test_compare_separates_replay_permission_from_send_and_log_clock", "kind": "synthetic"},
       "OPS03.05": {"test": "test/test_day_worker.py:DayWorkerTests.test_warmup_same_timestamp_and_permission_are_batch_scoped", "kind": "synthetic"},
       "OPS03.06": {"test": "test/test_corridor_day.py:CorridorDayTests.test_legacy_and_package_use_the_same_passages_without_disclosing_identifiers", "kind": "synthetic"}
+    }
+  },
+  "OPS05": {
+    "title": "每日预测按日读取及调度隔离",
+    "expected": "同型日、原文件顺序与 114 窗结果保持一致，读取每个有效日文件一次。子进程异常不覆盖已发布结果。",
+    "counterexample": "缺档向前多取一天、23:59 漏样、排队方向转置、首日写入一半可见或旧任务停止后再发布。",
+    "needs": {"OPS05.06": {"history": "完整十个工作日的 FLOW 和 QUEUE 预测源及当期名单。", "field": "实际并发负载下的广播间隔、预测内存峰值及发布后读取时延。"}},
+    "required": {
+      "OPS05.01": {"test": "test/test_prediction_daily.py:DailyPredictionTests.test_workday_flow_windows", "kind": "synthetic"},
+      "OPS05.02": {"test": "test/test_prediction_daily.py:DailyPredictionTests.test_weekend_queue_windows", "kind": "synthetic"},
+      "OPS05.03": {"test": "test/test_prediction_daily.py:DailyPredictionTests.test_streaming_releases_completed_records", "kind": "synthetic"},
+      "OPS05.04": {"test": "test/test_prediction_daily.py:DailyPredictionTests.test_custom_history_and_replacement_permissions", "kind": "synthetic"},
+      "OPS05.05": {"test": "test/test_prediction_daily.py:DailyPredictionTests.test_partial_result_is_never_visible", "kind": "synthetic"},
+      "OPS05.06": {"test": "test/test_prediction_daily.py:DailyPredictionTests.test_file_worker_preserves_input_snapshot_and_prior_result_on_error", "kind": "synthetic"},
+      "OPS05.07": {"test": "test/test_prediction_daily.py:DailyPredictionTests.test_timeout_reaps_child_and_retains_output", "kind": "synthetic"},
+      "OPS05.08": {"test": "test/test_prediction_daily.py:DailyPredictionTests.test_stop_reaps_active_job_and_cancels_serial_waiter", "kind": "synthetic"}
     }
   },
   "OPS04": {
