@@ -364,3 +364,14 @@ class StoreQueries:
     @staticmethod
     def _error(message: str) -> dict[str, Any]:
         return ToolResponse.error(message).to_dict()
+
+
+def register_local_reads(registry, reader: StoreQueries):
+    """整包先绑定九项诊断，再按只读清单绑定同一查询源上的六项数据查询。"""
+    from .diagnostics import register_local_diagnostics
+
+    register_local_diagnostics(registry, reader.query_service)
+    for spec in StoreQueries.READ_SCHEMAS:
+        if spec["name"] in StoreQueries.READ_QUERIES:
+            registry.register(**spec, handler=getattr(reader, spec["name"]))
+    return registry

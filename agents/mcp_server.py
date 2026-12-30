@@ -37,7 +37,7 @@ if str(_PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(_PROJECT_ROOT))
 
 
-from app.core.tool_registry import ToolRegistry
+from infra.tool_registry import ToolRegistry
 from contracts.read_scope import DIAGNOSTICS
 
 if TYPE_CHECKING:
@@ -59,7 +59,7 @@ _TYPE_MAP: dict[str, type] = {
 
 def build_unified_registry(settings: RuntimeSettings | None = None) -> ToolRegistry:
     """保留旧客户端读取接口，独立启动时不装配控制策略。"""
-    from agents.tools import DataQueryTools
+    from core.queries.store import StoreQueries, register_local_reads
     from app.config import RuntimeSettings
     from datahub import (
         ConfigService,
@@ -88,7 +88,7 @@ def build_unified_registry(settings: RuntimeSettings | None = None) -> ToolRegis
         long_term_memory=repository,
         quality_monitor=quality_monitor,
     )
-    return DataQueryTools(query_service, read_only=True).registry
+    return register_local_reads(ToolRegistry(), StoreQueries(query_service))
 
 
 def _tool_callable(spec, registry: ToolRegistry, diagnostics: OpsAgent):
@@ -133,13 +133,13 @@ def create_mcp_server(registry: ToolRegistry | None = None, *, plan_scope_provid
 
     from agents.ops_agent import OpsAgent
     from agents.ops_routing import missing_fields
-    from agents.tools import DataQueryTools
+    from core.queries.store import StoreQueries
     from jsonschema import Draft202012Validator
     from mcp.server.mcpserver import MCPServer
     from mcp.server.mcpserver.exceptions import ToolError
 
     registry = registry if registry is not None else build_unified_registry()
-    if set(registry.names()) - DIAGNOSTICS - DataQueryTools.READ_QUERIES:
+    if set(registry.names()) - DIAGNOSTICS - StoreQueries.READ_QUERIES:
         raise ValueError("MCP 只允许已登记的只读工具")
     # SDK 从 Python 类型推断的签名缺少范围约束，直接发布并校验注册表契约。
     diagnostics = OpsAgent(registry=registry)
@@ -195,9 +195,9 @@ def main() -> None:
         level=logging.INFO,
         format="%(asctime)s %(name)s %(levelname)s %(message)s",
     )
-    from agents.tools import DataQueryTools
+    from core.queries.diagnostics import register_local_diagnostics
 
-    registry = DataQueryTools.register_diagnostics(ToolRegistry()) if "--diagnostics-only" in sys.argv else None
+    registry = register_local_diagnostics(ToolRegistry()) if "--diagnostics-only" in sys.argv else None
     create_mcp_server(registry).run()
 
 

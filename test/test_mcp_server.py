@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import subprocess
 import sys
 import unittest
 from unittest.mock import patch
@@ -16,10 +17,15 @@ from agents.mcp_server import build_unified_registry, create_mcp_server
 
 #: MCP 默认保留已有查询，不注册配时生成或控制策略。
 EXPECTED_TOOLS = [
-    "query_latest_report","query_latest_plan","query_latest_send","query_flow_passages","query_flow_membership", "query_learning_evidence",
-    "diagnose_round",
-    "query_round_send",
+    "query_latest_report",
+    "query_latest_plan",
+    "query_latest_send",
+    "query_flow_passages",
+    "query_learning_evidence",
+    "query_flow_membership",
     "query_round_green_wave",
+    "query_round_send",
+    "diagnose_round",
     "query_recent_runtime_data",
     "query_runtime_history",
     "query_latest_results",
@@ -38,12 +44,67 @@ NOT_EXPOSED = [
 class TestBuildUnifiedRegistry(unittest.TestCase):
     """统一注册中心装配测试。"""
 
+    def test_stdio_catalogs_without_trial_assembly(self):
+        """新进程屏蔽试算装配，走两个真实 stdio 入口，仅替换阻塞读写循环。"""
+        probe = """
+import asyncio
+import sys
+from unittest.mock import patch
+sys.path.insert(0, sys.argv[1])
+for module in ("agents.tools", "app.core.tools.signal_timing", "core.signal_timing", "tools"):
+    sys.modules[module] = None
+from agents.mcp_server import build_unified_registry, main
+from contracts.read_scope import DIAGNOSTICS
+from mcp.server.mcpserver import MCPServer
+
+registry = build_unified_registry()
+assert len(registry) == 15 and len(DIAGNOSTICS) == 9
+servers = []
+with patch.object(MCPServer, "run", lambda server: servers.append(server)):
+    sys.argv = ["agents/mcp_server.py"]
+    main()
+    sys.argv.append("--diagnostics-only")
+    main()
+full, restricted = servers
+for server, allowed in ((full, set(registry.names())), (restricted, DIAGNOSTICS)):
+    tools = asyncio.run(server.list_tools())
+    expected = [s for s in registry.all_specs() if s.name in allowed]
+    assert [(t.name, t.description, t.input_schema) for t in tools] == [
+        (s.name, s.description, s.parameters) for s in expected
+    ]
+assert "generate_single_intersection_signal_timing" not in registry
+assert registry.invoke("query_latest_results", {"limit": 1})["status"] == "ok"
+
+# 命中决策会走延迟导入。缺少复算材料时，应当保留历史记录和明确的缺项。
+import json, os
+from pathlib import Path
+from tempfile import TemporaryDirectory
+with TemporaryDirectory() as root:
+    os.environ["AITC_DIAGNOSTIC_LOG_DIR"] = root
+    args = dict(cross_id="1700035", date="2026-11-25")
+    row = dict(event="aitc.decision", intersection_id=args["cross_id"], batch_id="one",
+               input_timestamp="2026-11-25T08:00:00+08:00", status="withheld")
+    Path(root, "server.log").write_text(json.dumps(row), encoding="utf-8")
+    assert registry.invoke("query_learning_evidence", args)["data"]["status"] == "missing"
+    answer = registry.invoke("diagnose_round", dict(args, time="08:00"))["data"]
+    assert answer["status"] == "located" and answer["batch_id"] == "one"
+    assert answer["replay"]["status"] == "unavailable" and answer["replay"]["needed"]
+    assert "runtime.replay" not in sys.modules
+    from runtime.replay import load_capture
+    assert "runtime.application" not in sys.modules
+    sample = Path(root, "capture.jsonl")
+    sample.write_text(json.dumps({"AITC_SYS_TS": 1764000000}), encoding="utf-8")
+    records, _ = load_capture(sample, "tcp")
+    assert len(records) == 1 and records[0].timestamp_basis == "AITC_SYS_TS"
+"""
+        result = subprocess.run([PYTHON, "-I", "-B", "-c", probe, str(ROOT)],
+                                capture_output=True, text=True, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_registry_contains_all_tools(self) -> None:
         registry = build_unified_registry()
         names = registry.names()
-        for expected in EXPECTED_TOOLS:
-            self.assertIn(expected, names)
-        self.assertEqual(len(names), len(EXPECTED_TOOLS))
+        self.assertEqual(names, EXPECTED_TOOLS)
 
     def test_read_tools_ignore_invalid_model_settings_but_not_invalid_core_settings(self):
         with patch.dict("os.environ", {"AITC_LLM_TIMEOUT_SECONDS": "bad"}):
@@ -51,6 +112,31 @@ class TestBuildUnifiedRegistry(unittest.TestCase):
             with patch.dict("os.environ", {"AITC_TCP_PORT": "0"}):
                 with self.assertRaisesRegex(ValueError, "tcp_port"):
                     build_unified_registry()
+
+    def test_read_actions_and_legacy_trial_are_distinct(self):
+        from agents.tools import DataQueryTools
+        from core.queries.diagnostics import authorized_diagnostics
+
+        trial = "generate_single_intersection_signal_timing"
+        actions = {"runtime.recent": "query_recent_runtime_data", "runtime.history": "query_runtime_history",
+                   "results.latest": "query_latest_results", "config.get": "query_config"}
+        registry = build_unified_registry()
+        queries = object()
+        readonly = DataQueryTools(queries, read_only=True)
+        legacy = DataQueryTools(queries)
+        self.assertEqual(registry.actions(), actions)
+        self.assertEqual(readonly.actions(), actions)
+        self.assertEqual(legacy.actions(), {**actions, "signal.timing.single": trial})
+        self.assertEqual(readonly.tool_schemas(), registry.tool_schemas())
+        self.assertEqual(legacy.tool_schemas()[:-1], registry.tool_schemas())
+        self.assertEqual(legacy.registry.names(), [*EXPECTED_TOOLS, trial])
+        with self.assertRaises(ValueError):
+            create_mcp_server(legacy.registry)
+        with self.assertRaises(ValueError):
+            create_mcp_server(registry, plan_scope_provider=lambda: None)
+        generated = authorized_diagnostics(queries, allowed_tools={"query_latest_plan"})
+        plan = create_mcp_server(generated, plan_scope_provider=lambda: None)
+        self.assertEqual([t.name for t in asyncio.run(plan.list_tools())], ["query_latest_plan"])
 
     def test_mixed_registry_rejected_before_publication(self):
         registry = build_unified_registry()
@@ -88,7 +174,7 @@ class TestMcpServerOverStdio(unittest.TestCase):
             )
             async with Client(params) as client:
                 tools = await client.list_tools()
-                self.assertCountEqual([tool.name for tool in tools.tools], EXPECTED_TOOLS)
+                self.assertEqual([tool.name for tool in tools.tools], EXPECTED_TOOLS)
                 for name in NOT_EXPOSED:
                     denied = await client.call_tool(name, {})
                     self.assertTrue(denied.is_error, name)

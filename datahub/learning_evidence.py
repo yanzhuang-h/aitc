@@ -14,7 +14,7 @@ from datahub.archive_index import CONTROL_MARKER, DECISION_MARKER, evidence_line
 from lib.data_ANS.experience_release import _canonical_hash
 from lib.data_ANS.phase_definitions import PHASE_DIRECTION_MAP
 from contracts.evidence_time import local_stamp as _stamp
-from tools.check_online_learning import _daily_roads, _LEARNING_LABELS, matched_experience_seconds
+from core.queries.learning import LEARNING_LABELS as _LEARNING_LABELS, daily_roads, matched_experience_seconds
 
 
 _REVIEW = re.compile(r"[A-Za-z0-9_-][A-Za-z0-9_.-]{0,127}")
@@ -217,7 +217,7 @@ def _daily(out, report):
     if any(not _ROAD.fullmatch(r) for r in rebuild):
         raise ValueError("路口编号无效")
     pool = report.get("pool_summary", {}).get("days", {}).get(day, {})
-    item = _daily_roads(report, [road])[road] if road else {}
+    item = daily_roads(report, [road])[road] if road else {}
     status = report.get("status")
     if status not in _RUNS:
         out["missing"].append("可识别的日任务状态")

@@ -21,6 +21,7 @@ if __name__ == "__main__" and not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from contracts.evidence_time import BJ as _LOCAL_ZONE, parse_time as _time
+from core.queries.learning import LEARNING_LABELS as _LEARNING_LABELS, daily_roads, matched_experience_seconds
 
 
 def _load_shadow_summary(directory):
@@ -84,20 +85,6 @@ def _in_window(value, start, end):
     return stamp if start <= stamp < end else None
 
 
-def matched_experience_seconds(decisions):
-    """方向阈值命中。冷启动和超容量分支也可能填入正秒数。"""
-    if not isinstance(decisions, dict):
-        return {}
-    return {
-        direction: row["table_green_time"] for direction, row in decisions.items()
-        if direction in ("L", "R", "U", "D", "LTL", "RTL", "UTL", "DTL")
-        and isinstance(row, dict) and row.get("status") == "matched_capacity_threshold"
-        and type(row.get("requested_flow")) is int and row["requested_flow"] > 0
-        and type(row.get("table_green_time")) is int and row["table_green_time"] > 0
-        and not row.get("fallback_source")
-    }
-
-
 def _changed_experience_targets(candidate, current, previous):
     # 与 flow_allocator_shadow 传给分配器的条件一致。这里只能证明候选命中。
     if (candidate.get("status") != "ok" or candidate.get("quality_passed") is not True
@@ -125,48 +112,23 @@ def _daily_paths(day, runtime, log_dir, *, copied):
     return paths
 
 
-_LEARNING_LABELS = {
-    "invalid_queue": "排队记录异常，暂缓采样",
-    "missing_lane_mapping": "缺车道映射", "no_eligible_lanes": "无可学习的受控车道",
-    "missing_detector": "缺检测器映射", "no_stable_windows": "无稳定周期窗口",
-    "no_usable_flow": "无有效过车记录", "no_observations": "无方向观测", "no_qualified_samples": "观测未产生达标样本",
-    "qualified": "有达标样本", "rebuild_required": "需按日期重建",
-}
-
-
 def _known(value):
     return value if value is not None else "未知"
 
 
 def _daily_roads(report, roads, candidate_path=None):
-    """优先用当日单口记录。旧报告只有在能查到候选明细时才统计样本。"""
+    """仅命令行兼容旧报告。已有单口记录时不以候选文件补齐或覆盖。"""
+    result = daily_roads(report, roads)
     coverage = report.get("learning_coverage", {})
-    collected = report.get("pool_collection_road_ids", report.get("target_road_ids"))
-    covered = set(collected or ()) | coverage.keys()
-    legacy = covered.intersection(roads) - coverage.keys()
-    candidates = _read_json(candidate_path).get("roads") if candidate_path and legacy else None
-    result = {}
-    for road in roads:
-        item = coverage.get(road, {})
-        status = item.get("status")
-        count = item.get("candidate_count")
-        if candidates is not None and road in legacy:
-            count = sum(len(samples) for times in candidates.get(road, {}).get("directions", {}).values()
-                        for samples in times.values())
-        result[road] = {
-            "covered": road in covered if collected is not None or road in coverage else None,
-            "missing_cross": road in report.get("missing_crosses", []),
-            "requires_chronological_rebuild": (
-                status == "rebuild_required" or road in report.get("rebuild_required_roads", [])
-            ),
-            "learning_status": status,
-            "stable_windows": item.get("stable_windows"),
-            "observations": item.get("observations"),
-            "accepted_flow": item.get("accepted_flow"),
-            "invalid_lane": item.get("invalid_lane"),
-            "missing_lane_directions": item.get("missing_lane_directions"),
-            "qualified_samples": count,
-        }
+    legacy = [road for road, row in result.items() if row["covered"] and road not in coverage]
+    if candidate_path and legacy:
+        candidates = _read_json(candidate_path).get("roads")
+        if candidates is not None:
+            for road in legacy:
+                directions = candidates.get(road, {}).get("directions", {})
+                result[road]["qualified_samples"] = sum(
+                    len(samples) for times in directions.values() for samples in times.values()
+                )
     return result
 
 

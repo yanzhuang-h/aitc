@@ -16,7 +16,7 @@ from infra.logging import plan_fingerprint
 from infra.send_evidence import SendEvidence, sent_timestamp, socket_timestamp
 from . import green_wave_evidence
 from infra.evidence_trace import step
-from tools.check_online_learning import matched_experience_seconds
+from .learning import matched_experience_seconds
 
 EMPTY_TABLE = sha256(b"{}").hexdigest()
 
@@ -375,13 +375,6 @@ def _raw_replay(q, choice, files):
     """调用回放解析器和当前版本的纯单口计算，限定为已知空经验冷启动场景。"""
     if verified_day(day=q["date"]):
         return {"status": "unavailable", "needed": ["日包内只核对历史记录，候选复算须使用隔离回放入口"]}
-    from runtime.replay import load_capture
-    from datahub.cache_processor import aggregate_flow, process_extend_data
-    from lib.data_ANS import flow_time_allocator
-    from Lambdas import flow_map_single_intersection_lambda
-
-    allocate_from_runtime_data = flow_time_allocator.allocate_from_runtime_data
-
     road = q["cross_id"]
     mapping = choice.get("mapping") or {}
     detectors = mapping.get("jtll_ddbh") or {}
@@ -405,6 +398,14 @@ def _raw_replay(q, choice, files):
     states = json.loads(config.read_bytes())
     if not states.get(road):
         return {"status": "unavailable", "needed": ["同期路口阶段配置"]}
+    # 先核验当批复算条件。只有需要复算时才导入回放与计算依赖。
+    from runtime.replay import load_capture
+    from datahub.cache_processor import aggregate_flow, process_extend_data
+    from lib.data_ANS import flow_time_allocator
+    from Lambdas import flow_map_single_intersection_lambda
+
+    allocate_from_runtime_data = flow_time_allocator.allocate_from_runtime_data
+
     now = datetime.fromisoformat(choice.get("candidate_at") or choice["at"]).timestamp()
     first_day = datetime.fromtimestamp(now - duration, BJ).date()
     last_day = datetime.fromtimestamp(now, BJ).date()

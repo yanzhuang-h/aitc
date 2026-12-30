@@ -1,5 +1,5 @@
 {"schema": 1, "seed_sha256": "8c5f081d392b32ad6eea1e8a264f1d7a804590166f925be49f487a1cf3e3f9c0",
- "review": {"ids": ["QA04"], "reason": "冻结题、规划评测、专家配对与发送事实核查迁至 evaluation，保留原命令与导出标记。QA04.01 增加四对模块的双向载入，QA04.06–09 复核旧命令、版本根和监控边界。", "base": "3569254e3ee5a1221e341a25fcc0a8ab0ea89a95"},
+ "review": {"ids": ["CTL05","OPS04"], "reason": "只读目录直接装配 Core 诊断与数据查询，隔离试算和运维脚本。沿用 CTL05.23、46–47 及 53–57 核对新旧范围，补独立目录、经验命中和旧记录懒读取反例。", "base": "4e25b19e5efabf04359ab67c95f06dc98c2cb6fe"},
  "scenarios": {
 
   "QA04": {
@@ -481,6 +481,10 @@
       "CTL05.36": {"test": "test/test_http_runtime_server.py:HttpRuntimeServerTest.test_query_rejects_duplicate_keys_before_session_and_handler", "kind": "isolated_tcp"},
       "CTL05.37": {"test": "test/test_plan_service.py:PlanServiceTests.test_ambiguous_confirmation_does_not_claim_plan_or_consult_core", "kind": "isolated_tcp"},
       "CTL05.38": {"test": "test/test_read_scope_wire.py:ReadScopeWireTests.test_shared_decoder_rejects_duplicates_in_scope_evidence_and_model_actions", "kind": "synthetic"},
+      "CTL05.59": {"test": "test/test_mcp_server.py:TestBuildUnifiedRegistry.test_read_actions_and_legacy_trial_are_distinct", "kind": "synthetic"},
+      "CTL05.60": {"test": "test/test_mcp_server.py:TestBuildUnifiedRegistry.test_registry_contains_all_tools", "kind": "synthetic"},
+      "CTL05.61": {"test": "test/test_mcp_server.py:TestMcpServerOverStdio.test_list_and_call_tools", "kind": "synthetic"},
+      "CTL05.58": {"test": "test/test_mcp_server.py:TestBuildUnifiedRegistry.test_stdio_catalogs_without_trial_assembly", "kind": "synthetic"},
       "CTL05.57": {"test": "test/test_store_queries.py:StoreQueryTests.test_only_full_installation_ships_the_legacy_queries", "kind": "synthetic"},
       "CTL05.56": {"test": "test/test_store_queries.py:StoreQueryTests.test_conflicting_ids_and_invalid_limits_do_not_widen_results", "kind": "synthetic"},
       "CTL05.55": {"test": "test/test_store_queries.py:StoreQueryTests.test_all_reads_share_the_injected_source", "kind": "synthetic"},
@@ -768,6 +772,9 @@
     "expected": "新口可按路口、批次和真实时间定位输入、经验版本、目标、人工改动、边界、最终帧及回送。缺证记未知。",
     "counterexample": "对新口让经验命中后被复核裁剪或撤销，报告不能称完整采用。未知组不能默归海淀。同批相同内容不同连接不能当多次决策。",
     "required": {
+      "OPS04.09": {"test": "test/test_learning_summary.py:LearningSummaryTests.test_copied_day_does_not_read_source_and_distinguishes_absent_from_zero", "kind": "synthetic"},
+      "OPS04.07": {"test": "test/test_learning_summary.py:LearningSummaryTests.test_hit_requires_real_demand_and_no_fallback", "kind": "synthetic"},
+      "OPS04.08": {"test": "test/test_learning_summary.py:LearningSummaryTests.test_legacy_candidates_are_only_read_for_missing_road_reports", "kind": "synthetic"},
       "OPS04.01": {"test": "test/test_production_diagnostics.py:ProductionDiagnosticsTests.test_shadow_keeps_real_lane_vectors_config_and_experience_profile", "kind": "synthetic"},
       "OPS04.02": {"test": "test/test_production_diagnostics.py:ProductionDiagnosticsTests.test_registered_platform_road_records_batch_and_experience_in_summary", "kind": "synthetic"},
       "OPS04.03": {"test": "test/test_production_diagnostics.py:ProductionDiagnosticsTests.test_final_log_distinguishes_manual_offset_from_bound_clipping", "kind": "synthetic"},
