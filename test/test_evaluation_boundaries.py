@@ -77,3 +77,30 @@ class EvaluationBoundaryTests(unittest.TestCase):
             result = subprocess.run([sys.executable, "-I", "-B", "-c", program, str(ROOT)],
                                     cwd=tmp, env=env, capture_output=True, text=True, timeout=30)
             self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_offline_drivers_without_command_wrappers(self):
+        # 先导入旧名会预热 sys.modules，无法证明实现不再反向依赖兼容入口。
+        program = dedent("""
+            import sys
+            from pathlib import Path
+            sys.path.insert(0, sys.argv[1])
+            class NoCommands:
+                def find_spec(self, name, path=None, target=None):
+                    if name.startswith(("tools.eval_ops_", "tools.ops_")):
+                        raise AssertionError(name)
+            sys.meta_path.insert(0, NoCommands())
+            from evaluation import ops_eval, ops_review_pairs, ops_send_fact
+            from evaluation.ops_eval_catalog import fingerprint
+
+            assert ops_eval.frozen.ROOT == Path(sys.argv[1])
+            assert ops_review_pairs.ask is ops_eval.planning.ask
+            assert ops_eval.extra.install_inputs is ops_eval.frozen.install_inputs
+            assert ops_send_fact.audit_send_program({})["passed"] is False
+            assert len(fingerprint("base")) == len(fingerprint("dev")) == 64
+        """)
+        with TemporaryDirectory() as tmp:
+            env = dict(PATH=os.defpath, HOME=tmp, AITC_CONFIG_ROOT="", AITC_DATA_ROOT=tmp,
+                       AITC_RUN_MODE="replay", AITC_LLM_ENABLED="false")
+            result = subprocess.run([sys.executable, "-I", "-B", "-c", program, str(ROOT)],
+                                    cwd=tmp, env=env, capture_output=True, text=True, timeout=30)
+            self.assertEqual(result.returncode, 0, result.stderr)

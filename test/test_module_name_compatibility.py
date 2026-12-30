@@ -53,6 +53,10 @@ MODULE_PAIRS = (
     ("app.core.models.tool_response", "contracts.tool_response"),
     ("app.core.models.contract_types", "infra.schema_types"),
     ("app.core.tool_registry", "infra.tool_registry"),
+    ("tools.eval_ops_agent", "evaluation.eval_ops_agent"),
+    ("tools.eval_ops_planning", "evaluation.eval_ops_planning"),
+    ("tools.ops_review_pairs", "evaluation.ops_review_pairs"),
+    ("tools.ops_send_fact", "evaluation.ops_send_fact"),
     ("tools.ops_eval", "evaluation.ops_eval"),
     ("tools.ops_eval_catalog", "evaluation.ops_eval_catalog"),
     ("tools.ops_investigations", "evaluation.ops_investigations"),
@@ -76,7 +80,7 @@ if first == "core.datahub.validation":
     assert "datahub" not in sys.modules
 if first == "core.runtime.input_diagnostics":
     assert "runtime.application" not in sys.modules
-if new.startswith("core."):
+if new.startswith(("core.", "evaluation.")):
     path = Path(a.__file__).resolve()
     assert path.parent == Path.cwd().joinpath(*new.split(".")[:-1]), path
     assert path.name.split(".")[0] == new.split(".")[-1], path

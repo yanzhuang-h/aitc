@@ -118,6 +118,10 @@ python -B -s -E -m test.fixtures.service_profiles || exit 1
 
 默认写入 ~/.cache/aitc/ops-experiments/ 下的唯一运行目录。可用 --output 指向仓库外。真实端点可通过 --model-revision 标注已核验的权重版本，未提供时留空。旧命令 tools.eval_ops_agent 和 tools.eval_ops_planning 仍可用。
 
+[冻结题](../evaluation/eval_ops_agent.py)、[规划对照](../evaluation/eval_ops_planning.py)、[单口专家配对](../evaluation/ops_review_pairs.py)和[发送事实复核](../evaluation/ops_send_fact.py)都由 evaluation 内的实现直接互调或独立运行。原 tools 下的模块与新模块共享同一对象，保留旧补丁路径。复用旧版 a99ed40 时按规划对照模块开头的说明复制评分依赖，并用旧版自己的归档生成器。请勿只复制命令入口。
+
+Git 导出时，安装检查读取 tools/eval_ops_agent.py 的版本行，评测报告读取 evaluation/eval_ops_agent.py 的版本行。两处均由同一提交的 export-subst 展开。未展开的副本仍按未知版本处理。
+
 | 套件 | 题数 | 用途 |
 | --- | ---: | --- |
 | legacy，即 base、loop、multi | 60、4、10 | 原冻结协议，包含显式调用、旧模型桩、故障和原工具循环。保留旧口径供回归 |
@@ -208,7 +212,7 @@ Actions 的 ops-ci 产物按运行及尝试编号区分，保留 14 天，只传
 
 历史主数据 a7dcc296、主评分 f6052cdb 和调查评分 c75121e3 一致。历史主成绩为首次 11/12 与已见回归 12/12。独立 audit 各按自身版本记录，e2cea492 为 11/12，550cac2a 为 12/12。两边都没有决策 Trace 或可核实的模型请求 ID。发送记录不能证明设备执行。
 
-新增模拟测试单独复用双轮 HTTP 会话、确认和归档。仅 road 且原截止条件有歧义时先补问。确认 cutoff 后分别断言工具入参的 10:00 与命中记录的 09:30:13。`tools/ops_send_fact.py` 的 send-program-v1 单独比对返回方案与答案。只将答案改为 8 号时，原 audit 可通过，单项复核必须拒绝。它不影响冻结题、旧分数或真实模型套件的授权开关。
+新增模拟测试单独复用双轮 HTTP 会话、确认和归档。仅 road 且原截止条件有歧义时先补问。确认 cutoff 后分别断言工具入参的 10:00 与命中记录的 09:30:13。[发送事实复核](../evaluation/ops_send_fact.py)的 send-program-v1 单独比对返回方案与答案。只将答案改为 8 号时，原 audit 可通过，单项复核必须拒绝。它不影响冻结题、旧分数或真实模型套件的授权开关。
 
 **回退**　若只需暂停归档，可在后续 PR 中撤回 CI 的初始化、变量、日志过滤和上传步骤。未传文件路径时原测试仍可执行。整体回退走单独的 revert PR，恢复本次改动前的评测工作流和测试文件。配置外置、运行数据及已有评测原件均无需回退。
 
